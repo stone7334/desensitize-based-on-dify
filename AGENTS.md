@@ -44,3 +44,9 @@ The codebase is split into:
 - Backend architecture adheres to DDD and Clean Architecture principles.
 - Async work runs through Celery with Redis as the broker.
 - Frontend user-facing strings must use `web/i18n/en-US/`; avoid hardcoded text.
+
+
+
+## 代码修改、环境修改、任意修改本地信息的操作
+
+- 先提供解决方案给人员，每一次修改都等待人员确认回复“好的” “可以” “同意” ，再开始修改本地代码或者其他信息文件，否则不要自行、主动，在未经过人员确认的前提下做修改动作。 每次交流后的修改都要确认再修改，一个对话里不能收到一次回复就自动认为后续的修改都可以不用再询问了。

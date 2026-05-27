@@ -6,12 +6,10 @@ conda activate dify312
 使用 uv 管理依赖。 通过运行以下命令使用 uv 安装所需依赖：
 uv sync --dev
 2.启动api服务，进入api目录后执行 ：
-cd dify
 cd api
 conda activate dify312
 uv run flask run --host 0.0.0.0 --port=5001 --debug
 3.启动worker服务，如果要从队列中消费异步任务，例如数据集文件导入和数据集文档更新进入api目录后执行 ：
-cd dify
 cd api
 conda activate dify312
 uv run celery -A app.celery worker -P solo --without-gossip --without-mingle --loglevel INFO -Q dataset,dataset_summary,priority_dataset,priority_pipeline,pipeline,mail,ops_trace,app_deletion,plugin,workflow_storage,conversation,workflow,schedule_poller,schedule_executor,triggered_workflow_dispatcher,trigger_refresh_executor,retention,workflow_based_app_execution
@@ -71,3 +69,5 @@ uv run flask db upgrade
 
 
 分段设置二的块预览涉及的后端代码，现在是沿用分段设置一的块预览的后端代码， 现在不要沿用了，将分段设置一的后端代码复制一遍，专门为分段设置二的块预览使用。 将两个块预览的后台功能完全分隔开，为将来修改代码互不影响打下基础。请先说说你的修改计划。
+
+dify安装详细步骤：https://www.cnblogs.com/april-code/p/19140222
