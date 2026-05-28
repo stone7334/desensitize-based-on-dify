@@ -16,7 +16,6 @@ uv run celery -A app.celery worker -P solo --without-gossip --without-mingle --l
 4.启动启动 Beat 服务，如需调试 celery 定时任务或运行定时触发器节点：
 uv run celery -A app.celery beat
 5.启动前端，区分生产和开发环境：
-    cd dify
     cd web
     conda activate dify312
     pnpm dev   # 启动测试环境（开发模式）
