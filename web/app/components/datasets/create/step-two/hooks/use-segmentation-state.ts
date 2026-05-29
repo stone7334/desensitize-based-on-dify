@@ -24,7 +24,7 @@ export type ParentChildConfig = {
 }
 
 export const defaultParentChildConfig: ParentChildConfig = {
-  chunkForContext: 'paragraph',
+  chunkForContext: 'regex',
   parent: {
     delimiter: '\\n\\n',
     maxLength: 1024,
@@ -112,7 +112,7 @@ export const useSegmentationState = (options: UseSegmentationStateOptions = {}) 
 
     if (isHierarchical) {
       setParentChildConfig({
-        chunkForContext: rulesConfig.parent_mode || 'paragraph',
+        chunkForContext: rulesConfig.parent_mode || defaultParentChildConfig.chunkForContext,
         parent: {
           delimiter: escape(rulesConfig.segmentation.separator),
           maxLength: rulesConfig.segmentation.max_tokens,

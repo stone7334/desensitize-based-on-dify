@@ -123,6 +123,26 @@ export const ParentChildOptions: FC<ParentChildOptionsProps> = ({
             className="mt-1 flex-col items-stretch gap-2"
           >
             <RadioCard
+              value="regex"
+              icon={<img src={Note.src} alt="" />}
+              title={t('stepTwo.regex', { ns: 'datasetCreation' })}
+              description={t('stepTwo.regexTip', { ns: 'datasetCreation' })}
+              chosenConfig={(
+                <div className="flex gap-3">
+                  <DelimiterInput
+                    value={parentChildConfig.parent.delimiter}
+                    tooltip={t('stepTwo.parentChildDelimiterTip', { ns: 'datasetCreation' })!}
+                    onChange={e => onParentDelimiterChange(e.target.value)}
+                  />
+                  <MaxLengthInput
+                    unit="characters"
+                    value={parentChildConfig.parent.maxLength}
+                    onChange={onParentMaxLengthChange}
+                  />
+                </div>
+              )}
+            />
+            <RadioCard
               value="paragraph"
               icon={<img src={Note.src} alt="" />}
               title={t('stepTwo.paragraph', { ns: 'datasetCreation' })}

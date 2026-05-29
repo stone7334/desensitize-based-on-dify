@@ -7,6 +7,7 @@ from pydantic import BaseModel
 class ParentMode(StrEnum):
     FULL_DOC = "full-doc"
     PARAGRAPH = "paragraph"
+    REGEX = "regex"
 
 
 class PreProcessingRule(BaseModel):
@@ -23,5 +24,5 @@ class Segmentation(BaseModel):
 class Rule(BaseModel):
     pre_processing_rules: list[PreProcessingRule] | None = None
     segmentation: Segmentation | None = None
-    parent_mode: Literal["full-doc", "paragraph"] | None = None
+    parent_mode: Literal["full-doc", "paragraph", "regex"] | None = None
     subchunk_segmentation: Segmentation | None = None

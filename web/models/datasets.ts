@@ -264,7 +264,7 @@ export enum ProcessMode {
   parentChild = 'hierarchical',
 }
 
-export type ParentMode = 'full-doc' | 'paragraph'
+export type ParentMode = 'full-doc' | 'paragraph' | 'regex'
 
 export type ProcessRuleResponse = {
   mode: ProcessMode

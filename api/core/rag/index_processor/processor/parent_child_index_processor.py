@@ -62,7 +62,7 @@ class ParentChildIndexProcessor(BaseIndexProcessor):
             raise ValueError("No rules found in process rule.")
         rules = Rule.model_validate(process_rule.get("rules"))
         all_documents: list[Document] = []
-        if rules.parent_mode == ParentMode.PARAGRAPH:
+        if rules.parent_mode in (ParentMode.PARAGRAPH, ParentMode.REGEX):
             # Split the text documents into nodes.
             if not rules.segmentation:
                 raise ValueError("No segmentation found in rules.")

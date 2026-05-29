@@ -138,7 +138,7 @@ class _EstimateSegmentation(BaseModel):
 class _EstimateRules(BaseModel):
     pre_processing_rules: list[_EstimatePreProcessingRule]
     segmentation: _EstimateSegmentation
-    parent_mode: Literal["full-doc", "paragraph"] | None = None
+    parent_mode: Literal["full-doc", "paragraph", "regex"] | None = None
     subchunk_segmentation: _EstimateSegmentation | None = None
 
     @field_validator("pre_processing_rules")
@@ -2941,7 +2941,7 @@ class DocumentService:
 
             if knowledge_config.process_rule.mode == ProcessRuleMode.HIERARCHICAL:
                 if not knowledge_config.process_rule.rules.parent_mode:
-                    knowledge_config.process_rule.rules.parent_mode = "paragraph"
+                    knowledge_config.process_rule.rules.parent_mode = "regex"
 
             if not knowledge_config.process_rule.rules.segmentation:
                 raise ValueError("Process rule segmentation is required")

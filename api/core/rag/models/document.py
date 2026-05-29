@@ -92,7 +92,7 @@ class ParentChildStructureChunk(BaseModel):
     """
 
     parent_child_chunks: list[ParentChildChunk]
-    parent_mode: str = "paragraph"
+    parent_mode: str = "regex"
 
 
 class QAChunk(BaseModel):
