@@ -154,6 +154,8 @@
   "stepTwo.qualified": "高质量",
   "stepTwo.qualifiedTip": "调用嵌入模型处理文档以实现更精确的检索，可以帮助 LLM 生成高质量的答案。",
   "stepTwo.recommend": "推荐",
+  "stepTwo.regex": "正则",
+  "stepTwo.regexTip": "此模式根据正则表达式将文本拆分，使用拆分文本作为检索的父块",
   "stepTwo.removeExtraSpaces": "替换掉连续的空格、换行符和制表符",
   "stepTwo.removeStopwords": "去除停用词，例如“a”，“an”，“the”等",
   "stepTwo.removeUrlEmails": "删除所有 URL 和电子邮件地址",

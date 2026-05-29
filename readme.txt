@@ -49,24 +49,15 @@ uv run flask db upgrade
 
 
 
-------------------------------------------------------------------------------
-## 本次改动总结
-### 后端 datasets_segments.py
-- 新增 import time （文件顶部）
-- get 方法开头 加了 t_start = time.time() + print(f"⏱️ API总耗时...")
-- 主查询后 加了 print(f"⏱️ 主查询(segments)耗时...")
-- Summary查询后 加了 print(f"⏱️ Summary查询耗时...")
-- marshal循环后 加了 print(f"⏱️ Marshal序列化耗时...")
-- 新增 _fast_marshal_segment_list() 函数，替代列表接口的 marshal() 调用
-### 前端 use-segment-list-data.ts
-- 新增 两个 useEffect 监控 isLoadingSegmentList 变化，打印前端计时日志（ 🔄 segmentList 开始加载 / ⏱️ segmentList 总耗时 ）
-### 注释掉的部分
-- index.tsx 第110行附近：注释掉了 useMemo(() => { setSegmentsForSelection(...) }, ...) 那段同步逻辑（之前怀疑是性能问题来源）
-- segment-list.tsx ：之前加的虚拟滚动已回退，恢复为简单的 items.map() 渲染
-待清理 ：前端和后端的所有 console.time / print 调试日志还没删，待确认没问题后可一起清理。
-
-
-
-分段设置二的块预览涉及的后端代码，现在是沿用分段设置一的块预览的后端代码， 现在不要沿用了，将分段设置一的后端代码复制一遍，专门为分段设置二的块预览使用。 将两个块预览的后台功能完全分隔开，为将来修改代码互不影响打下基础。请先说说你的修改计划。
-
+-----------------------------  dify安装详细步骤  ----------------------------
 dify安装详细步骤：https://www.cnblogs.com/april-code/p/19140222
+
+
+
+------------------------ 缓存清理  ----------------------
+1. 先停掉前端 dev 服务器（必须）
+cd D:\DEV\dify114\dify\web
+Remove-Item -Recurse -Force .next\dev\cache
+Remove-Item -Recurse -Force .next\cache
+Remove-Item -Recurse -Force node_modules\.cache
+-----------------------------------------------------

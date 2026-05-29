@@ -154,6 +154,8 @@
   "stepTwo.qualified": "High Quality",
   "stepTwo.qualifiedTip": "Calling the embedding model to process documents for more precise retrieval helps LLM generate high-quality answers.",
   "stepTwo.recommend": "Recommend",
+  "stepTwo.regex": "Regex",
+  "stepTwo.regexTip": "This mode splits the text based on regular expressions, using the split text as the parent chunk for retrieval.",
   "stepTwo.removeExtraSpaces": "Replace consecutive spaces, newlines and tabs",
   "stepTwo.removeStopwords": "Remove stopwords such as \"a\", \"an\", \"the\"",
   "stepTwo.removeUrlEmails": "Delete all URLs and email addresses",
