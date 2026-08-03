@@ -4,7 +4,7 @@ import type { SegmentListContextValue } from './segment-list-context'
 import type { SegmentImportStatus } from '@/types/dataset'
 import { CheckboxGroup } from '@langgenius/dify-ui/checkbox-group'
 import { Pagination } from '@langgenius/dify-ui/pagination'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
 import {
@@ -14,6 +14,7 @@ import {
 } from '@/service/knowledge/use-segment'
 import { useInvalid } from '@/service/use-base'
 import { useDocumentContext } from '../context'
+import { useSensitiveDetectionSelector } from '../hooks/sensitive-detection-context'
 import BatchAction from './common/batch-action'
 import { DrawerGroup } from './components/drawer-group'
 import MenuBar from './components/menu-bar'
@@ -54,6 +55,10 @@ const Completed: FC<ICompletedProps> = ({
 }) => {
   const { t } = useTranslation()
   const docForm = useDocumentContext(s => s.docForm)
+
+  // Sensitive detection context
+  const annotatedChunks = useSensitiveDetectionSelector(s => s.annotatedChunks)
+  const setCurrentSegments = useSensitiveDetectionSelector(s => s.setCurrentSegments)
 
   // Pagination state
   const [currentPage, setCurrentPage] = useState(1)
@@ -111,6 +116,23 @@ const Completed: FC<ICompletedProps> = ({
     () => segmentListDataHook.segments.map(segment => segment.id),
     [segmentListDataHook.segments],
   )
+
+  // Update current segments in detection context
+  useEffect(() => {
+    setCurrentSegments(segmentListDataHook.segments)
+  }, [segmentListDataHook.segments, setCurrentSegments])
+
+  // Apply annotated content to segments
+  const displaySegments = useMemo(() => {
+    if (!Object.keys(annotatedChunks).length)
+      return segmentListDataHook.segments
+    return segmentListDataHook.segments.map((seg) => {
+      if (annotatedChunks[seg.id]) {
+        return { ...seg, content: annotatedChunks[seg.id], sign_content: annotatedChunks[seg.id] }
+      }
+      return seg
+    })
+  }, [segmentListDataHook.segments, annotatedChunks])
   const currentPageSegmentIdSet = useMemo(() => new Set(segmentIds), [segmentIds])
   const currentPageSelectedSegmentIds = useMemo(() => {
     return selectionState.selectedSegmentIds.filter(segmentId => currentPageSegmentIdSet.has(segmentId))
@@ -170,7 +192,7 @@ const Completed: FC<ICompletedProps> = ({
       {segmentListDataHook.isFullDocMode
         ? (
             <FullDocModeContent
-              segments={segmentListDataHook.segments}
+              segments={displaySegments}
               childSegments={childSegmentDataHook.childSegments}
               isLoadingSegmentList={segmentListDataHook.isLoadingSegmentList}
               isLoadingChildSegmentList={childSegmentDataHook.isLoadingChildSegmentList}
@@ -210,7 +232,7 @@ const Completed: FC<ICompletedProps> = ({
                 segmentListRef={segmentListDataHook.segmentListRef}
                 embeddingAvailable={embeddingAvailable}
                 isLoadingSegmentList={segmentListDataHook.isLoadingSegmentList}
-                segments={segmentListDataHook.segments}
+                segments={displaySegments}
                 onChangeSwitch={segmentListDataHook.onChangeSwitch}
                 onDelete={segmentListDataHook.onDelete}
                 onClickCard={modalState.onClickCard}

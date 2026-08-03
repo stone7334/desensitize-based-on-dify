@@ -23,6 +23,9 @@ dependencies = [
     "redis[hiredis]>=7.4.0,<8.0.0",
     "sendgrid>=6.12.5,<7.0.0",
     "sseclient-py>=1.8.0,<2.0.0",
+    "modelscope>=1.11.0",
+    "torch>=2.0.0,<3.0.0",
+    "transformers>=4.20.0",
     # Stable: production-proven, cap below the next major
     "aliyun-log-python-sdk==0.9.44",
     "azure-identity>=1.25.3,<2.0.0",

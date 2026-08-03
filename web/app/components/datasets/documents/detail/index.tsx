@@ -26,6 +26,7 @@ import Completed from './completed'
 import { DocumentContext } from './context'
 import { DocumentTitle } from './document-title'
 import Embedding from './embedding'
+import { SensitiveDetectionProvider } from './hooks/use-sensitive-detection'
 import { SegmentAdd } from './segment-add'
 import style from './style.module.css'
 
@@ -184,115 +185,117 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
 
   return (
     <DocumentContext.Provider value={contextValue}>
-      <div className="flex h-full flex-col bg-background-default">
-        <div className="flex min-h-16 flex-wrap items-center justify-between border-b border-b-divider-subtle py-2.5 pr-4 pl-3">
-          <button
-            type="button"
-            aria-label={backButtonLabel}
-            title={backButtonLabel}
-            onClick={backToPrev}
-            className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-none bg-transparent p-0 hover:bg-components-button-tertiary-bg focus-visible:ring-1 focus-visible:ring-components-input-border-active focus-visible:outline-hidden"
-          >
-            <span
-              aria-hidden="true"
-              className="i-ri-arrow-left-line size-4 text-components-button-ghost-text hover:text-text-tertiary"
-            />
-          </button>
-          <DocumentTitle
-            datasetId={datasetId}
-            document={documentDetail}
-            wrapperCls="mr-2"
-            parentMode={parentMode}
-          />
-          <div className="flex flex-wrap items-center">
-            {embeddingAvailable && documentDetail && !documentDetail.archived && !isFullDocMode && (
-              <>
-                <SegmentAdd
-                  importStatus={importStatus}
-                  clearImportStatus={resetImportStatus}
-                  showNewSegmentModal={showNewSegmentModal}
-                  showBatchModal={showBatchModal}
-                  embedding={embedding}
-                />
-                <Divider type="vertical" className="mx-3! h-[14px]! bg-divider-regular!" />
-              </>
-            )}
-            {documentDetail && (
-              <StatusItem
-                status={documentDetail.display_status || 'available'}
-                scene="detail"
-                errorMessage={documentDetail.error || ''}
-                textCls="font-semibold text-xs uppercase"
-                detail={statusDetail}
-                datasetId={datasetId}
-                onUpdate={handleOperate}
-              />
-            )}
-            <Operations
-              scene="detail"
-              embeddingAvailable={embeddingAvailable}
-              detail={operationsDetail}
-              datasetId={datasetId}
-              onUpdate={handleOperate}
-              className="w-[200px]!"
-            />
+      <SensitiveDetectionProvider>
+        <div className="flex h-full flex-col bg-background-default">
+          <div className="flex min-h-16 flex-wrap items-center justify-between border-b border-b-divider-subtle py-2.5 pr-4 pl-3">
             <button
               type="button"
-              data-testid="document-detail-metadata-toggle"
-              aria-label={metadataToggleLabel}
-              aria-pressed={showMetadata}
-              title={metadataToggleLabel}
-              className={style.layoutRightIcon}
-              onClick={() => setShowMetadata(!showMetadata)}
+              aria-label={backButtonLabel}
+              title={backButtonLabel}
+              onClick={backToPrev}
+              className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-none bg-transparent p-0 hover:bg-components-button-tertiary-bg focus-visible:ring-1 focus-visible:ring-components-input-border-active focus-visible:outline-hidden"
             >
-              {
-                showMetadata
-                  ? <span aria-hidden="true" className="i-ri-layout-left-2-line size-4 text-components-button-secondary-text" />
-                  : <span aria-hidden="true" className="i-ri-layout-right-2-line size-4 text-components-button-secondary-text" />
-              }
+              <span
+                aria-hidden="true"
+                className="i-ri-arrow-left-line size-4 text-components-button-ghost-text hover:text-text-tertiary"
+              />
             </button>
-          </div>
-        </div>
-        <div className="flex flex-1 flex-row" style={{ height: 'calc(100% - 4rem)' }}>
-          {isDetailLoading
-            ? <Loading type="app" />
-            : (
-                <div className={cn('flex h-full min-w-0 grow flex-col', !embedding && isFullDocMode && 'relative px-11 pt-4', !embedding && !isFullDocMode && 'relative pt-3 pr-11 pl-5')}>
-                  {embedding
-                    ? (
-                        <Embedding
-                          detailUpdate={detailMutate}
-                          indexingType={dataset?.indexing_technique}
-                          retrievalMethod={dataset?.retrieval_model_dict?.search_method}
-                        />
-                      )
-                    : (
-                        <Completed
-                          embeddingAvailable={embeddingAvailable}
-                          showNewSegmentModal={newSegmentModalVisible}
-                          onNewSegmentModalChange={setNewSegmentModalVisible}
-                          importStatus={importStatus}
-                          archived={documentDetail?.archived}
-                        />
-                      )}
-                </div>
-              )}
-          <FloatRightContainer showClose isOpen={showMetadata} onClose={() => setShowMetadata(false)} isMobile={isMobile} panelClassName="justify-start!">
-            <Metadata
-              className="mt-3 mr-2"
+            <DocumentTitle
               datasetId={datasetId}
-              documentId={documentId}
-              docDetail={docDetail}
+              document={documentDetail}
+              wrapperCls="mr-2"
+              parentMode={parentMode}
             />
-          </FloatRightContainer>
+            <div className="flex flex-wrap items-center">
+              {embeddingAvailable && documentDetail && !documentDetail.archived && !isFullDocMode && (
+                <>
+                  <SegmentAdd
+                    importStatus={importStatus}
+                    clearImportStatus={resetImportStatus}
+                    showNewSegmentModal={showNewSegmentModal}
+                    showBatchModal={showBatchModal}
+                    embedding={embedding}
+                  />
+                  <Divider type="vertical" className="mx-3! h-[14px]! bg-divider-regular!" />
+                </>
+              )}
+              {documentDetail && (
+                <StatusItem
+                  status={documentDetail.display_status || 'available'}
+                  scene="detail"
+                  errorMessage={documentDetail.error || ''}
+                  textCls="font-semibold text-xs uppercase"
+                  detail={statusDetail}
+                  datasetId={datasetId}
+                  onUpdate={handleOperate}
+                />
+              )}
+              <Operations
+                scene="detail"
+                embeddingAvailable={embeddingAvailable}
+                detail={operationsDetail}
+                datasetId={datasetId}
+                onUpdate={handleOperate}
+                className="w-[200px]!"
+              />
+              <button
+                type="button"
+                data-testid="document-detail-metadata-toggle"
+                aria-label={metadataToggleLabel}
+                aria-pressed={showMetadata}
+                title={metadataToggleLabel}
+                className={style.layoutRightIcon}
+                onClick={() => setShowMetadata(!showMetadata)}
+              >
+                {
+                  showMetadata
+                    ? <span aria-hidden="true" className="i-ri-layout-left-2-line size-4 text-components-button-secondary-text" />
+                    : <span aria-hidden="true" className="i-ri-layout-right-2-line size-4 text-components-button-secondary-text" />
+                }
+              </button>
+            </div>
+          </div>
+          <div className="flex flex-1 flex-row" style={{ height: 'calc(100% - 4rem)' }}>
+            {isDetailLoading
+              ? <Loading type="app" />
+              : (
+                  <div className={cn('flex h-full min-w-0 grow flex-col', !embedding && isFullDocMode && 'relative px-11 pt-4', !embedding && !isFullDocMode && 'relative pt-3 pr-11 pl-5')}>
+                    {embedding
+                      ? (
+                          <Embedding
+                            detailUpdate={detailMutate}
+                            indexingType={dataset?.indexing_technique}
+                            retrievalMethod={dataset?.retrieval_model_dict?.search_method}
+                          />
+                        )
+                      : (
+                          <Completed
+                            embeddingAvailable={embeddingAvailable}
+                            showNewSegmentModal={newSegmentModalVisible}
+                            onNewSegmentModalChange={setNewSegmentModalVisible}
+                            importStatus={importStatus}
+                            archived={documentDetail?.archived}
+                          />
+                        )}
+                  </div>
+                )}
+            <FloatRightContainer showClose isOpen={showMetadata} onClose={() => setShowMetadata(false)} isMobile={isMobile} panelClassName="justify-start!">
+              <Metadata
+                className="mt-3 mr-2"
+                datasetId={datasetId}
+                documentId={documentId}
+                docDetail={docDetail}
+              />
+            </FloatRightContainer>
+          </div>
+          <BatchModal
+            isShow={batchModalVisible}
+            onCancel={hideBatchModal}
+            onConfirm={runBatch}
+            docForm={documentDetail?.doc_form as ChunkingMode}
+          />
         </div>
-        <BatchModal
-          isShow={batchModalVisible}
-          onCancel={hideBatchModal}
-          onConfirm={runBatch}
-          docForm={documentDetail?.doc_form as ChunkingMode}
-        />
-      </div>
+      </SensitiveDetectionProvider>
     </DocumentContext.Provider>
   )
 }

@@ -119,6 +119,9 @@ from .explore import (
     saved_message,
     trial,
 )
+
+# Import raner controllers
+from .raner import ner
 from .socketio import workflow as socketio_workflow
 
 # Import tag controllers
@@ -190,6 +193,7 @@ __all__ = [
     "model_config",
     "model_providers",
     "models",
+    "ner",
     "notification",
     "oauth",
     "oauth_server",

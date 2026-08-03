@@ -3,10 +3,11 @@ import type { FC } from 'react'
 import type { FullDocumentDetail } from '@/models/datasets'
 import { Button } from '@langgenius/dify-ui/button'
 import { cn } from '@langgenius/dify-ui/cn'
-import { RiEditLine } from '@remixicon/react'
+import { RiArrowRightLine, RiEditLine } from '@remixicon/react'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
+import { useSensitiveDetectionSelector } from '../../documents/detail/hooks/sensitive-detection-context'
 import useMetadataDocument from '../hooks/use-metadata-document'
 import InfoGroup from './info-group'
 import NoData from './no-data'
@@ -26,6 +27,13 @@ const MetadataDocument: FC<Props> = ({
   docDetail,
 }) => {
   const { t } = useTranslation()
+
+  const runDetection = useSensitiveDetectionSelector(s => s.runDetection)
+  const isDetecting = useSensitiveDetectionSelector(s => s.isDetecting)
+
+  const handleStartDetection = React.useCallback(() => {
+    runDetection()
+  }, [runDetection])
 
   const {
     embeddingAvailable,
@@ -92,6 +100,19 @@ const MetadataDocument: FC<Props> = ({
         : (
             embeddingAvailable && <NoData onStart={() => setIsEdit(true)} />
           )}
+
+      {/* Sensitive info detection panel */}
+      <div className="pl-2">
+        <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
+          <div className="text-xs/5 font-semibold text-text-secondary">{t('metadata.sensitiveDetection.title', { ns: 'dataset' })}</div>
+          <div className="mt-1 system-xs-regular text-text-tertiary">{t('metadata.sensitiveDetection.description', { ns: 'dataset' })}</div>
+          <Button variant="primary" className="mt-2" onClick={handleStartDetection} disabled={isDetecting} loading={isDetecting}>
+            <div>{isDetecting ? t('metadata.sensitiveDetection.detecting', { ns: 'dataset' }) : t('metadata.sensitiveDetection.start', { ns: 'dataset' })}</div>
+            <RiArrowRightLine className="ml-1 size-4" />
+          </Button>
+        </div>
+      </div>
+
       {builtInEnabled && (
         <div className="pl-2">
           <Divider className="my-3" bgStyle="gradient" />
