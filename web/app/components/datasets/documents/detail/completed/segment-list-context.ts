@@ -22,7 +22,7 @@ export type SegmentListContextValue = {
 }
 
 export const SegmentListContext = createContext<SegmentListContextValue>({
-  isCollapsed: true,
+  isCollapsed: false,
   fullScreen: false,
   toggleFullScreen: noop,
   currSegment: { showModal: false },

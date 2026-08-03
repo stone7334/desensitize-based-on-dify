@@ -1,0 +1,99 @@
+.sensitive {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 6px;
+  letter-spacing: 0.3px;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  cursor: default;
+  font-weight: 500;
+}
+
+.sensitive:hover {
+  transform: translateY(-1px);
+}
+
+.sensitiveNumeric {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.5px;
+}
+
+.sensitiveName {
+  background-image: linear-gradient(135deg, #ece0ff, #ddc9fd);
+  color: #5b21b6;
+}
+
+.sensitiveName:hover {
+  box-shadow: 0 3px 8px rgba(124, 58, 237, 0.18);
+}
+
+.sensitiveOrg {
+  background-image: linear-gradient(135deg, #ece0ff, #ddc9fd);
+  color: #5b21b6;
+}
+
+.sensitiveOrg:hover {
+  box-shadow: 0 3px 8px rgba(124, 58, 237, 0.18);
+}
+
+.sensitivePlace {
+  background-image: linear-gradient(135deg, #fbe6cb, #f6d4a3);
+  color: #c2410c;
+}
+
+.sensitivePlace:hover {
+  box-shadow: 0 3px 8px rgba(234, 88, 12, 0.18);
+}
+
+.sensitivePhone {
+  background-image: linear-gradient(135deg, #d3e2fb, #bcd2f9);
+  color: #1d4ed8;
+}
+
+.sensitivePhone:hover {
+  box-shadow: 0 3px 8px rgba(37, 99, 235, 0.18);
+}
+
+.sensitiveIdCard {
+  background-image: linear-gradient(135deg, #fcdada, #f9bcbc);
+  color: #b91c1c;
+}
+
+.sensitiveIdCard:hover {
+  box-shadow: 0 3px 8px rgba(220, 38, 38, 0.18);
+}
+
+.sensitiveBankCard {
+  background-image: linear-gradient(135deg, #fcdada, #f9bcbc);
+  color: #b91c1c;
+}
+
+.sensitiveBankCard:hover {
+  box-shadow: 0 3px 8px rgba(220, 38, 38, 0.18);
+}
+
+.sensitiveIp {
+  background-image: linear-gradient(135deg, #d3e2fb, #bcd2f9);
+  color: #1d4ed8;
+}
+
+.sensitiveIp:hover {
+  box-shadow: 0 3px 8px rgba(37, 99, 235, 0.18);
+}
+
+.sensitiveEmail {
+  background-image: linear-gradient(135deg, #d3e2fb, #bcd2f9);
+  color: #1d4ed8;
+}
+
+.sensitiveEmail:hover {
+  box-shadow: 0 3px 8px rgba(37, 99, 235, 0.18);
+}
+
+.sensitiveDefault {
+  background-image: linear-gradient(135deg, #fef3c7, #fde68a);
+  color: #92400e;
+}
+
+.sensitiveDefault:hover {
+  box-shadow: 0 3px 8px rgba(217, 119, 6, 0.18);
+}

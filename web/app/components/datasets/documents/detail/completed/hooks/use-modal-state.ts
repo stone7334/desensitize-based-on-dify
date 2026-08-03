@@ -43,7 +43,7 @@ export const useModalState = (options: UseModalStateOptions): UseModalStateRetur
   const [currChunkId, setCurrChunkId] = useState('')
   const [showNewChildSegmentModal, setShowNewChildSegmentModal] = useState(false)
   const [fullScreen, setFullScreen] = useState(false)
-  const [isCollapsed, setIsCollapsed] = useState(true)
+  const [isCollapsed, setIsCollapsed] = useState(false)
 
   const onClickCard = useCallback((detail: SegmentDetailModel, isEditMode = false) => {
     setCurrChildChunk({ showModal: false })

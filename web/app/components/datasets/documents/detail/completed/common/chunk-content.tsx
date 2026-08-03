@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Markdown } from '@/app/components/base/markdown'
 import { ChunkingMode } from '@/models/datasets'
+import NerHighlightText from '../../components/ner-highlight-text'
+import { hasNerAnnotations } from '../../utils/parse-ner-text'
 
 type IContentProps = ComponentProps<'textarea'>
 
@@ -174,9 +176,17 @@ const ChunkContent: FC<IChunkContentProps> = ({
   }
 
   if (!isEditMode) {
+    if (hasNerAnnotations(question)) {
+      return (
+        <NerHighlightText
+          className="size-full text-[14px]! text-text-secondary!"
+          text={question}
+        />
+      )
+    }
     return (
       <Markdown
-        className="size-full text-text-secondary!"
+        className="size-full text-[14px]! text-text-secondary!"
         content={question}
         customDisallowedElements={['input']}
       />
