@@ -59,46 +59,52 @@ const MetadataDocument: FC<Props> = ({
       {(hasData || isEdit)
         ? (
             <div className="pl-2">
-              <InfoGroup
-                title={t('metadata.metadata', { ns: 'dataset' })}
-                uppercaseTitle={false}
-                titleTooltip={t(`${i18nPrefix}.metadataToolTip`, { ns: 'dataset' })}
-                list={isEdit ? tempList : list}
-                dataSetId={datasetId}
-                headerRight={embeddingAvailable && (isEdit
-                  ? (
-                      <div className="flex space-x-1">
-                        <Button variant="ghost" size="small" onClick={handleCancel}>
-                          <div>{t('operation.cancel', { ns: 'common' })}</div>
+              <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
+                <InfoGroup
+                  title={t('metadata.metadata', { ns: 'dataset' })}
+                  uppercaseTitle={false}
+                  titleTooltip={t(`${i18nPrefix}.metadataToolTip`, { ns: 'dataset' })}
+                  list={isEdit ? tempList : list}
+                  dataSetId={datasetId}
+                  headerRight={embeddingAvailable && (isEdit
+                    ? (
+                        <div className="flex space-x-1">
+                          <Button variant="ghost" size="small" onClick={handleCancel}>
+                            <div>{t('operation.cancel', { ns: 'common' })}</div>
+                          </Button>
+                          <Button variant="primary" size="small" onClick={handleSave}>
+                            <div>{t('operation.save', { ns: 'common' })}</div>
+                          </Button>
+                        </div>
+                      )
+                    : (
+                        <Button variant="ghost" size="small" onClick={startToEdit}>
+                          <RiEditLine className="mr-1 size-3.5 cursor-pointer text-text-tertiary" />
+                          <div>{t('operation.edit', { ns: 'common' })}</div>
                         </Button>
-                        <Button variant="primary" size="small" onClick={handleSave}>
-                          <div>{t('operation.save', { ns: 'common' })}</div>
-                        </Button>
-                      </div>
-                    )
-                  : (
-                      <Button variant="ghost" size="small" onClick={startToEdit}>
-                        <RiEditLine className="mr-1 size-3.5 cursor-pointer text-text-tertiary" />
-                        <div>{t('operation.edit', { ns: 'common' })}</div>
-                      </Button>
-                    ))}
-                isEdit={isEdit}
-                contentClassName="mt-5"
-                onChange={(item) => {
-                  const newList = tempList.map(i => (i.name === item.name ? item : i))
-                  setTempList(newList)
-                }}
-                onDelete={(item) => {
-                  const newList = tempList.filter(i => i.name !== item.name)
-                  setTempList(newList)
-                }}
-                onAdd={handleAddMetaData}
-                onSelect={handleSelectMetaData}
-              />
+                      ))}
+                  isEdit={isEdit}
+                  contentClassName="mt-5"
+                  onChange={(item) => {
+                    const newList = tempList.map(i => (i.name === item.name ? item : i))
+                    setTempList(newList)
+                  }}
+                  onDelete={(item) => {
+                    const newList = tempList.filter(i => i.name !== item.name)
+                    setTempList(newList)
+                  }}
+                  onAdd={handleAddMetaData}
+                  onSelect={handleSelectMetaData}
+                />
+              </div>
             </div>
           )
         : (
-            embeddingAvailable && <NoData onStart={() => setIsEdit(true)} />
+            embeddingAvailable && (
+              <div className="pl-2">
+                <NoData onStart={() => setIsEdit(true)} />
+              </div>
+            )
           )}
 
       {/* Sensitive info detection panel */}
