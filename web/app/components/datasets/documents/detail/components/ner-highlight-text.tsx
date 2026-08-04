@@ -3,28 +3,81 @@ import type { CSSProperties } from 'react'
 import type { NerToken } from '@/app/components/datasets/documents/detail/utils/parse-ner-text'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/tooltip'
 import { parseNerText } from '@/app/components/datasets/documents/detail/utils/parse-ner-text'
-import styles from './ner-highlight-text.module.css'
 
 type EntityConfig = {
-  className: string
+  style: CSSProperties
   numeric?: boolean
   label: string
 }
 
 const ENTITY_CONFIGS: Record<string, EntityConfig> = {
-  人名: { className: styles.sensitiveName, label: '姓名' },
-  组织机构: { className: styles.sensitiveOrg, label: '组织机构' },
-  地名: { className: styles.sensitivePlace, label: '地名' },
-  手机号码: { className: styles.sensitivePhone, numeric: true, label: '手机号' },
-  身份证号: { className: styles.sensitiveIdCard, numeric: true, label: '身份证号' },
-  银行卡号: { className: styles.sensitiveBankCard, numeric: true, label: '银行卡号' },
-  IP地址: { className: styles.sensitiveIp, label: 'IP地址' },
-  邮箱: { className: styles.sensitiveEmail, label: '邮箱' },
+  人名: {
+    label: '姓名',
+    style: {
+      background: 'linear-gradient(135deg, #ece0ff, #ddc9fd)',
+      color: '#5b21b6',
+    },
+  },
+  组织机构: {
+    label: '组织机构',
+    style: {
+      background: 'linear-gradient(135deg, #dcfce7, #bbf7d0)',
+      color: '#15803d',
+    },
+  },
+  地名: {
+    label: '地名',
+    style: {
+      background: 'linear-gradient(135deg, #fbe6cb, #f6d4a3)',
+      color: '#c2410c',
+    },
+  },
+  手机号码: {
+    label: '手机号',
+    numeric: true,
+    style: {
+      background: 'linear-gradient(135deg, #d3e2fb, #bcd2f9)',
+      color: '#1d4ed8',
+    },
+  },
+  身份证号: {
+    label: '身份证号',
+    numeric: true,
+    style: {
+      background: 'linear-gradient(135deg, #fcdada, #f9bcbc)',
+      color: '#b91c1c',
+    },
+  },
+  银行卡号: {
+    label: '银行卡号',
+    numeric: true,
+    style: {
+      background: 'linear-gradient(135deg, #fce7f3, #fbcfe8)',
+      color: '#be185d',
+    },
+  },
+  IP地址: {
+    label: 'IP地址',
+    style: {
+      background: 'linear-gradient(135deg, #cffafe, #a5f3fc)',
+      color: '#0e7490',
+    },
+  },
+  邮箱: {
+    label: '邮箱',
+    style: {
+      background: 'linear-gradient(135deg, #e0e7ff, #c7d2fe)',
+      color: '#4338ca',
+    },
+  },
 }
 
 const DEFAULT_CONFIG: EntityConfig = {
-  className: styles.sensitiveDefault,
   label: '敏感信息',
+  style: {
+    background: 'linear-gradient(135deg, #fef3c7, #fde68a)',
+    color: '#92400e',
+  },
 }
 
 type NerHighlightTextProps = {
@@ -35,12 +88,26 @@ type NerHighlightTextProps = {
 
 function EntityToken({ token }: { token: NerToken }) {
   const config = ENTITY_CONFIGS[token.type!] || DEFAULT_CONFIG
-  const className = `${styles.sensitive} ${config.className}${config.numeric ? `${styles.sensitiveNumeric}` : ''}`
+
+  const baseStyle: CSSProperties = {
+    display: 'inline-block',
+    padding: '4px 10px',
+    borderRadius: '6px',
+    letterSpacing: '0.3px',
+    cursor: 'default',
+    fontWeight: 500,
+    ...config.style,
+  }
+
+  if (config.numeric) {
+    baseStyle.fontVariantNumeric = 'tabular-nums'
+    baseStyle.letterSpacing = '0.5px'
+  }
 
   return (
     <Tooltip>
       <TooltipTrigger
-        render={<span className={className}>{token.text}</span>}
+        render={<span style={baseStyle}>{token.text}</span>}
       />
       <TooltipContent className="border-[0.5px] border-components-panel-border system-xs-medium text-text-secondary">
         敏感类型：
@@ -55,11 +122,11 @@ export default function NerHighlightText({ text, className = '', style }: NerHig
 
   return (
     <div className={className} style={style}>
-      {tokens.map((token: NerToken, index: number) => {
+      {tokens.map((token: NerToken) => {
         if (token.type) {
-          return <EntityToken key={index} token={token} />
+          return <EntityToken key={`${token.type}-${token.text}`} token={token} />
         }
-        return <span key={index}>{token.text}</span>
+        return <span key={token.text}>{token.text}</span>
       })}
     </div>
   )

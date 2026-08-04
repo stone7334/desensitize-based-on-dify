@@ -49,7 +49,8 @@ const ChunkContent: FC<ChunkContentProps> = ({
   }
 
   const textContent = sign_content || content || ''
-  if (hasNerAnnotations(textContent)) {
+  const hasAnnotations = hasNerAnnotations(textContent)
+  if (hasAnnotations) {
     return (
       <NerHighlightText
         className={cn('mt-0.5! text-[14px]! text-text-secondary!', isFullDocMode ? 'line-clamp-3' : isCollapsed ? 'line-clamp-2' : 'line-clamp-20', className)}

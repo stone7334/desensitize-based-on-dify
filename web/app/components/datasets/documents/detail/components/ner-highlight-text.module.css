@@ -17,8 +17,9 @@
   letter-spacing: 0.5px;
 }
 
+/* 1. 人名 - 紫色 */
 .sensitiveName {
-  background-image: linear-gradient(135deg, #ece0ff, #ddc9fd);
+  background: linear-gradient(135deg, #ece0ff, #ddc9fd);
   color: #5b21b6;
 }
 
@@ -26,17 +27,19 @@
   box-shadow: 0 3px 8px rgba(124, 58, 237, 0.18);
 }
 
+/* 2. 组织机构 - 绿色 */
 .sensitiveOrg {
-  background-image: linear-gradient(135deg, #ece0ff, #ddc9fd);
-  color: #5b21b6;
+  background: linear-gradient(135deg, #dcfce7, #bbf7d0);
+  color: #15803d;
 }
 
 .sensitiveOrg:hover {
-  box-shadow: 0 3px 8px rgba(124, 58, 237, 0.18);
+  box-shadow: 0 3px 8px rgba(34, 197, 94, 0.18);
 }
 
+/* 3. 地名 - 橙色 */
 .sensitivePlace {
-  background-image: linear-gradient(135deg, #fbe6cb, #f6d4a3);
+  background: linear-gradient(135deg, #fbe6cb, #f6d4a3);
   color: #c2410c;
 }
 
@@ -44,8 +47,9 @@
   box-shadow: 0 3px 8px rgba(234, 88, 12, 0.18);
 }
 
+/* 4. 手机号码 - 蓝色 */
 .sensitivePhone {
-  background-image: linear-gradient(135deg, #d3e2fb, #bcd2f9);
+  background: linear-gradient(135deg, #d3e2fb, #bcd2f9);
   color: #1d4ed8;
 }
 
@@ -53,8 +57,9 @@
   box-shadow: 0 3px 8px rgba(37, 99, 235, 0.18);
 }
 
+/* 5. 身份证号 - 红色 */
 .sensitiveIdCard {
-  background-image: linear-gradient(135deg, #fcdada, #f9bcbc);
+  background: linear-gradient(135deg, #fcdada, #f9bcbc);
   color: #b91c1c;
 }
 
@@ -62,35 +67,39 @@
   box-shadow: 0 3px 8px rgba(220, 38, 38, 0.18);
 }
 
+/* 6. 银行卡号 - 粉色 */
 .sensitiveBankCard {
-  background-image: linear-gradient(135deg, #fcdada, #f9bcbc);
-  color: #b91c1c;
+  background: linear-gradient(135deg, #fce7f3, #fbcfe8);
+  color: #be185d;
 }
 
 .sensitiveBankCard:hover {
-  box-shadow: 0 3px 8px rgba(220, 38, 38, 0.18);
+  box-shadow: 0 3px 8px rgba(219, 39, 119, 0.18);
 }
 
+/* 7. IP地址 - 青色 */
 .sensitiveIp {
-  background-image: linear-gradient(135deg, #d3e2fb, #bcd2f9);
-  color: #1d4ed8;
+  background: linear-gradient(135deg, #cffafe, #a5f3fc);
+  color: #0e7490;
 }
 
 .sensitiveIp:hover {
-  box-shadow: 0 3px 8px rgba(37, 99, 235, 0.18);
+  box-shadow: 0 3px 8px rgba(8, 145, 178, 0.18);
 }
 
+/* 8. 邮箱 - 靛蓝色 */
 .sensitiveEmail {
-  background-image: linear-gradient(135deg, #d3e2fb, #bcd2f9);
-  color: #1d4ed8;
+  background: linear-gradient(135deg, #e0e7ff, #c7d2fe);
+  color: #4338ca;
 }
 
 .sensitiveEmail:hover {
-  box-shadow: 0 3px 8px rgba(37, 99, 235, 0.18);
+  box-shadow: 0 3px 8px rgba(99, 102, 241, 0.18);
 }
 
+/* 默认 - 琥珀色 */
 .sensitiveDefault {
-  background-image: linear-gradient(135deg, #fef3c7, #fde68a);
+  background: linear-gradient(135deg, #fef3c7, #fde68a);
   color: #92400e;
 }
 

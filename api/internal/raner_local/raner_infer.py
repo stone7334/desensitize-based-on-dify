@@ -59,22 +59,43 @@ def raner_predict(text: str):
 
 
 def regex_pii_extract(text: str):
-    """正则捕获结构化敏感信息：手机号/身份证/邮箱/银行卡"""
-    rules = {
-        "手机号码": r"1[3-9]\d{9}",
-        "身份证号": r"[1-9]\d{5}(18|19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx]",
-        "银行卡号": r"\d{16,19}",
-        "邮箱": r"[a-zA-Z0-9_\-]+@[a-zA-Z0-9_\-]+(\.[a-zA-Z0-9_\-]+)+",
-    }
+    """正则捕获结构化敏感信息：手机号/身份证/邮箱/银行卡/IP地址
+
+    按优先级排序：更具体的类型先匹配，避免重叠误检。
+    使用 start-end 区间去重，已有实体被占用的坐标不再重复匹配。
+    """
+    rules = [
+        # 身份证号：最具体，18 位标准格式
+        ("身份证号", r"(?<![0-9])[1-9]\d{5}(18|19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9])"),
+        # 手机号码：11 位，不能是更长数字串的一部分
+        ("手机号码", r"(?<![0-9])1[3-9]\d{9}(?![0-9])"),
+        # 邮箱：格式独特，不会与其他冲突
+        ("邮箱", r"(?<![a-zA-Z0-9_.\-])[a-zA-Z0-9_\-]+@[a-zA-Z0-9_\-]+(\.[a-zA-Z0-9_\-]+)+(?![a-zA-Z0-9_.\-])"),
+        # IP地址：格式独特
+        ("IP地址", r"(?<![0-9.])(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?![0-9.])"),
+        # 银行卡号：16-19 位纯数字，优先级最低
+        ("银行卡号", r"(?<![0-9])\d{16,19}(?![0-9])"),
+    ]
+
     res = []
-    for name, pat in rules.items():
+    used_ranges: list[tuple[int, int]] = []
+
+    def _overlaps(start: int, end: int) -> bool:
+        return any(start < ue and end > us for us, ue in used_ranges)
+
+    for name, pat in rules:
         for match in re.finditer(pat, text):
+            start, end = match.start(), match.end()
+            if _overlaps(start, end):
+                continue
             res.append({
                 "entity_text": match.group(),
                 "entity_type": name,
-                "start": match.start(),
-                "end": match.end(),
+                "start": start,
+                "end": end,
             })
+            used_ranges.append((start, end))
+
     return res
 
 
