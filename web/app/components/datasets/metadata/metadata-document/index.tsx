@@ -3,7 +3,7 @@ import type { FC } from 'react'
 import type { FullDocumentDetail } from '@/models/datasets'
 import { Button } from '@langgenius/dify-ui/button'
 import { cn } from '@langgenius/dify-ui/cn'
-import { RiArrowRightLine, RiEditLine } from '@remixicon/react'
+import { RiEditLine } from '@remixicon/react'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
@@ -112,10 +112,14 @@ const MetadataDocument: FC<Props> = ({
         <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
           <div className="text-xs/5 font-semibold text-text-secondary">{t('metadata.sensitiveDetection.title', { ns: 'dataset' })}</div>
           <div className="mt-1 system-xs-regular text-text-tertiary">{t('metadata.sensitiveDetection.description', { ns: 'dataset' })}</div>
-          <Button variant="primary" className="mt-2" onClick={handleStartDetection} disabled={isDetecting} loading={isDetecting}>
-            <div>{isDetecting ? t('metadata.sensitiveDetection.detecting', { ns: 'dataset' }) : t('metadata.sensitiveDetection.start', { ns: 'dataset' })}</div>
-            <RiArrowRightLine className="ml-1 size-4" />
-          </Button>
+          <div className="mt-2 flex space-x-2">
+            <Button variant="primary" size="small" onClick={handleStartDetection} disabled={isDetecting} loading={isDetecting}>
+              <div>{isDetecting ? t('metadata.sensitiveDetection.detecting', { ns: 'dataset' }) : t('metadata.sensitiveDetection.start', { ns: 'dataset' })}</div>
+            </Button>
+            <Button variant="primary" size="small" onClick={() => {}}>
+              <div>{t('metadata.sensitiveDetection.detectAndSave', { ns: 'dataset' })}</div>
+            </Button>
+          </div>
         </div>
       </div>
 

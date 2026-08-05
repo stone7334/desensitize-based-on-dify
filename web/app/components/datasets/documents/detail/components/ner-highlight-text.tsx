@@ -122,11 +122,11 @@ export default function NerHighlightText({ text, className = '', style }: NerHig
 
   return (
     <div className={className} style={style}>
-      {tokens.map((token: NerToken) => {
+      {tokens.map((token: NerToken, index: number) => {
         if (token.type) {
-          return <EntityToken key={`${token.type}-${token.text}`} token={token} />
+          return <EntityToken key={`${index}-${token.type}-${token.text}`} token={token} />
         }
-        return <span key={token.text}>{token.text}</span>
+        return <span key={`${index}-${token.text}`}>{token.text}</span>
       })}
     </div>
   )
