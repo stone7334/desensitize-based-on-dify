@@ -2,13 +2,16 @@
 import type { SensitiveDetectionContextValue } from './sensitive-detection-context'
 import type { SegmentDetailModel } from '@/models/datasets'
 import { toast } from '@langgenius/dify-ui/toast'
+import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { detectSensitiveInfo } from '@/service/knowledge/ner'
+import { detectAndSave, detectSensitiveInfo } from '@/service/knowledge/ner'
+import { useSegmentListKey } from '@/service/knowledge/use-segment'
 import { SensitiveDetectionContext } from './sensitive-detection-context'
 
 export const SensitiveDetectionProvider = ({ children }: { children: React.ReactNode }) => {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const [annotatedChunks, setAnnotatedChunks] = useState<Record<string, string>>({})
   const [isDetecting, setIsDetecting] = useState(false)
   const [currentSegments, setCurrentSegments] = useState<SegmentDetailModel[]>([])
@@ -55,12 +58,32 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     setAnnotatedChunks({})
   }, [])
 
+  const runDetectionAndSave = useCallback(async (datasetId: string, documentId: string) => {
+    setIsDetecting(true)
+    try {
+      const result = await detectAndSave(datasetId, documentId)
+      // Invalidate segment list so the page reloads annotated content from DB.
+      await queryClient.invalidateQueries({ queryKey: useSegmentListKey })
+      if (result.failed > 0)
+        toast.error(t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
+      else
+        toast.success(t('metadata.sensitiveDetection.saveSuccess', { ns: 'dataset' }))
+    }
+    catch {
+      toast.error(t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
+    }
+    finally {
+      setIsDetecting(false)
+    }
+  }, [queryClient, t])
+
   const value: SensitiveDetectionContextValue = {
     annotatedChunks,
     isDetecting,
     currentSegments,
     setCurrentSegments,
     runDetection,
+    runDetectionAndSave,
     clearDetection,
   }
 

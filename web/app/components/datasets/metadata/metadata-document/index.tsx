@@ -29,11 +29,16 @@ const MetadataDocument: FC<Props> = ({
   const { t } = useTranslation()
 
   const runDetection = useSensitiveDetectionSelector(s => s.runDetection)
+  const runDetectionAndSave = useSensitiveDetectionSelector(s => s.runDetectionAndSave)
   const isDetecting = useSensitiveDetectionSelector(s => s.isDetecting)
 
   const handleStartDetection = React.useCallback(() => {
     runDetection()
   }, [runDetection])
+
+  const handleDetectAndSave = React.useCallback(() => {
+    runDetectionAndSave(datasetId, documentId)
+  }, [runDetectionAndSave, datasetId, documentId])
 
   const {
     embeddingAvailable,
@@ -116,7 +121,7 @@ const MetadataDocument: FC<Props> = ({
             <Button variant="primary" size="small" onClick={handleStartDetection} disabled={isDetecting} loading={isDetecting}>
               <div>{isDetecting ? t('metadata.sensitiveDetection.detecting', { ns: 'dataset' }) : t('metadata.sensitiveDetection.start', { ns: 'dataset' })}</div>
             </Button>
-            <Button variant="primary" size="small" onClick={() => {}}>
+            <Button variant="primary" size="small" onClick={handleDetectAndSave} disabled={isDetecting} loading={isDetecting}>
               <div>{t('metadata.sensitiveDetection.detectAndSave', { ns: 'dataset' })}</div>
             </Button>
           </div>

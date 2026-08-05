@@ -12,6 +12,8 @@ export type SensitiveDetectionContextValue = {
   setCurrentSegments: (segments: SegmentDetailModel[]) => void
   /** Run detection on the current page segments */
   runDetection: () => Promise<void>
+  /** Detect sensitive info across ALL document segments and persist annotated content to DB */
+  runDetectionAndSave: (datasetId: string, documentId: string) => Promise<void>
   /** Clear all annotated results */
   clearDetection: () => void
 }
@@ -22,6 +24,7 @@ export const SensitiveDetectionContext = createContext<SensitiveDetectionContext
   currentSegments: [],
   setCurrentSegments: () => {},
   runDetection: async () => {},
+  runDetectionAndSave: async () => {},
   clearDetection: () => {},
 })
 

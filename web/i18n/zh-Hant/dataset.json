@@ -143,6 +143,8 @@
   "metadata.sensitiveDetection.detectAndSave": "檢測並保存",
   "metadata.sensitiveDetection.detecting": "檢測中...",
   "metadata.sensitiveDetection.error": "敏感資訊檢測失敗",
+  "metadata.sensitiveDetection.saveError": "敏感資訊檢測並保存失敗",
+  "metadata.sensitiveDetection.saveSuccess": "敏感資訊檢測並保存完成",
   "metadata.sensitiveDetection.start": "檢測僅瀏覽",
   "metadata.sensitiveDetection.success": "敏感資訊檢測完成",
   "metadata.sensitiveDetection.title": "敏感資訊檢測",
