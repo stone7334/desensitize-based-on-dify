@@ -59,7 +59,7 @@ def _get_segment_with_summary(segment, dataset_id):
 
 
 class SegmentListQuery(BaseModel):
-    limit: int = Field(default=20, ge=1, le=100)
+    limit: int = Field(default=20, ge=1, le=200)
     status: list[str] = Field(default_factory=list)
     hit_count_gte: int | None = None
     enabled: str = Field(default="all")

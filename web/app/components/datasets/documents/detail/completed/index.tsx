@@ -32,7 +32,7 @@ import {
   useSegmentListContext,
 } from './segment-list-context'
 
-const DEFAULT_LIMIT = 10
+const DEFAULT_LIMIT = 50
 
 type ICompletedProps = {
   embeddingAvailable: boolean
@@ -259,7 +259,7 @@ const Completed: FC<ICompletedProps> = ({
         }}
         pageSize={{
           value: limit,
-          options: [10, 25, 50],
+          options: [50, 100, 150],
           onValueChange: setLimit,
           label: t('pagination.perPage', { ns: 'common' }),
           ariaLabel: t('pagination.perPage', { ns: 'common' }),

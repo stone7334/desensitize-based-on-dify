@@ -77,6 +77,7 @@ const SegmentCard: FC<ISegmentCardProps> = ({
     answer,
     summary,
     keywords,
+    sensitive_entities,
     child_chunks = [],
     created_at,
     updated_at,
@@ -247,6 +248,7 @@ const SegmentCard: FC<ISegmentCardProps> = ({
           answer,
           content,
           sign_content,
+          sensitive_entities,
         }}
         isFullDocMode={isFullDocMode}
         className={contentOpacity}

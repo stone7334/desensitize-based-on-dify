@@ -1,6 +1,5 @@
 import logging
 import operator
-import re
 from uuid import UUID
 
 from flask import request
@@ -51,20 +50,6 @@ def _format_text_with_entities(text: str, entities: list[dict]) -> str:
         last_end = start
 
     return result
-
-
-_NER_TAG_PATTERN = re.compile(r"<【([^】]+)】>([\s\S]*?)</【\1】>")
-
-
-def strip_ner_tags(text: str) -> str:
-    """Remove NER annotation tags from text, restoring plain content.
-
-    Example: "<【人名】>张三</【人名】>在<【地名】>上海</【地名】>" -> "张三在上海"
-
-    Used before re-detection so that repeated detection-and-save runs do not
-    double-wrap already annotated content.
-    """
-    return _NER_TAG_PATTERN.sub(r"\2", text)
 
 
 class NerTextPayload(BaseModel):
@@ -141,23 +126,19 @@ class NerApi(Resource):
 
 def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int, int, int]:
     """Detect sensitive entities in all completed segments of a document and
-    write the annotated text back to ``DocumentSegment.content`` in a single
-    transaction.
+    write the entity list (type + start/end offsets) to ``DocumentSegment.sensitive_entities``.
 
-    The vector index is intentionally NOT refreshed: the persisted annotated
-    content is for display only, while retrieval keeps using the original
-    (pre-annotation) vectors to avoid polluting search quality.
-
-    Re-running on already-annotated content is safe: existing NER tags are
-    stripped before re-detection so content is never double-wrapped.
+    The original ``content`` is NEVER mutated — the frontend renders highlights
+    purely from the coordinate data, so vector indexes remain valid and the raw
+    text stays intact.
 
     Args:
         document_id: Document whose segments should be annotated.
         tenant_id: Tenant scope for the segment query.
 
     Returns:
-        ``(updated, failed, total)`` — segments whose content changed, segments
-        where detection raised, and total segments scanned.
+        ``(updated, failed, total)`` — segments with entity data written,
+        segments where detection raised, and total segments scanned.
     """
     segments = db.session.scalars(
         select(DocumentSegment)
@@ -175,12 +156,12 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
     updated = 0
     failed = 0
     for seg in segments:
-        raw = strip_ner_tags(seg.content)
+        raw = seg.content
         if not raw.strip():
             continue
         try:
             ents = get_all_sensitive_info(raw)
-            seg.content = _format_text_with_entities(raw, ents)
+            seg.sensitive_entities = ents or None
             updated += 1
         except Exception:
             logger.exception("Sensitive detection failed for segment %s", seg.id)

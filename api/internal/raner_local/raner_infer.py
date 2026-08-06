@@ -1,3 +1,4 @@
+import logging
 import sys
 import types
 
@@ -18,8 +19,13 @@ from modelscope.pipelines import pipeline
 from modelscope.utils.constant import Tasks
 
 MODEL_PATH = "D:/models/raner_ner/raner_named-entity-recognition_chinese-base-generic"
+MAX_TOKENS_PER_WINDOW = 510  # 512 - 2 reserved for [CLS]/[SEP]
+OVERLAP_TOKENS = 50
 
 _ner_pipeline = None
+_tokenizer = None
+_char_token_cache: dict[str, int] = {}
+_logger = logging.getLogger(__name__)
 
 # Entity type mapping: RaNER English labels -> Chinese display names
 ENTITY_TYPE_MAP = {
@@ -31,7 +37,7 @@ ENTITY_TYPE_MAP = {
 
 
 def _get_pipeline():
-    """懒加载：首次调用时才加载模型，避免 Dify 启动阻塞"""
+    """Lazy-load the NER pipeline on first call."""
     global _ner_pipeline
     if _ner_pipeline is None:
         _ner_pipeline = pipeline(
@@ -41,21 +47,175 @@ def _get_pipeline():
     return _ner_pipeline
 
 
-def raner_predict(text: str):
-    """调用本地 RaNER pipeline 抽取实体，返回带起止坐标的实体列表"""
-    ner_pipeline = _get_pipeline()
-    result = ner_pipeline(text)
+def _get_tokenizer():
+    """Get the tokenizer from the pipeline's preprocessor.
+
+    This ensures we use the exact same tokenizer the pipeline uses,
+    avoiding token count discrepancies between AutoTokenizer and the
+    pipeline's internal tokenization (which uses is_split_into_words=True
+    and tokenizes character by character).
+    """
+    global _tokenizer
+    if _tokenizer is None:
+        ner_pipeline = _get_pipeline()
+        # The pipeline's preprocessor holds the tokenizer at:
+        # preprocessor.nlp_tokenizer.tokenizer
+        _tokenizer = ner_pipeline.preprocessor.nlp_tokenizer.tokenizer
+    return _tokenizer
+
+
+def _get_char_subtoken_count(char: str, tokenizer) -> int:
+    """Get the number of subtokens for a single character, with caching.
+
+    This matches the pipeline's char-by-char tokenization in
+    _tokenize_text_by_words: tokenizer.encode(char, add_special_tokens=False).
+    """
+    if char not in _char_token_cache:
+        subtoken_ids = tokenizer.encode(char, add_special_tokens=False)
+        # Pipeline treats empty encodings as UNK (single token)
+        _char_token_cache[char] = len(subtoken_ids) if subtoken_ids else 1
+    return _char_token_cache[char]
+
+
+def _build_token_to_char_map(text: str, tokenizer) -> list[int]:
+    """Build token-to-character position mapping using char-by-char tokenization.
+
+    This exactly matches the pipeline's tokenization method when
+    is_split_into_words=True (which is set in tokenizer_config.json).
+    The pipeline converts text to a char list and encodes each char separately.
+
+    Returns a list where token_to_char[j] gives the character index of the j-th token.
+    """
+    token_to_char: list[int] = []
+    for char_idx, char in enumerate(text):
+        count = _get_char_subtoken_count(char, tokenizer)
+        for _ in range(count):
+            token_to_char.append(char_idx)
+    return token_to_char
+
+
+def _parse_ner_result(result):
+    """Parse modelscope NER pipeline output into entity list."""
     entities = []
     for ent in result.get("output", []):
         raw_type = ent["type"]
         cn_type = ENTITY_TYPE_MAP.get(raw_type, raw_type)
-        entities.append({
-            "entity_text": ent["span"],
-            "entity_type": cn_type,
-            "start": int(ent["start"]),
-            "end": int(ent["end"]),
-        })
+        entities.append(
+            {
+                "entity_text": ent["span"],
+                "entity_type": cn_type,
+                "start": int(ent["start"]),
+                "end": int(ent["end"]),
+            }
+        )
     return entities
+
+
+def raner_predict(text: str):
+    """Extract entities using local RaNER pipeline with sliding window for long texts.
+
+    For texts <= MAX_TOKENS_PER_WINDOW tokens, processes directly.
+    For longer texts, splits into overlapping windows, runs NER on each,
+    merges results with deduplication, and validates entity text matches original.
+
+    Token counting uses the same char-by-char method as the pipeline's preprocessor
+    (is_split_into_words=True), ensuring window sizes match exactly what the
+    pipeline can handle without triggering its internal attention_mask truncation bug.
+    """
+    if not text.strip():
+        return []
+
+    ner_pipeline = _get_pipeline()
+    tokenizer = _get_tokenizer()
+
+    # Build token-to-char mapping using the pipeline's char-by-char tokenization
+    token_to_char = _build_token_to_char_map(text, tokenizer)
+    total_tokens = len(token_to_char)
+
+    # Short text: process directly
+    if total_tokens <= MAX_TOKENS_PER_WINDOW:
+        result = ner_pipeline(text)
+        return _parse_ner_result(result)
+
+    # Long text: sliding window processing
+    _logger.info(
+        "NER input has %d tokens (char-by-char), exceeding max %d, using sliding window",
+        total_tokens,
+        MAX_TOKENS_PER_WINDOW,
+    )
+
+    step = MAX_TOKENS_PER_WINDOW - OVERLAP_TOKENS
+    all_entities = []
+    start = 0
+
+    while start < total_tokens:
+        end = min(start + MAX_TOKENS_PER_WINDOW, total_tokens)
+
+        # Map token range to character range
+        char_start = token_to_char[start]
+        char_end = token_to_char[end - 1] + 1
+        window_text = text[char_start:char_end]
+
+        # Run NER on this window
+        result = ner_pipeline(window_text)
+        window_entities = _parse_ner_result(result)
+
+        # Adjust coordinates to global positions
+        for ent in window_entities:
+            all_entities.append(
+                {
+                    "entity_text": ent["entity_text"],
+                    "entity_type": ent["entity_type"],
+                    "start": ent["start"] + char_start,
+                    "end": ent["end"] + char_start,
+                }
+            )
+
+        start += step
+        if end == total_tokens:
+            break
+
+    # Deduplicate entities in overlapping regions by (start, end, type) triple
+    seen = set()
+    unique_entities = []
+    for ent in all_entities:
+        key = (ent["start"], ent["end"], ent["entity_type"])
+        if key not in seen:
+            seen.add(key)
+            unique_entities.append(ent)
+
+    # Validate entity text matches original text at the stated position
+    validated = []
+    dropped = 0
+    for ent in unique_entities:
+        expected_text = text[ent["start"] : ent["end"]]
+        if ent["entity_text"] == expected_text:
+            validated.append(ent)
+        else:
+            # Coordinate mismatch: try to find entity text nearby
+            search_start = max(0, ent["start"] - OVERLAP_TOKENS)
+            search_end = min(len(text), ent["end"] + OVERLAP_TOKENS)
+            idx = text.find(ent["entity_text"], search_start, search_end)
+            if idx != -1:
+                validated.append(
+                    {
+                        "entity_text": ent["entity_text"],
+                        "entity_type": ent["entity_type"],
+                        "start": idx,
+                        "end": idx + len(ent["entity_text"]),
+                    }
+                )
+            else:
+                dropped += 1
+
+    if dropped:
+        _logger.warning(
+            "Dropped %d/%d NER entities due to coordinate mismatch after sliding window",
+            dropped,
+            len(unique_entities),
+        )
+
+    return validated
 
 
 def regex_pii_extract(text: str):
@@ -88,12 +248,14 @@ def regex_pii_extract(text: str):
             start, end = match.start(), match.end()
             if _overlaps(start, end):
                 continue
-            res.append({
-                "entity_text": match.group(),
-                "entity_type": name,
-                "start": start,
-                "end": end,
-            })
+            res.append(
+                {
+                    "entity_text": match.group(),
+                    "entity_type": name,
+                    "start": start,
+                    "end": end,
+                }
+            )
             used_ranges.append((start, end))
 
     return res

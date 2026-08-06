@@ -1,8 +1,8 @@
 'use client'
 import type { CSSProperties } from 'react'
-import type { NerToken } from '@/app/components/datasets/documents/detail/utils/parse-ner-text'
+import type { NerToken, SensitiveEntityInput } from '@/app/components/datasets/documents/detail/utils/parse-ner-text'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/tooltip'
-import { parseNerText } from '@/app/components/datasets/documents/detail/utils/parse-ner-text'
+import { buildTokensFromEntities, parseNerText } from '@/app/components/datasets/documents/detail/utils/parse-ner-text'
 
 type EntityConfig = {
   style: CSSProperties
@@ -82,6 +82,7 @@ const DEFAULT_CONFIG: EntityConfig = {
 
 type NerHighlightTextProps = {
   text: string
+  entities?: SensitiveEntityInput[]
   className?: string
   style?: CSSProperties
 }
@@ -117,8 +118,10 @@ function EntityToken({ token }: { token: NerToken }) {
   )
 }
 
-export default function NerHighlightText({ text, className = '', style }: NerHighlightTextProps) {
-  const tokens = parseNerText(text)
+export default function NerHighlightText({ text, entities, className = '', style }: NerHighlightTextProps) {
+  const tokens = entities && entities.length > 0
+    ? buildTokensFromEntities(text, entities)
+    : parseNerText(text)
 
   return (
     <div className={className} style={style}>

@@ -1,17 +1,19 @@
 import type { FC } from 'react'
 import type { SegmentListContextValue } from '..'
+import type { SensitiveEntity } from '@/models/datasets'
 import { cn } from '@langgenius/dify-ui/cn'
 import * as React from 'react'
 import { Markdown } from '@/app/components/base/markdown'
 import { useSegmentListContext } from '..'
 import NerHighlightText from '../../components/ner-highlight-text'
-import { hasNerAnnotations } from '../../utils/parse-ner-text'
+import { hasNerAnnotations, hasSensitiveEntities } from '../../utils/parse-ner-text'
 
 type ChunkContentProps = {
   detail: {
     answer?: string
     content: string
     sign_content: string
+    sensitive_entities?: SensitiveEntity[]
   }
   isFullDocMode: boolean
   className?: string
@@ -24,12 +26,12 @@ const ChunkContent: FC<ChunkContentProps> = ({
   isFullDocMode,
   className,
 }) => {
-  const { answer, content, sign_content } = detail
+  const { answer, content, sign_content, sensitive_entities } = detail
   const isCollapsed = useSegmentListContext(selectIsCollapsed)
 
   if (answer) {
-    const qContent = hasNerAnnotations(content)
-      ? <NerHighlightText className={cn('text-[14px]! text-text-secondary', isCollapsed ? 'line-clamp-2' : 'line-clamp-20')} text={content} />
+    const qContent = hasSensitiveEntities(sensitive_entities) || hasNerAnnotations(content)
+      ? <NerHighlightText className={cn('text-[14px]! text-text-secondary', isCollapsed ? 'line-clamp-2' : 'line-clamp-20')} text={content} entities={sensitive_entities} />
       : <Markdown className={cn('text-[14px]! text-text-secondary', isCollapsed ? 'line-clamp-2' : 'line-clamp-20')} content={content} customDisallowedElements={['input']} />
     const aContent = hasNerAnnotations(answer)
       ? <NerHighlightText className={cn('text-[14px]! text-text-secondary', isCollapsed ? 'line-clamp-2' : 'line-clamp-20')} text={answer} />
@@ -49,12 +51,13 @@ const ChunkContent: FC<ChunkContentProps> = ({
   }
 
   const textContent = sign_content || content || ''
-  const hasAnnotations = hasNerAnnotations(textContent)
+  const hasAnnotations = hasSensitiveEntities(sensitive_entities) || hasNerAnnotations(textContent)
   if (hasAnnotations) {
     return (
       <NerHighlightText
         className={cn('mt-0.5! text-[14px]! text-text-secondary!', isFullDocMode ? 'line-clamp-3' : isCollapsed ? 'line-clamp-2' : 'line-clamp-20', className)}
         text={textContent}
+        entities={sensitive_entities}
       />
     )
   }

@@ -94,7 +94,7 @@ class MetaDataConfig(BaseModel):
 
 class KnowledgeConfig(BaseModel):
     original_document_id: str | None = None
-    duplicate: bool = True
+    duplicate: bool = False
     indexing_technique: Literal["high_quality", "economy"]
     data_source: DataSource | None = None
     process_rule: ProcessRule | None = None

@@ -549,6 +549,13 @@ export type Attachment = {
   source_url: string
 }
 
+export type SensitiveEntity = {
+  entity_text: string
+  entity_type: string
+  start: number
+  end: number
+}
+
 export type SegmentDetailModel = {
   id: string
   position: number
@@ -558,6 +565,7 @@ export type SegmentDetailModel = {
   word_count: number
   tokens: number
   keywords: string[]
+  sensitive_entities?: SensitiveEntity[]
   index_node_id: string
   index_node_hash: string
   hit_count: number

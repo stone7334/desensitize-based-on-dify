@@ -191,6 +191,7 @@ export function SegmentDetail({
             onQuestionChange={question => setQuestion(question)}
             onAnswerChange={answer => setAnswer(answer)}
             isEditMode={isEditMode}
+            entities={segInfo?.sensitive_entities}
           />
         </div>
 

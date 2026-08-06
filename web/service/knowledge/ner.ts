@@ -18,11 +18,11 @@ export type DetectSaveResponse = {
 }
 
 /**
- * Detect sensitive info in all segments of a document and persist annotated
- * content back to the database (server-side batch operation).
+ * Detect sensitive info in all segments of a document and persist entity
+ * coordinates (type + start/end offsets) to the database.
  *
- * The backend strips existing NER tags before re-detection, so this is safe to
- * call repeatedly. Vector index is intentionally not refreshed.
+ * The original content is NOT mutated — the frontend renders highlights from
+ * coordinate data, so vector indexes remain valid and raw text stays intact.
  */
 export function detectAndSave(datasetId: string, documentId: string): Promise<DetectSaveResponse> {
   return post<DetectSaveResponse>(

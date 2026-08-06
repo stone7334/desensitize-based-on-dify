@@ -13,8 +13,49 @@ export type NerToken = {
   type?: string
 }
 
+export type SensitiveEntityInput = {
+  entity_text: string
+  entity_type: string
+  start: number
+  end: number
+}
+
 export function hasNerAnnotations(text: string): boolean {
   return /<【[^】]+】>[\s\S]*?<\/【[^】]+】>/.test(text)
+}
+
+export function hasSensitiveEntities(entities?: SensitiveEntityInput[]): boolean {
+  return !!(entities && entities.length > 0)
+}
+
+/**
+ * Build tokens from text + coordinate-based entity list.
+ *
+ * Sorts entities by start offset, slices the raw text into alternating
+ * plain-segment / entity-segment tokens, and skips overlapping entities
+ * (first match wins).
+ */
+export function buildTokensFromEntities(text: string, entities: SensitiveEntityInput[]): NerToken[] {
+  if (!entities.length)
+    return [{ text }]
+
+  const sorted = [...entities].sort((a, b) => a.start - b.start)
+  const tokens: NerToken[] = []
+  let cursor = 0
+
+  for (const ent of sorted) {
+    if (ent.start < cursor)
+      continue
+    if (ent.start > cursor)
+      tokens.push({ text: text.slice(cursor, ent.start) })
+    tokens.push({ text: ent.entity_text, type: ent.entity_type })
+    cursor = ent.end
+  }
+
+  if (cursor < text.length)
+    tokens.push({ text: text.slice(cursor) })
+
+  return tokens
 }
 
 export function parseNerText(text: string): NerToken[] {

@@ -32,6 +32,7 @@ segment_fields = {
     "word_count": fields.Integer,
     "tokens": fields.Integer,
     "keywords": fields.List(fields.String),
+    "sensitive_entities": fields.List(fields.Raw),
     "index_node_id": fields.String,
     "index_node_hash": fields.String,
     "hit_count": fields.Integer,

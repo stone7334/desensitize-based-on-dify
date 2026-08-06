@@ -1,4 +1,5 @@
 import type { ComponentProps, FC } from 'react'
+import type { SensitiveEntity } from '@/models/datasets'
 import { cn } from '@langgenius/dify-ui/cn'
 import * as React from 'react'
 import { useEffect, useRef, useState } from 'react'
@@ -6,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { Markdown } from '@/app/components/base/markdown'
 import { ChunkingMode } from '@/models/datasets'
 import NerHighlightText from '../../components/ner-highlight-text'
-import { hasNerAnnotations } from '../../utils/parse-ner-text'
+import { hasNerAnnotations, hasSensitiveEntities } from '../../utils/parse-ner-text'
 
 type IContentProps = ComponentProps<'textarea'>
 
@@ -151,6 +152,7 @@ type IChunkContentProps = {
   onAnswerChange?: (answer: string) => void
   isEditMode?: boolean
   docForm: ChunkingMode
+  entities?: SensitiveEntity[]
 }
 
 const ChunkContent: FC<IChunkContentProps> = ({
@@ -160,6 +162,7 @@ const ChunkContent: FC<IChunkContentProps> = ({
   onAnswerChange,
   isEditMode,
   docForm,
+  entities,
 }) => {
   const { t } = useTranslation()
 
@@ -176,11 +179,12 @@ const ChunkContent: FC<IChunkContentProps> = ({
   }
 
   if (!isEditMode) {
-    if (hasNerAnnotations(question)) {
+    if (hasSensitiveEntities(entities) || hasNerAnnotations(question)) {
       return (
         <NerHighlightText
           className="size-full text-[14px]! text-text-secondary!"
           text={question}
+          entities={entities}
         />
       )
     }
