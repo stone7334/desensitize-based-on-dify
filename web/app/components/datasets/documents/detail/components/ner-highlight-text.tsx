@@ -2,38 +2,39 @@
 import type { CSSProperties } from 'react'
 import type { NerToken, SensitiveEntityInput } from '@/app/components/datasets/documents/detail/utils/parse-ner-text'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/tooltip'
+import { useTranslation } from 'react-i18next'
 import { buildTokensFromEntities, parseNerText } from '@/app/components/datasets/documents/detail/utils/parse-ner-text'
 
 type EntityConfig = {
   style: CSSProperties
   numeric?: boolean
-  label: string
+  labelKey: string
 }
 
 const ENTITY_CONFIGS: Record<string, EntityConfig> = {
   人名: {
-    label: '姓名',
+    labelKey: 'ner.type.person',
     style: {
       background: 'linear-gradient(135deg, #ece0ff, #ddc9fd)',
       color: '#5b21b6',
     },
   },
   组织机构: {
-    label: '组织机构',
+    labelKey: 'ner.type.organization',
     style: {
       background: 'linear-gradient(135deg, #dcfce7, #bbf7d0)',
       color: '#15803d',
     },
   },
   地名: {
-    label: '地名',
+    labelKey: 'ner.type.location',
     style: {
       background: 'linear-gradient(135deg, #fbe6cb, #f6d4a3)',
       color: '#c2410c',
     },
   },
   手机号码: {
-    label: '手机号',
+    labelKey: 'ner.type.phone',
     numeric: true,
     style: {
       background: 'linear-gradient(135deg, #d3e2fb, #bcd2f9)',
@@ -41,7 +42,7 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
     },
   },
   身份证号: {
-    label: '身份证号',
+    labelKey: 'ner.type.idCard',
     numeric: true,
     style: {
       background: 'linear-gradient(135deg, #fcdada, #f9bcbc)',
@@ -49,7 +50,7 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
     },
   },
   银行卡号: {
-    label: '银行卡号',
+    labelKey: 'ner.type.bankCard',
     numeric: true,
     style: {
       background: 'linear-gradient(135deg, #fce7f3, #fbcfe8)',
@@ -57,14 +58,14 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
     },
   },
   IP地址: {
-    label: 'IP地址',
+    labelKey: 'ner.type.ip',
     style: {
       background: 'linear-gradient(135deg, #cffafe, #a5f3fc)',
       color: '#0e7490',
     },
   },
   邮箱: {
-    label: '邮箱',
+    labelKey: 'ner.type.email',
     style: {
       background: 'linear-gradient(135deg, #e0e7ff, #c7d2fe)',
       color: '#4338ca',
@@ -73,7 +74,7 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
 }
 
 const DEFAULT_CONFIG: EntityConfig = {
-  label: '敏感信息',
+  labelKey: 'ner.defaultType',
   style: {
     background: 'linear-gradient(135deg, #fef3c7, #fde68a)',
     color: '#92400e',
@@ -88,6 +89,7 @@ type NerHighlightTextProps = {
 }
 
 function EntityToken({ token }: { token: NerToken }) {
+  const { t } = useTranslation('datasetDocuments')
   const config = ENTITY_CONFIGS[token.type!] || DEFAULT_CONFIG
 
   const baseStyle: CSSProperties = {
@@ -111,8 +113,10 @@ function EntityToken({ token }: { token: NerToken }) {
         render={<span style={baseStyle}>{token.text}</span>}
       />
       <TooltipContent className="border-[0.5px] border-components-panel-border system-xs-medium text-text-secondary">
-        敏感类型：
-        {config.label}
+        {t('ner.sensitiveType')}
+        ：
+        {t(config.labelKey)}
+        {token.prob != null && `（${t('ner.confidence')} ${Math.round(token.prob * 100)}%）`}
       </TooltipContent>
     </Tooltip>
   )

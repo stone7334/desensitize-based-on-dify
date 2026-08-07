@@ -1,3 +1,37 @@
+"""Local RaNER NER pipeline with sliding-window inference and token-level confidence.
+
+Purpose
+-------
+Wraps the ModelScope RaNER (BERT+CRF) pipeline to extract named entities and
+structured PII (phone/ID/email/IP/bank-card) from text, returning a unified
+entity list with character offsets and confidence scores.
+
+Key invariants & gotchas
+------------------------
+- **Local model only**: MODEL_PATH points to a local directory; never download
+  remotely (project hard constraint).
+- **Char-by-char tokenization**: the pipeline's tokenizer_config.json sets
+  ``is_split_into_words=True``, so text is tokenized character by character.
+  Token counting and window splitting must match this to avoid the pipeline's
+  internal attention_mask truncation bug (see _build_token_to_char_map).
+- **Hook-cached logits**: _get_pipeline() monkey-patches ``forward`` to cache
+  raw logits and offset_mapping on the pipeline instance
+  (``_last_logits`` / ``_last_offset_mapping``).  _compute_entity_avg_confidence
+  reads these to compute the average per-token probability of each entity
+  without re-running inference.  Callers must invoke the confidence function
+  *immediately after* ``ner_pipeline(text)`` and before the next inference,
+  otherwise the cache is overwritten.
+- **Sliding window**: texts exceeding MAX_TOKENS_PER_WINDOW (510) are split
+  into overlapping windows (OVERLAP_TOKENS=50).  Entity coordinates are
+  re-based to global positions, deduplicated by (start, end, type), and
+  validated against the original text.
+- **Confidence semantics**: RaNER (BERT+CRF) only emits per-token label
+  probabilities; there is no native entity-level confidence.  The pipeline
+  returns only the starting-token (B-/S-) probability, which underestimates
+  long entities.  We approximate entity confidence as the arithmetic mean of
+  predicted-label probabilities across all tokens in the entity span.
+"""
+
 import logging
 import sys
 import types
@@ -14,7 +48,9 @@ if "transformers.onnx" not in sys.modules:
     sys.modules["transformers.onnx"] = _onnx_mod
 
 import re
+from typing import Any
 
+import torch
 from modelscope.pipelines import pipeline
 from modelscope.utils.constant import Tasks
 
@@ -37,13 +73,27 @@ ENTITY_TYPE_MAP = {
 
 
 def _get_pipeline():
-    """Lazy-load the NER pipeline on first call."""
+    """Lazy-load the NER pipeline on first call, with Hook to capture logits."""
     global _ner_pipeline
     if _ner_pipeline is None:
         _ner_pipeline = pipeline(
             task=Tasks.named_entity_recognition,
             model=MODEL_PATH,
         )
+        # Hook: capture raw logits and offset_mapping from the last inference
+        _ner_pipeline._last_logits = None
+        _ner_pipeline._last_offset_mapping = None
+
+        original_forward = _ner_pipeline.forward
+
+        def hooked_forward(inputs, **kwargs):
+            result = original_forward(inputs, **kwargs)
+            _ner_pipeline._last_logits = result.get('logits')
+            _ner_pipeline._last_offset_mapping = inputs.get('offset_mapping')
+            return result
+
+        _ner_pipeline.forward = hooked_forward
+
     return _ner_pipeline
 
 
@@ -94,18 +144,95 @@ def _build_token_to_char_map(text: str, tokenizer) -> list[int]:
     return token_to_char
 
 
+def _compute_entity_avg_confidence(ner_pipeline: Any, entities: list[dict]) -> list[dict]:
+    """Compute average token-level confidence for each entity using cached logits.
+
+    ModelScope Pipeline only returns the probability of the entity's starting
+    token (B-/S- label), which significantly underestimates confidence for
+    long entities (e.g., organization names spanning 10+ tokens). This function
+    uses the logits cached by the Hook in _get_pipeline() to calculate the
+    average probability of all tokens within each entity, without re-running
+    model inference.
+
+    Args:
+        ner_pipeline: The ModelScope pipeline instance with cached logits.
+        entities: List of entities with 'start', 'end' character offsets.
+
+    Returns:
+        The entities list updated with 'prob' field containing the average
+        token confidence (float, 0.0-1.0). Entities for which confidence
+        cannot be calculated will have 'prob' set to None.
+    """
+    if not entities:
+        return entities
+
+    # Use cached logits from Hook (no extra inference)
+    logits = ner_pipeline._last_logits
+    offset_mapping = ner_pipeline._last_offset_mapping
+
+    if logits is None or offset_mapping is None:
+        # Fallback: logits not available (should not happen after Hook)
+        _logger.warning("Logits/offset_mapping is None in confidence computation, skipping")
+        for ent in entities:
+            ent["prob"] = None
+        return entities
+
+    # Handle batch dimension
+    if len(logits.shape) == 3:
+        logits = logits[0]
+    if len(offset_mapping.shape) == 3:
+        offset_mapping = offset_mapping[0]
+
+    # Compute softmax probabilities
+    probs = torch.softmax(logits, dim=-1)  # [seq_len, num_labels]
+    predictions = logits.argmax(dim=-1)  # [seq_len]
+
+    for ent in entities:
+        start_char = ent["start"]
+        end_char = ent["end"]
+
+        # Find token indices whose offsets overlap with the entity's character range
+        token_indices = []
+        for i, (off_start, off_end) in enumerate(offset_mapping):
+            token_start = int(off_start)
+            token_end = int(off_end)
+            # Token overlaps with entity if its range intersects [start_char, end_char]
+            if token_start < end_char and token_end > start_char:
+                token_indices.append(i)
+
+        if token_indices:
+            # Average probability of each token's predicted label
+            avg_prob = probs[token_indices, predictions[token_indices]].mean().item()
+            ent["prob"] = float(avg_prob)
+        else:
+            # Fallback: keep None if no tokens found
+            _logger.warning("Entity '%s' [%d:%d]: no tokens found in offset_mapping", ent["entity_text"], start_char, end_char)
+            ent["prob"] = None
+
+    return entities
+
+
 def _parse_ner_result(result):
-    """Parse modelscope NER pipeline output into entity list."""
+    """Parse modelscope NER pipeline output into entity list.
+
+    Each entity carries a `prob` field (softmax confidence of the entity's
+    starting token), which is always returned by the ModelScope pipeline
+    (return_prob defaults to True). Regular-expression matches have no
+    probability and will leave this field as None.
+    """
     entities = []
     for ent in result.get("output", []):
         raw_type = ent["type"]
         cn_type = ENTITY_TYPE_MAP.get(raw_type, raw_type)
+        # pipeline returns numpy.float32; cast to native float for JSON safety
+        prob = ent.get("prob")
         entities.append(
             {
                 "entity_text": ent["span"],
                 "entity_type": cn_type,
                 "start": int(ent["start"]),
                 "end": int(ent["end"]),
+                "prob": float(prob) if prob is not None else None,
             }
         )
     return entities
@@ -135,7 +262,10 @@ def raner_predict(text: str):
     # Short text: process directly
     if total_tokens <= MAX_TOKENS_PER_WINDOW:
         result = ner_pipeline(text)
-        return _parse_ner_result(result)
+        entities = _parse_ner_result(result)
+        # Recalculate confidence using cached logits (Hook), no extra inference
+        entities = _compute_entity_avg_confidence(ner_pipeline, entities)
+        return entities
 
     # Long text: sliding window processing
     _logger.info(
@@ -159,6 +289,8 @@ def raner_predict(text: str):
         # Run NER on this window
         result = ner_pipeline(window_text)
         window_entities = _parse_ner_result(result)
+        # Compute confidence using this window's cached logits (before next inference overwrites)
+        window_entities = _compute_entity_avg_confidence(ner_pipeline, window_entities)
 
         # Adjust coordinates to global positions
         for ent in window_entities:
@@ -168,6 +300,7 @@ def raner_predict(text: str):
                     "entity_type": ent["entity_type"],
                     "start": ent["start"] + char_start,
                     "end": ent["end"] + char_start,
+                    "prob": ent.get("prob"),
                 }
             )
 
@@ -203,6 +336,7 @@ def raner_predict(text: str):
                         "entity_type": ent["entity_type"],
                         "start": idx,
                         "end": idx + len(ent["entity_text"]),
+                        "prob": ent.get("prob"),
                     }
                 )
             else:
