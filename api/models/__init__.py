@@ -98,6 +98,7 @@ from .provider import (
     TenantDefaultModel,
     TenantPreferredModelProvider,
 )
+from .sensitive_regex_rule import SensitiveRegexRule
 from .source import DataSourceApiKeyAuthBinding, DataSourceOauthBinding
 from .task import CeleryTask, CeleryTaskSet
 from .tools import (
@@ -210,6 +211,7 @@ __all__ = [
     "ProviderType",
     "RecommendedApp",
     "SavedMessage",
+    "SensitiveRegexRule",
     "Site",
     "Tag",
     "TagBinding",

@@ -48,6 +48,7 @@ if "transformers.onnx" not in sys.modules:
     sys.modules["transformers.onnx"] = _onnx_mod
 
 import re
+from datetime import datetime
 from typing import Any
 
 import torch
@@ -61,6 +62,8 @@ OVERLAP_TOKENS = 50
 _ner_pipeline = None
 _tokenizer = None
 _char_token_cache: dict[str, int] = {}
+_regex_rules_cache: list[tuple[str, str]] | None = None
+_regex_rules_cache_fingerprint: datetime | None = None
 _logger = logging.getLogger(__name__)
 
 # Entity type mapping: RaNER English labels -> Chinese display names
@@ -355,24 +358,44 @@ def raner_predict(text: str):
     return validated
 
 
-def regex_pii_extract(text: str):
-    """正则捕获结构化敏感信息：手机号/身份证/邮箱/银行卡/IP地址
+def _get_regex_rules() -> list[tuple[str, str]]:
+    """从数据库加载启用的正则规则（按 priority 升序），带进程内缓存。
 
-    按优先级排序：更具体的类型先匹配，避免重叠误检。
-    使用 start-end 区间去重，已有实体被占用的坐标不再重复匹配。
+    缓存指纹为 ``max(updated_at)``：仅当规则被修改时才重新加载全量，
+    未变化时每次调用只发起一次 scalar 查询。无降级兜底：表为空时
+    返回空列表，``regex_pii_extract`` 将不进行任何正则匹配。
+
+    延迟导入 ``db`` 和 ``SensitiveRegexRule`` 以避免模块加载阶段对
+    Flask 应用上下文的依赖，并与 ``_get_pipeline`` 的懒加载模式一致。
     """
-    rules = [
-        # 身份证号：最具体，18 位标准格式
-        ("身份证号", r"(?<![0-9])[1-9]\d{5}(18|19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9])"),
-        # 手机号码：11 位，不能是更长数字串的一部分
-        ("手机号码", r"(?<![0-9])1[3-9]\d{9}(?![0-9])"),
-        # 邮箱：格式独特，不会与其他冲突
-        ("邮箱", r"(?<![a-zA-Z0-9_.\-])[a-zA-Z0-9_\-]+@[a-zA-Z0-9_\-]+(\.[a-zA-Z0-9_\-]+)+(?![a-zA-Z0-9_.\-])"),
-        # IP地址：格式独特
-        ("IP地址", r"(?<![0-9.])(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?![0-9.])"),
-        # 银行卡号：16-19 位纯数字，优先级最低
-        ("银行卡号", r"(?<![0-9])\d{16,19}(?![0-9])"),
-    ]
+    global _regex_rules_cache, _regex_rules_cache_fingerprint
+    from sqlalchemy import func, select
+
+    from extensions.ext_database import db
+    from models.sensitive_regex_rule import SensitiveRegexRule
+
+    fingerprint = db.session.scalar(select(func.max(SensitiveRegexRule.updated_at)))
+    if _regex_rules_cache is not None and _regex_rules_cache_fingerprint == fingerprint:
+        return _regex_rules_cache
+
+    rows = db.session.scalars(
+        select(SensitiveRegexRule)
+        .where(SensitiveRegexRule.enabled == True)
+        .order_by(SensitiveRegexRule.priority.asc())
+    ).all()
+    _regex_rules_cache = [(r.entity_type, r.pattern) for r in rows]
+    _regex_rules_cache_fingerprint = fingerprint
+    return _regex_rules_cache
+
+
+def regex_pii_extract(text: str):
+    """正则捕获结构化敏感信息：从数据库读取规则，按优先级匹配并去重。
+
+    规则来源于 ``sensitive_regex_rules`` 表（通过 ``_get_regex_rules``
+    加载并缓存，按 priority 升序），无硬编码兜底。使用 start-end 区间
+    去重，已有实体被占用的坐标不再重复匹配。
+    """
+    rules = _get_regex_rules()
 
     res = []
     used_ranges: list[tuple[int, int]] = []
@@ -381,7 +404,12 @@ def regex_pii_extract(text: str):
         return any(start < ue and end > us for us, ue in used_ranges)
 
     for name, pat in rules:
-        for match in re.finditer(pat, text):
+        try:
+            compiled = re.compile(pat)
+        except re.error:
+            _logger.exception("Invalid regex pattern for rule '%s': %s", name, pat)
+            continue
+        for match in compiled.finditer(text):
             start, end = match.start(), match.end()
             if _overlaps(start, end):
                 continue
