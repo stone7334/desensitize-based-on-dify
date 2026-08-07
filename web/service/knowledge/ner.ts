@@ -1,5 +1,5 @@
 // eslint-disable-next-line no-restricted-imports -- NER endpoint has no generated contract yet
-import { post } from '../base'
+import { del, get, post, put } from '../base'
 
 export type NerFormattedTextResponse = {
   formatted_text: string
@@ -17,6 +17,21 @@ export type DetectSaveResponse = {
   total: number
 }
 
+export type SensitiveRegexRule = {
+  id: string
+  name: string
+  entity_type: string
+  pattern: string
+  priority: number
+  enabled: boolean
+  description: string | null
+}
+
+export type FetchSensitiveRegexRulesResponse = {
+  rules: SensitiveRegexRule[]
+  total: number
+}
+
 /**
  * Detect sensitive info in all segments of a document and persist entity
  * coordinates (type + start/end offsets) to the database.
@@ -29,4 +44,34 @@ export function detectAndSave(datasetId: string, documentId: string): Promise<De
     `/datasets/${datasetId}/documents/${documentId}/segments/detect-sensitive-save`,
     { body: {} },
   )
+}
+
+/**
+ * Fetch all sensitive regex rules for management UI.
+ */
+export function fetchSensitiveRegexRules(): Promise<FetchSensitiveRegexRulesResponse> {
+  return get<FetchSensitiveRegexRulesResponse>('/inner/raner/sensitive-regex-rules')
+}
+
+export type CreateSensitiveRegexRuleRequest = {
+  name: string
+  entity_type: string
+  pattern: string
+  priority?: number
+  enabled?: boolean
+  description?: string
+}
+
+export function createSensitiveRegexRule(data: CreateSensitiveRegexRuleRequest): Promise<SensitiveRegexRule> {
+  return post<SensitiveRegexRule>('/inner/raner/sensitive-regex-rules', { body: data })
+}
+
+export type UpdateSensitiveRegexRuleRequest = Partial<CreateSensitiveRegexRuleRequest>
+
+export function updateSensitiveRegexRule(id: string, data: UpdateSensitiveRegexRuleRequest): Promise<SensitiveRegexRule> {
+  return put<SensitiveRegexRule>(`/inner/raner/sensitive-regex-rules/${id}`, { body: data })
+}
+
+export function deleteSensitiveRegexRule(id: string): Promise<void> {
+  return del<void>(`/inner/raner/sensitive-regex-rules/${id}`)
 }

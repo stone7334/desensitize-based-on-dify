@@ -3,7 +3,7 @@ import operator
 from uuid import UUID
 
 from flask import request
-from flask_restx import Resource
+from flask_restx import Resource, fields
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from werkzeug.exceptions import Forbidden, NotFound
@@ -210,3 +210,180 @@ class DatasetSensitiveDetectSaveApi(Resource):
 
         updated, failed, total = _detect_and_persist_segments(document_id_str, current_tenant_id)
         return {"updated": updated, "failed": failed, "total": total}, 200
+
+
+@console_ns.route("/inner/raner/sensitive-regex-rules")
+class SensitiveRegexRulesApi(Resource):
+    @console_ns.doc("get_sensitive_regex_rules")
+    @console_ns.doc(description="Get all sensitive regex rules for management UI")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        """Get all sensitive regex rules ordered by priority (for management)."""
+        from models.sensitive_regex_rule import SensitiveRegexRule
+
+        rules = db.session.scalars(
+            select(SensitiveRegexRule)
+            .order_by(SensitiveRegexRule.priority.asc())
+        ).all()
+
+        return {
+            "rules": [
+                {
+                    "id": rule.id,
+                    "name": rule.name,
+                    "entity_type": rule.entity_type,
+                    "pattern": rule.pattern,
+                    "priority": rule.priority,
+                    "enabled": rule.enabled,
+                    "description": rule.description,
+                }
+                for rule in rules
+            ],
+            "total": len(rules),
+        }, 200
+
+    @console_ns.doc("create_sensitive_regex_rule")
+    @console_ns.doc(description="Create a new sensitive regex rule")
+    @console_ns.expect(
+        console_ns.model(
+            "CreateSensitiveRegexRuleRequest",
+            {
+                "name": fields.String(required=True, description="Rule display name"),
+                "entity_type": fields.String(
+                    required=True, description="Entity type identifier"
+                ),
+                "pattern": fields.String(
+                    required=True, description="Regex pattern string"
+                ),
+                "priority": fields.Integer(
+                    required=False, default=0,
+                    description="Match priority (lower = first)"
+                ),
+                "enabled": fields.Boolean(
+                    required=False, default=True,
+                    description="Whether the rule is enabled"
+                ),
+                "description": fields.String(
+                    required=False, description="Rule description"
+                ),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self):
+        """Create a new sensitive regex rule."""
+        import re
+
+        data = request.json
+        name = data.get("name", "").strip()
+        entity_type = data.get("entity_type", "").strip()
+        pattern = data.get("pattern", "").strip()
+
+        if not name or not entity_type or not pattern:
+            return {"error": "name, entity_type, and pattern are required"}, 400
+
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            return {"error": f"Invalid regex pattern: {e}"}, 400
+
+        from models.sensitive_regex_rule import SensitiveRegexRule
+
+        rule = SensitiveRegexRule(
+            name=name,
+            entity_type=entity_type,
+            pattern=pattern,
+            priority=data.get("priority", 0),
+            enabled=data.get("enabled", True),
+            description=data.get("description", ""),
+        )
+        db.session.add(rule)
+        db.session.commit()
+
+        return {
+            "id": rule.id,
+            "name": rule.name,
+            "entity_type": rule.entity_type,
+            "pattern": rule.pattern,
+            "priority": rule.priority,
+            "enabled": rule.enabled,
+            "description": rule.description,
+        }, 201
+
+
+@console_ns.route("/inner/raner/sensitive-regex-rules/<rule_id>")
+class SensitiveRegexRuleApi(Resource):
+    @console_ns.doc("update_sensitive_regex_rule")
+    @console_ns.doc(description="Update an existing sensitive regex rule")
+    @console_ns.expect(
+        console_ns.model(
+            "UpdateSensitiveRegexRuleRequest",
+            {
+                "name": fields.String(required=False),
+                "entity_type": fields.String(required=False),
+                "pattern": fields.String(required=False),
+                "priority": fields.Integer(required=False),
+                "enabled": fields.Boolean(required=False),
+                "description": fields.String(required=False),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def put(self, rule_id: str):
+        """Update an existing sensitive regex rule."""
+        import re
+
+        from models.sensitive_regex_rule import SensitiveRegexRule
+
+        rule = db.session.get(SensitiveRegexRule, rule_id)
+        if not rule:
+            return {"error": "Rule not found"}, 404
+
+        data = request.json
+
+        pattern = data.get("pattern")
+        if pattern:
+            try:
+                re.compile(pattern)
+            except re.error as e:
+                return {"error": f"Invalid regex pattern: {e}"}, 400
+
+        for field in ("name", "entity_type", "pattern", "priority", "enabled", "description"):
+            if field in data:
+                setattr(rule, field, data[field])
+
+        db.session.commit()
+
+        return {
+            "id": rule.id,
+            "name": rule.name,
+            "entity_type": rule.entity_type,
+            "pattern": rule.pattern,
+            "priority": rule.priority,
+            "enabled": rule.enabled,
+            "description": rule.description,
+        }, 200
+
+    @console_ns.doc("delete_sensitive_regex_rule")
+    @console_ns.doc(description="Delete a sensitive regex rule")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def delete(self, rule_id: str):
+        """Delete a sensitive regex rule."""
+        from models.sensitive_regex_rule import SensitiveRegexRule
+
+        rule = db.session.get(SensitiveRegexRule, rule_id)
+        if not rule:
+            return {"error": "Rule not found"}, 404
+
+        db.session.delete(rule)
+        db.session.commit()
+
+        return {"message": "Rule deleted successfully"}, 204
