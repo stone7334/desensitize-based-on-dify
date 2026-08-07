@@ -206,7 +206,10 @@ def _compute_entity_avg_confidence(ner_pipeline: Any, entities: list[dict]) -> l
             ent["prob"] = float(avg_prob)
         else:
             # Fallback: keep None if no tokens found
-            _logger.warning("Entity '%s' [%d:%d]: no tokens found in offset_mapping", ent["entity_text"], start_char, end_char)
+            _logger.warning(
+                "Entity '%s' [%d:%d]: no tokens found in offset_mapping",
+                ent["entity_text"], start_char, end_char,
+            )
             ent["prob"] = None
 
     return entities
