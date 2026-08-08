@@ -12,6 +12,7 @@ export type NerToken = {
   text: string
   type?: string
   prob?: number
+  source?: string
 }
 
 export type SensitiveEntityInput = {
@@ -20,6 +21,7 @@ export type SensitiveEntityInput = {
   start: number
   end: number
   prob?: number
+  source?: string
 }
 
 export function hasNerAnnotations(text: string): boolean {
@@ -50,7 +52,7 @@ export function buildTokensFromEntities(text: string, entities: SensitiveEntityI
       continue
     if (ent.start > cursor)
       tokens.push({ text: text.slice(cursor, ent.start) })
-    tokens.push({ text: ent.entity_text, type: ent.entity_type, prob: ent.prob })
+    tokens.push({ text: ent.entity_text, type: ent.entity_type, prob: ent.prob, source: ent.source })
     cursor = ent.end
   }
 

@@ -555,6 +555,7 @@ export type SensitiveEntity = {
   start: number
   end: number
   prob?: number
+  source?: string
 }
 
 export type SegmentDetailModel = {

@@ -281,6 +281,7 @@
   "ner.confidence": "Confidence",
   "ner.defaultType": "Sensitive info",
   "ner.sensitiveType": "Sensitive type",
+  "ner.source.regex": "Regex detection",
   "ner.type.bankCard": "Bank card",
   "ner.type.email": "Email",
   "ner.type.idCard": "ID card",

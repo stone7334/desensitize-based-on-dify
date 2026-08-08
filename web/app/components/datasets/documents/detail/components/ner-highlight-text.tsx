@@ -116,7 +116,9 @@ function EntityToken({ token }: { token: NerToken }) {
         {t('ner.sensitiveType')}
         ：
         {t(config.labelKey)}
-        {token.prob != null && `（${t('ner.confidence')} ${Math.round(token.prob * 100)}%）`}
+        {token.source === 'regex'
+          ? `（${t('ner.source.regex')}）`
+          : token.prob != null && `（${t('ner.confidence')} ${Math.round(token.prob * 100)}%）`}
       </TooltipContent>
     </Tooltip>
   )

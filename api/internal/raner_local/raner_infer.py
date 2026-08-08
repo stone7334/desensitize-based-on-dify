@@ -225,6 +225,10 @@ def _parse_ner_result(result):
     starting token), which is always returned by the ModelScope pipeline
     (return_prob defaults to True). Regular-expression matches have no
     probability and will leave this field as None.
+
+    The `source` field is set to ``"raner"`` so the frontend can distinguish
+    model-detected entities (show confidence) from regex-detected ones
+    (show "regex detection" label).
     """
     entities = []
     for ent in result.get("output", []):
@@ -239,6 +243,7 @@ def _parse_ner_result(result):
                 "start": int(ent["start"]),
                 "end": int(ent["end"]),
                 "prob": float(prob) if prob is not None else None,
+                "source": "raner",
             }
         )
     return entities
@@ -307,6 +312,7 @@ def raner_predict(text: str):
                     "start": ent["start"] + char_start,
                     "end": ent["end"] + char_start,
                     "prob": ent.get("prob"),
+                    "source": ent.get("source"),
                 }
             )
 
@@ -343,6 +349,7 @@ def raner_predict(text: str):
                         "start": idx,
                         "end": idx + len(ent["entity_text"]),
                         "prob": ent.get("prob"),
+                        "source": ent.get("source"),
                     }
                 )
             else:
@@ -394,6 +401,9 @@ def regex_pii_extract(text: str):
     规则来源于 ``sensitive_regex_rules`` 表（通过 ``_get_regex_rules``
     加载并缓存，按 priority 升序），无硬编码兜底。使用 start-end 区间
     去重，已有实体被占用的坐标不再重复匹配。
+
+    每个实体的 ``source`` 字段设为 ``"regex"``，前端据此显示"正则检测"
+    标签（无置信度），与 RaNER 模型检测结果区分。
     """
     rules = _get_regex_rules()
 
@@ -419,6 +429,7 @@ def regex_pii_extract(text: str):
                     "entity_type": name,
                     "start": start,
                     "end": end,
+                    "source": "regex",
                 }
             )
             used_ranges.append((start, end))

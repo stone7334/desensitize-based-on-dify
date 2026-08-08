@@ -281,6 +281,7 @@
   "ner.confidence": "置信度",
   "ner.defaultType": "敏感信息",
   "ner.sensitiveType": "敏感类型",
+  "ner.source.regex": "正则检测",
   "ner.type.bankCard": "银行卡号",
   "ner.type.email": "邮箱",
   "ner.type.idCard": "身份证号",
