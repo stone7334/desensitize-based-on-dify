@@ -59,10 +59,24 @@ const Completed: FC<ICompletedProps> = ({
   // Sensitive detection context
   const annotatedChunks = useSensitiveDetectionSelector(s => s.annotatedChunks)
   const setCurrentSegments = useSensitiveDetectionSelector(s => s.setCurrentSegments)
+  const setPagination = useSensitiveDetectionSelector(s => s.setPagination)
+  const setNavigateToPage = useSensitiveDetectionSelector(s => s.setNavigateToPage)
 
   // Pagination state
   const [currentPage, setCurrentPage] = useState(1)
   const [limit, setLimit] = useState(DEFAULT_LIMIT)
+
+  // Sync pagination to sensitive detection context for cross-page jumps
+  useEffect(() => {
+    setPagination(currentPage, limit)
+  }, [currentPage, limit, setPagination])
+
+  // Register the page-change callback so the detection context can flip pages
+  // when a target entity lives on a different page.
+  useEffect(() => {
+    setNavigateToPage(() => setCurrentPage)
+    return () => setNavigateToPage(null)
+  }, [setNavigateToPage])
 
   // Search and filter state
   const searchFilter = useSearchFilter({

@@ -10,3 +10,32 @@
 @source not '../../**/*.stories.{js,ts,jsx,tsx}';
 @source not '../../../packages/dify-ui/src/**/*.{spec,test}.{ts,tsx}';
 @source not '../../../packages/dify-ui/src/**/*.stories.{ts,tsx}';
+
+/* Sensitive entity jump highlight animation */
+@keyframes sensitive-jump-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(41, 94, 255, 0.4);
+    background-color: transparent;
+  }
+  25% {
+    box-shadow: 0 0 0 4px rgba(41, 94, 255, 0.2);
+    background-color: rgba(41, 94, 255, 0.06);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(41, 94, 255, 0.15);
+    background-color: rgba(41, 94, 255, 0.1);
+  }
+  75% {
+    box-shadow: 0 0 0 4px rgba(41, 94, 255, 0.2);
+    background-color: rgba(41, 94, 255, 0.06);
+  }
+}
+
+.sensitive-jump-highlight {
+  position: relative;
+  border-radius: 12px !important;
+  animation: sensitive-jump-pulse 1.2s ease-in-out 2;
+  transition: all 0.2s ease;
+}
+

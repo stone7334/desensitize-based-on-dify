@@ -75,3 +75,26 @@ export function updateSensitiveRegexRule(id: string, data: UpdateSensitiveRegexR
 export function deleteSensitiveRegexRule(id: string): Promise<void> {
   return del<void>(`/inner/raner/sensitive-regex-rules/${id}`)
 }
+
+export type FlattenedSensitiveEntity = {
+  segment_id: string
+  segment_position: number
+  entity_index: number
+  entity_text: string
+  entity_type: string
+  start: number
+  end: number
+  prob?: number
+  source?: string
+}
+
+export type FetchSensitiveEntitiesResponse = {
+  entities: FlattenedSensitiveEntity[]
+  total: number
+}
+
+export function fetchSensitiveEntities(datasetId: string, documentId: string): Promise<FetchSensitiveEntitiesResponse> {
+  return get<FetchSensitiveEntitiesResponse>(
+    `/datasets/${datasetId}/documents/${documentId}/segments/sensitive-entities`,
+  )
+}

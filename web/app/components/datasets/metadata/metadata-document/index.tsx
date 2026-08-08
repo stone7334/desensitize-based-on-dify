@@ -7,6 +7,7 @@ import { RiEditLine } from '@remixicon/react'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
+import SensitiveEntityList from '@/app/components/datasets/documents/detail/components/sensitive-entity-list'
 import { useSensitiveDetectionSelector } from '../../documents/detail/hooks/sensitive-detection-context'
 import useMetadataDocument from '../hooks/use-metadata-document'
 import InfoGroup from './info-group'
@@ -60,7 +61,7 @@ const MetadataDocument: FC<Props> = ({
   } = useMetadataDocument({ datasetId, documentId, docDetail })
 
   return (
-    <div className={cn('w-[388px] space-y-4', className)}>
+    <div className={cn('flex h-full min-h-0 w-[388px] shrink-0 flex-col gap-y-4 overflow-y-auto pr-2', className)}>
       {(hasData || isEdit)
         ? (
             <div className="pl-2">
@@ -127,6 +128,9 @@ const MetadataDocument: FC<Props> = ({
           </div>
         </div>
       </div>
+
+      {/* Sensitive entity detection result list */}
+      <SensitiveEntityList className="mt-4" datasetId={datasetId} documentId={documentId} />
 
       {builtInEnabled && (
         <div className="pl-2">

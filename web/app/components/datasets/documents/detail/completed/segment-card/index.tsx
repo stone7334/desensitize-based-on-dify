@@ -142,6 +142,7 @@ const SegmentCard: FC<ISegmentCardProps> = ({
 
   return (
     <div
+      id={`segment-${id}`}
       data-testid="segment-card"
       className={cn(
         'chunk-card group/card w-full rounded-xl px-3',

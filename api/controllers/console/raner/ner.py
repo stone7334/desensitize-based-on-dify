@@ -387,3 +387,71 @@ class SensitiveRegexRuleApi(Resource):
         db.session.commit()
 
         return {"message": "Rule deleted successfully"}, 204
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/segments/sensitive-entities")
+class DatasetSensitiveEntitiesApi(Resource):
+    @console_ns.doc("dataset_sensitive_entities")
+    @console_ns.doc(description="Get all sensitive entities across all document segments")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "document_id": "Document ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID, document_id: UUID):
+        """Return a flattened list of every sensitive entity stored in the
+        ``sensitive_entities`` JSON field of each completed segment, together
+        with the segment position and id so the frontend can jump to it.
+
+        Only segments that have already been processed (i.e. have a
+        non-null / non-empty ``sensitive_entities``) are included.
+        """
+        current_user, current_tenant_id = current_account_with_tenant()
+
+        dataset_id_str = str(dataset_id)
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except services.errors.account.NoPermissionError as e:
+            raise Forbidden(str(e))
+
+        document_id_str = str(document_id)
+        document = DocumentService.get_document(dataset_id_str, document_id_str)
+        if not document:
+            raise NotFound("Document not found.")
+
+        segments = db.session.scalars(
+            select(DocumentSegment)
+            .where(
+                DocumentSegment.document_id == document_id_str,
+                DocumentSegment.tenant_id == current_tenant_id,
+                DocumentSegment.enabled == True,
+                DocumentSegment.status == SegmentStatus.COMPLETED,
+                DocumentSegment.sensitive_entities.isnot(None),
+            )
+            .order_by(DocumentSegment.position.asc())
+        ).all()
+
+        entities = []
+        for seg in segments:
+            seg_entities = seg.sensitive_entities
+            if not seg_entities:
+                continue
+            for idx, ent in enumerate(seg_entities):
+                entities.append({
+                    "segment_id": seg.id,
+                    "segment_position": seg.position,
+                    "entity_index": idx,
+                    "entity_text": ent.get("entity_text", ""),
+                    "entity_type": ent.get("entity_type", ""),
+                    "start": ent.get("start", 0),
+                    "end": ent.get("end", 0),
+                    "prob": ent.get("prob"),
+                    "source": ent.get("source"),
+                })
+
+        return {
+            "entities": entities,
+            "total": len(entities),
+        }, 200

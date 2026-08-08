@@ -1,6 +1,25 @@
 import type { SegmentDetailModel } from '@/models/datasets'
 import { createContext, useContext, useContextSelector } from 'use-context-selector'
 
+export type FlattenedSensitiveEntity = {
+  segmentId: string
+  segmentPosition: number
+  entityIndex: number
+  entity_text: string
+  entity_type: string
+  start: number
+  end: number
+  prob?: number
+  source?: string
+}
+
+export type TargetEntityLocation = {
+  segmentId: string
+  entityIndex: number
+  /** segment.position (1-based) — used to compute the target page for cross-page jumps */
+  segmentPosition?: number
+} | null
+
 export type SensitiveDetectionContextValue = {
   /** segmentId -> annotated text */
   annotatedChunks: Record<string, string>
@@ -8,12 +27,35 @@ export type SensitiveDetectionContextValue = {
   isDetecting: boolean
   /** Current page segments (set by Completed component) */
   currentSegments: SegmentDetailModel[]
+  /** All sensitive entities across the entire document (from API) */
+  allEntities: FlattenedSensitiveEntity[]
+  /** Target entity selected from the detection result list (for jumping) */
+  targetEntity: TargetEntityLocation
+  /** Pagination state synced from the Completed component */
+  pagination: { currentPage: number, limit: number }
+  /** Sync pagination state from the outer list (called by Completed) */
+  setPagination: (page: number, limit: number) => void
+  /** External callback to change the current page of the segment list */
+  navigateToPage: ((page: number) => void) | null
+  /** Register the page-change callback from the outer segment list */
+  setNavigateToPage: (fn: ((page: number) => void) | null) => void
   /** Update current segments */
   setCurrentSegments: (segments: SegmentDetailModel[]) => void
+  /** Set all entities (used internally) */
+  setAllEntities: (entities: FlattenedSensitiveEntity[]) => void
+  /**
+   * Set the target entity to jump to (null to clear).
+   * If the segment is not present on the current page the hook will compute the
+   *  target page via segment.position / limit and call navigateToPage, then
+   *  resolve the scroll once the segment DOM has appeared.
+   */
+  setTargetEntity: (target: TargetEntityLocation) => void
   /** Run detection on the current page segments */
   runDetection: () => Promise<void>
   /** Detect sensitive info across ALL document segments and persist annotated content to DB */
   runDetectionAndSave: (datasetId: string, documentId: string) => Promise<void>
+  /** Fetch all sensitive entities from the backend */
+  fetchAllEntities: (datasetId: string, documentId: string) => Promise<void>
   /** Clear all annotated results */
   clearDetection: () => void
 }
@@ -22,9 +64,18 @@ export const SensitiveDetectionContext = createContext<SensitiveDetectionContext
   annotatedChunks: {},
   isDetecting: false,
   currentSegments: [],
+  allEntities: [],
+  targetEntity: null,
+  pagination: { currentPage: 1, limit: 50 },
+  setPagination: () => {},
+  navigateToPage: null,
+  setNavigateToPage: () => {},
   setCurrentSegments: () => {},
+  setAllEntities: () => {},
+  setTargetEntity: () => {},
   runDetection: async () => {},
   runDetectionAndSave: async () => {},
+  fetchAllEntities: async () => {},
   clearDetection: () => {},
 })
 

@@ -1,0 +1,326 @@
+'use client'
+import type { CSSProperties } from 'react'
+import type { FlattenedSensitiveEntity } from '../hooks/sensitive-detection-context'
+import { cn } from '@langgenius/dify-ui/cn'
+import { useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useSensitiveDetectionSelector } from '../hooks/sensitive-detection-context'
+
+type EntityConfig = {
+  style: CSSProperties
+  numeric?: boolean
+  labelKey: string
+  dotColor: string
+}
+
+const ENTITY_CONFIGS: Record<string, EntityConfig> = {
+  人名: {
+    labelKey: 'ner.type.person',
+    dotColor: 'bg-[#5b21b6]',
+    style: {
+      background: 'linear-gradient(135deg, #ece0ff, #ddc9fd)',
+      color: '#5b21b6',
+    },
+  },
+  组织机构: {
+    labelKey: 'ner.type.organization',
+    dotColor: 'bg-[#15803d]',
+    style: {
+      background: 'linear-gradient(135deg, #dcfce7, #bbf7d0)',
+      color: '#15803d',
+    },
+  },
+  地名: {
+    labelKey: 'ner.type.location',
+    dotColor: 'bg-[#c2410c]',
+    style: {
+      background: 'linear-gradient(135deg, #fbe6cb, #f6d4a3)',
+      color: '#c2410c',
+    },
+  },
+  手机号码: {
+    labelKey: 'ner.type.phone',
+    numeric: true,
+    dotColor: 'bg-[#1d4ed8]',
+    style: {
+      background: 'linear-gradient(135deg, #d3e2fb, #bcd2f9)',
+      color: '#1d4ed8',
+    },
+  },
+  身份证号: {
+    labelKey: 'ner.type.idCard',
+    numeric: true,
+    dotColor: 'bg-[#b91c1c]',
+    style: {
+      background: 'linear-gradient(135deg, #fcdada, #f9bcbc)',
+      color: '#b91c1c',
+    },
+  },
+  银行卡号: {
+    labelKey: 'ner.type.bankCard',
+    numeric: true,
+    dotColor: 'bg-[#be185d]',
+    style: {
+      background: 'linear-gradient(135deg, #fce7f3, #fbcfe8)',
+      color: '#be185d',
+    },
+  },
+  IP地址: {
+    labelKey: 'ner.type.ip',
+    dotColor: 'bg-[#0e7490]',
+    style: {
+      background: 'linear-gradient(135deg, #cffafe, #a5f3fc)',
+      color: '#0e7490',
+    },
+  },
+  邮箱: {
+    labelKey: 'ner.type.email',
+    dotColor: 'bg-[#4338ca]',
+    style: {
+      background: 'linear-gradient(135deg, #e0e7ff, #c7d2fe)',
+      color: '#4338ca',
+    },
+  },
+}
+
+const DEFAULT_CONFIG: EntityConfig = {
+  labelKey: 'ner.defaultType',
+  dotColor: 'bg-[#92400e]',
+  style: {
+    background: 'linear-gradient(135deg, #fef3c7, #fde68a)',
+    color: '#92400e',
+  },
+}
+
+function getEntityConfig(type: string): EntityConfig {
+  return ENTITY_CONFIGS[type] || DEFAULT_CONFIG
+}
+
+type SensitiveEntityListProps = {
+  className?: string
+  datasetId: string
+  documentId: string
+}
+
+export default function SensitiveEntityList({ className, datasetId, documentId }: SensitiveEntityListProps) {
+  const { t: tDataset } = useTranslation('dataset')
+  const { t: tDocNs } = useTranslation('datasetDocuments')
+  const allEntitiesRaw = useSensitiveDetectionSelector(s => s.allEntities)
+  const setTargetEntity = useSensitiveDetectionSelector(s => s.setTargetEntity)
+  const fetchAllEntities = useSensitiveDetectionSelector(s => s.fetchAllEntities)
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
+
+  // Fetch all entities from the backend on mount / when document changes
+  useEffect(() => {
+    if (datasetId && documentId) {
+      fetchAllEntities(datasetId, documentId)
+    }
+  }, [datasetId, documentId, fetchAllEntities])
+
+  // Normalize API response (snake_case) to internal type (camelCase)
+  const flattenedEntities = useMemo<FlattenedSensitiveEntity[]>(() => {
+    return allEntitiesRaw.map(e => ({
+      segmentId: e.segment_id,
+      segmentPosition: e.segment_position,
+      entityIndex: e.entity_index,
+      entity_text: e.entity_text,
+      entity_type: e.entity_type,
+      start: e.start,
+      end: e.end,
+      prob: e.prob,
+      source: e.source,
+    }))
+  }, [allEntitiesRaw])
+
+  const groupedEntities = useMemo(() => {
+    const groups: Record<string, FlattenedSensitiveEntity[]> = {}
+    for (const ent of flattenedEntities) {
+      const bucket = groups[ent.entity_type] ??= []
+      bucket.push(ent)
+    }
+    const typePriority = ['身份证号', '银行卡号', '手机号码', '邮箱', 'IP地址', '人名', '地名', '组织机构']
+    return Object.entries(groups).sort(([a], [b]) => {
+      const ia = typePriority.indexOf(a)
+      const ib = typePriority.indexOf(b)
+      if (ia === -1 && ib === -1)
+        return a.localeCompare(b)
+      if (ia === -1)
+        return 1
+      if (ib === -1)
+        return -1
+      return ia - ib
+    }) as [string, FlattenedSensitiveEntity[]][]
+  }, [flattenedEntities])
+
+  const totalCount = flattenedEntities.length
+
+  const toggleGroup = (type: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(type))
+        next.delete(type)
+      else
+        next.add(type)
+      return next
+    })
+  }
+
+  const allTypes = groupedEntities.map(([type]) => type)
+  const allCollapsed = allTypes.length > 0 && allTypes.every(t => collapsedGroups.has(t))
+  const toggleAll = () => {
+    setCollapsedGroups(() => allCollapsed ? new Set() : new Set(allTypes))
+  }
+
+  const handleEntityClick = (ent: FlattenedSensitiveEntity) => {
+    setTargetEntity({
+      segmentId: ent.segmentId,
+      entityIndex: ent.entityIndex,
+      segmentPosition: ent.segmentPosition,
+    })
+  }
+
+  if (totalCount === 0) {
+    return (
+      <div className={cn('pl-2', className)}>
+        <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
+          <div className="flex items-center justify-between">
+            <div className="text-xs/5 font-semibold text-text-secondary">
+              {tDataset('metadata.sensitiveDetection.resultList')}
+            </div>
+            <span className="system-xs-regular text-text-tertiary">
+              {tDataset('metadata.sensitiveDetection.resultCount', { count: 0 })}
+            </span>
+          </div>
+          <div className="mt-3 flex flex-col items-center justify-center py-5">
+            <span className="i-ri-shield-user-line size-7 text-text-quaternary" aria-hidden="true" />
+            <div className="mt-2 system-xs-regular text-text-tertiary">
+              {tDataset('metadata.sensitiveDetection.noResultHint')}
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className={cn('pl-2', className)}>
+      <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-x-1.5">
+            <div className="text-xs/5 font-semibold text-text-secondary">
+              {tDataset('metadata.sensitiveDetection.resultList')}
+            </div>
+            <button
+              type="button"
+              className="flex h-5 w-5 items-center justify-center rounded text-text-tertiary transition-colors hover:bg-state-base-hover hover:text-text-secondary"
+              onClick={toggleAll}
+              aria-label={allCollapsed ? 'expand all groups' : 'collapse all groups'}
+              title={allCollapsed ? '全部展开' : '全部折叠'}
+            >
+              <span
+                className={cn(
+                  'inline-block',
+                  allCollapsed ? 'i-ri-arrow-down-s-line' : 'i-ri-arrow-up-s-line',
+                  'size-4',
+                )}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+          <span className="system-xs-regular text-text-tertiary">
+            {tDataset('metadata.sensitiveDetection.resultCount', { count: totalCount })}
+          </span>
+        </div>
+
+        <div className="mt-3 flex flex-col gap-y-3 pr-1">
+          {groupedEntities.map(([type, list]) => {
+            const config = getEntityConfig(type)
+            const isCollapsed = collapsedGroups.has(type)
+            return (
+              <div
+                key={type}
+                className="rounded-lg border-[0.5px] border-components-panel-border bg-components-panel-bg"
+              >
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-x-2 rounded-lg px-2.5 py-2 text-left hover:bg-state-base-hover"
+                  onClick={() => toggleGroup(type)}
+                  aria-expanded={!isCollapsed}
+                >
+                  <span
+                    className={cn(
+                      'inline-block size-2 shrink-0 rounded-full',
+                      config.dotColor,
+                    )}
+                  />
+                  <span className="grow system-xs-semibold text-text-primary">
+                    {/* eslint-disable-next-line ts/no-explicit-any */}
+                    {tDocNs(config.labelKey as any)}
+                  </span>
+                  <span className="system-xs-regular text-text-tertiary">
+                    {list.length}
+                    条
+                  </span>
+                  <span
+                    className={cn(
+                      'i-ri-arrow-down-s-line size-3.5 text-text-tertiary transition-transform duration-200',
+                      isCollapsed && '-rotate-90',
+                    )}
+                  />
+                </button>
+                {!isCollapsed && (
+                  <div className="flex flex-col border-t border-divider-subtle">
+                    {list.map((ent) => {
+                      const uniqueKey = `${ent.segmentId}-${ent.entityIndex}`
+                      return (
+                        <button
+                          type="button"
+                          key={uniqueKey}
+                          onClick={() => handleEntityClick(ent)}
+                          className="group flex items-center gap-x-2 px-2.5 py-2 text-left last:rounded-b-lg hover:bg-state-base-hover"
+                        >
+                          <span
+                            className={cn(
+                              'w-[60%] min-w-0 shrink-0 truncate rounded px-2 py-0.5 text-[12px]/5 font-medium',
+                              config.numeric && 'tracking-[0.2px] tabular-nums',
+                            )}
+                            style={config.style}
+                            title={ent.entity_text}
+                          >
+                            {ent.entity_text}
+                          </span>
+                          <span className="flex w-[40%] shrink-0 items-center justify-end gap-x-2 text-[11px]/4 text-text-tertiary">
+                            <span className="system-xs-medium text-text-quaternary">
+                              #分段-
+                              {String(ent.segmentPosition).padStart(2, '0')}
+                            </span>
+                            {ent.source === 'regex' && (
+                              <span className="bg-components-badge-text-df-badge-bg text-components-badge-text-df-badge-text rounded px-1.5 py-0.5 system-xs-medium">
+                                {tDocNs('ner.source.regex')}
+                              </span>
+                            )}
+                            {ent.source !== 'regex' && ent.prob != null && (
+                              <span className="system-xs-regular">
+                                {tDocNs('ner.confidence')}
+                                {' '}
+                                {Math.round(ent.prob * 100)}
+                                %
+                              </span>
+                            )}
+                          </span>
+                          <span className="shrink-0 text-text-accent opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+                            <span className="i-ri-arrow-left-up-line inline-block size-3.5 align-middle" />
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    </div>
+  )
+}
