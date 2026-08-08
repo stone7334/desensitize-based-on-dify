@@ -212,6 +212,50 @@ class DatasetSensitiveDetectSaveApi(Resource):
         return {"updated": updated, "failed": failed, "total": total}, 200
 
 
+@console_ns.route("/inner/raner/code-dictionary")
+class CodeDictionaryApi(Resource):
+    @console_ns.doc("get_code_dictionary")
+    @console_ns.doc(description="Get enabled code dictionary entries by type")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        """Get enabled code dictionary entries filtered by code_type.
+
+        Returns a list of enabled entries matching the given code_type
+        (default: 'ranermodel'). Used by the frontend to display
+        RaNER model paths in dataset settings.
+        """
+        from models.code_dictionary import CodeDictionary
+
+        code_type = request.args.get("code_type", "ranermodel")
+
+        entries = db.session.scalars(
+            select(CodeDictionary)
+            .where(
+                CodeDictionary.code_type == code_type,
+                CodeDictionary.enabled == True,
+            )
+            .order_by(CodeDictionary.sort_order.asc())
+        ).all()
+
+        return {
+            "entries": [
+                {
+                    "id": entry.id,
+                    "code_type": entry.code_type,
+                    "type_name": entry.type_name,
+                    "code_level1": entry.code_level1,
+                    "code_level2": entry.code_level2,
+                    "code_name": entry.code_name,
+                    "sort_order": entry.sort_order,
+                }
+                for entry in entries
+            ],
+            "total": len(entries),
+        }, 200
+
+
 @console_ns.route("/inner/raner/sensitive-regex-rules")
 class SensitiveRegexRulesApi(Resource):
     @console_ns.doc("get_sensitive_regex_rules")

@@ -30,6 +30,8 @@
   "form.permissionsAllMember": "所有團隊成員",
   "form.permissionsInvitedMembers": "部分團隊成員",
   "form.permissionsOnlyMe": "只有我",
+  "form.ranerModel.placeholder": "未配置模型路徑",
+  "form.ranerModel.title": "判別式預訓練語言模型",
   "form.retrievalSetting.description": "關於檢索方法。",
   "form.retrievalSetting.learnMore": "瞭解更多",
   "form.retrievalSetting.longDescription": "關於檢索方法，您可以隨時在知識庫設定中更改此設定。",

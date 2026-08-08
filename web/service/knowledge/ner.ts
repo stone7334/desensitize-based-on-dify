@@ -98,3 +98,22 @@ export function fetchSensitiveEntities(datasetId: string, documentId: string): P
     `/datasets/${datasetId}/documents/${documentId}/segments/sensitive-entities`,
   )
 }
+
+export type CodeDictionaryEntry = {
+  id: string
+  code_type: string
+  type_name: string
+  code_level1: string
+  code_level2: string | null
+  code_name: string
+  sort_order: number
+}
+
+export type FetchCodeDictionaryResponse = {
+  entries: CodeDictionaryEntry[]
+  total: number
+}
+
+export function fetchCodeDictionary(codeType = 'ranermodel'): Promise<FetchCodeDictionaryResponse> {
+  return get<FetchCodeDictionaryResponse>(`/inner/raner/code-dictionary?code_type=${codeType}`)
+}

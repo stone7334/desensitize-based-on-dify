@@ -2,6 +2,8 @@
 import type { DefaultModel, Model } from '@/app/components/header/account-setting/model-provider-page/declarations'
 import type { DataSet, SummaryIndexSetting as SummaryIndexSettingType } from '@/models/datasets'
 import type { RetrievalConfig } from '@/types/app'
+import { Input } from '@langgenius/dify-ui/input'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
 import EconomicalRetrievalMethodConfig from '@/app/components/datasets/common/economical-retrieval-method-config'
@@ -10,6 +12,7 @@ import ModelSelector from '@/app/components/header/account-setting/model-provide
 import { IS_CE_EDITION } from '@/config'
 import { useDocLink } from '@/context/i18n'
 import { ChunkingMode } from '@/models/datasets'
+import { fetchCodeDictionary } from '@/service/knowledge/ner'
 import { IndexingType } from '../../../create/step-two'
 import ChunkStructure from '../../chunk-structure'
 import IndexMethod from '../../index-method'
@@ -52,6 +55,19 @@ const IndexingSection = ({
 }: IndexingSectionProps) => {
   const { t } = useTranslation()
   const docLink = useDocLink()
+  const [ranerModelPath, setRanerModelPath] = useState('')
+
+  useEffect(() => {
+    fetchCodeDictionary('ranermodel')
+      .then((res) => {
+        if (res.entries.length > 0) {
+          setRanerModelPath(res.entries[0].code_name)
+        }
+      })
+      .catch(() => {
+        setRanerModelPath('')
+      })
+  }, [])
 
   const isShowIndexMethod = currentDataset
     && currentDataset.doc_form !== ChunkingMode.parentChild
@@ -146,6 +162,24 @@ const IndexingSection = ({
           </div>
         </div>
       )}
+
+      {/* Discriminative Pre-trained Language Model (RaNER NER) */}
+      <div className={rowClass}>
+        <div className="flex w-[180px] shrink-0 flex-col">
+          <div className="flex h-7 items-center pt-1 system-sm-semibold text-text-secondary">
+            {t('form.ranerModel.title', { ns: 'datasetSettings' })}
+          </div>
+        </div>
+        <div className="grow">
+          <Input
+            value={ranerModelPath}
+            disabled
+            readOnly
+            placeholder={t('form.ranerModel.placeholder', { ns: 'datasetSettings' })}
+            className="w-full font-mono text-xs"
+          />
+        </div>
+      </div>
 
       {/* Sensitive Regex Rules */}
       <SensitiveRegexRulesSection />

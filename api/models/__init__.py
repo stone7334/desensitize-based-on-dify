@@ -22,6 +22,7 @@ from .agent import (
     WorkflowAgentNodeBinding,
 )
 from .api_based_extension import APIBasedExtension, APIBasedExtensionPoint
+from .code_dictionary import CodeDictionary
 from .comment import (
     WorkflowComment,
     WorkflowCommentMention,
@@ -164,6 +165,7 @@ __all__ = [
     "BuiltinToolProvider",
     "CeleryTask",
     "CeleryTaskSet",
+    "CodeDictionary",
     "Conversation",
     "ConversationVariable",
     "CreatorUserRole",

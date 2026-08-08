@@ -30,6 +30,8 @@
   "form.permissionsAllMember": "所有团队成员",
   "form.permissionsInvitedMembers": "部分团队成员",
   "form.permissionsOnlyMe": "只有我",
+  "form.ranerModel.placeholder": "未配置模型路径",
+  "form.ranerModel.title": "判别式预训练语言模型",
   "form.retrievalSetting.description": "关于检索方法。",
   "form.retrievalSetting.learnMore": "了解更多",
   "form.retrievalSetting.longDescription": "关于检索方法，您可以随时在知识库设置中更改此设置。",

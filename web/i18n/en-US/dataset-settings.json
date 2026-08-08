@@ -30,6 +30,8 @@
   "form.permissionsAllMember": "All team members",
   "form.permissionsInvitedMembers": "Partial team members",
   "form.permissionsOnlyMe": "Only me",
+  "form.ranerModel.placeholder": "Model path not configured",
+  "form.ranerModel.title": "Discriminative Pre-trained Language Model",
   "form.retrievalSetting.description": " about retrieval method.",
   "form.retrievalSetting.learnMore": "Learn more",
   "form.retrievalSetting.longDescription": " about retrieval method, you can change this at any time in the Knowledge settings.",
