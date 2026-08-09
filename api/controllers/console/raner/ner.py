@@ -1,5 +1,6 @@
 import logging
 import operator
+from datetime import datetime
 from uuid import UUID
 
 from flask import request
@@ -253,6 +254,68 @@ class CodeDictionaryApi(Resource):
                 for entry in entries
             ],
             "total": len(entries),
+        }, 200
+
+    @console_ns.doc("save_pii_detection_mode")
+    @console_ns.doc(description="Save PII detection mode selection (raner or memprivacy)")
+    @console_ns.expect(
+        console_ns.model(
+            "SavePIIDetectionModeRequest",
+            {
+                "code_type": fields.String(
+                    required=True,
+                    description="Code type identifier (e.g., 'piimodeselect')",
+                ),
+                "code_name": fields.String(
+                    required=True,
+                    description="Selected mode value: '1' for raner, '2' for memprivacy",
+                ),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self):
+        """Save the PII detection mode to code_dictionary table.
+
+        If an entry with the given code_type already exists, updates its code_name.
+        Otherwise creates a new entry. The special code_type 'piimodeselect'
+        stores the user's choice between raner (value '1') and memprivacy (value '2').
+        """
+        from models.code_dictionary import CodeDictionary
+
+        data = request.json
+        code_type = data.get("code_type", "").strip()
+        code_name = data.get("code_name", "").strip()
+
+        if not code_type or not code_name:
+            return {"error": "code_type and code_name are required"}, 400
+
+        existing = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == code_type)
+        )
+
+        if existing:
+            existing.code_name = code_name
+            existing.updated_at = datetime.utcnow()
+        else:
+            new_entry = CodeDictionary(
+                code_type=code_type,
+                type_name="PII Detection Mode",
+                code_level1="default",
+                code_level2="",
+                code_name=code_name,
+                enabled=True,
+                sort_order=0,
+            )
+            db.session.add(new_entry)
+
+        db.session.commit()
+
+        return {
+            "code_type": code_type,
+            "code_name": code_name,
         }, 200
 
 

@@ -117,3 +117,17 @@ export type FetchCodeDictionaryResponse = {
 export function fetchCodeDictionary(codeType = 'ranermodel'): Promise<FetchCodeDictionaryResponse> {
   return get<FetchCodeDictionaryResponse>(`/inner/raner/code-dictionary?code_type=${codeType}`)
 }
+
+export type SavePIIDetectionModeRequest = {
+  code_type: string
+  code_name: string
+}
+
+export type SavePIIDetectionModeResponse = {
+  code_type: string
+  code_name: string
+}
+
+export function savePiIDetectionMode(data: SavePIIDetectionModeRequest): Promise<SavePIIDetectionModeResponse> {
+  return post<SavePIIDetectionModeResponse>('/inner/raner/code-dictionary', { body: data })
+}

@@ -3,7 +3,10 @@ import type { DefaultModel, Model } from '@/app/components/header/account-settin
 import type { DataSet, SummaryIndexSetting as SummaryIndexSettingType } from '@/models/datasets'
 import type { RetrievalConfig } from '@/types/app'
 import { Input } from '@langgenius/dify-ui/input'
-import { useEffect, useState } from 'react'
+import { Radio } from '@langgenius/dify-ui/radio'
+import { RadioGroup } from '@langgenius/dify-ui/radio-group'
+import { toast } from '@langgenius/dify-ui/toast'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
 import EconomicalRetrievalMethodConfig from '@/app/components/datasets/common/economical-retrieval-method-config'
@@ -12,7 +15,7 @@ import ModelSelector from '@/app/components/header/account-setting/model-provide
 import { IS_CE_EDITION } from '@/config'
 import { useDocLink } from '@/context/i18n'
 import { ChunkingMode } from '@/models/datasets'
-import { fetchCodeDictionary } from '@/service/knowledge/ner'
+import { fetchCodeDictionary, savePiIDetectionMode } from '@/service/knowledge/ner'
 import { IndexingType } from '../../../create/step-two'
 import ChunkStructure from '../../chunk-structure'
 import IndexMethod from '../../index-method'
@@ -56,6 +59,8 @@ const IndexingSection = ({
   const { t } = useTranslation()
   const docLink = useDocLink()
   const [ranerModelPath, setRanerModelPath] = useState('')
+  const [piiDetectionMode, setPiiDetectionMode] = useState('1')
+  const [piiSaving, setPiiSaving] = useState(false)
 
   useEffect(() => {
     fetchCodeDictionary('ranermodel')
@@ -68,6 +73,35 @@ const IndexingSection = ({
         setRanerModelPath('')
       })
   }, [])
+
+  useEffect(() => {
+    fetchCodeDictionary('piimodeselect')
+      .then((res) => {
+        if (res.entries.length > 0) {
+          setPiiDetectionMode(res.entries[0].code_name)
+        }
+      })
+      .catch(() => {
+        setPiiDetectionMode('1')
+      })
+  }, [])
+
+  const handleSavePiiMode = useCallback(() => {
+    setPiiSaving(true)
+    savePiIDetectionMode({
+      code_type: 'piimodeselect',
+      code_name: piiDetectionMode,
+    })
+      .then(() => {
+        toast.success(t('form.piiDetectionMode.saveSuccess', { ns: 'datasetSettings' }))
+      })
+      .catch(() => {
+        toast.error(t('form.piiDetectionMode.saveError', { ns: 'datasetSettings' }))
+      })
+      .finally(() => {
+        setPiiSaving(false)
+      })
+  }, [piiDetectionMode, t])
 
   const isShowIndexMethod = currentDataset
     && currentDataset.doc_form !== ChunkingMode.parentChild
@@ -144,6 +178,37 @@ const IndexingSection = ({
           </div>
         </div>
       )}
+
+      {/* PII Detection Mode */}
+      <div className={rowClass}>
+        <div className="flex w-[180px] shrink-0 flex-col">
+          <div className="flex h-7 items-center pt-1 system-sm-semibold text-text-secondary">
+            {t('form.piiDetectionMode.title', { ns: 'datasetSettings' })}
+          </div>
+          <div className="mt-2">
+            <button
+              type="button"
+              onClick={handleSavePiiMode}
+              disabled={piiSaving}
+              className="rounded-md bg-primary-600 px-3 py-1 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+            >
+              {t('form.piiDetectionMode.save', { ns: 'datasetSettings' })}
+            </button>
+          </div>
+        </div>
+        <div className="grow">
+          <RadioGroup value={piiDetectionMode} onValueChange={setPiiDetectionMode}>
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <Radio value="1" />
+              <span className="text-sm">{t('form.piiDetectionMode.raner', { ns: 'datasetSettings' })}</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <Radio value="2" />
+              <span className="text-sm">{t('form.piiDetectionMode.memprivacy', { ns: 'datasetSettings' })}</span>
+            </label>
+          </RadioGroup>
+        </div>
+      </div>
 
       {/* Embedding Model */}
       {indexMethod === IndexingType.QUALIFIED && (
