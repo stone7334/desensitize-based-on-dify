@@ -25,13 +25,19 @@ cd dify
 ----
 pnpm build
 pnpm start # 启动正式环境（生产模式）
-6.启动vllm webui地址：
+6.启动vllm服务，用于qwen3-4b敏感信息检测模型
+cd d:\DEV\dify114\dify\api
+conda activate dify312
+python start_memprivacy_vllm.py
+
+7.（非必需）启动vllm webui地址，docker里的镜像：
 http://localhost:3001
 
 
 ********************************   二、启动密码   *****************************************************
 dify管理员用户密码：jibing@cloudstorm.com.cn,jibing,1234qwer
 
+wsl ubuntu password：1111
 
 
 ********************************   三、安装部署问题   ******************************************************
@@ -45,6 +51,9 @@ https://www.jianshu.com/p/9374ea08ef36
 刷新数据库：
 cd api
 uv run flask db upgrade
+
+启动vllm+MemPrivacy-4B-RL模型（docker desktop模式）
+docker run -d --name vllm-qwen4b --gpus all --shm-size=2g -v D:/models/qwen3_MemPrivacy/MemPrivacy-4B-RL/:/root/model -p 8000:8000 vllm/vllm-openai:latest --model /root/model --host 0.0.0.0 --port 8000 --max-model-len 4096 --gpu-memory-utilization 0.75 --enforce-eager
 
 -----------------------------  运行问题  ------------------------------
 启动dev报数据库错误，现在来删除 Turbopack 的持久化缓存以解决问题：

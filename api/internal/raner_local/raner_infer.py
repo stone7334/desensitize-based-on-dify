@@ -437,8 +437,30 @@ def regex_pii_extract(text: str):
     return res
 
 
-def get_all_sensitive_info(text: str):
-    """合并 RaNER 实体 + 正则隐私数据，统一返回"""
+def get_all_sensitive_info(text: str, mode: str = "1", tenant_id: str | None = None):
+    """合并敏感信息检测结果，根据 mode 选择检测通道。
+
+    Args:
+        text: 待检测的文本。
+        mode: 检测模式，读取自 ``code_dictionary`` 表
+            ``code_type='piimodeselect'`` 记录的 ``code_name``：
+            - ``"1"``: RaNER + 正则（现有逻辑，判别式 NER + 结构化正则兜底）
+            - ``"2"``: MemPrivacy-4B-RL（生成式 LLM，通过 Dify 内部 ModelManager 调用，
+              不走正则；模型原生覆盖结构化 PII）
+        tenant_id: 当前租户 ID，MemPrivacy 模式下必需（用于通过 ModelManager
+            获取模型实例）。RaNER 模式下忽略此参数。
+
+    返回的实体 dict schema 两种模式一致：``entity_text`` / ``entity_type`` /
+    ``start`` / ``end`` / ``prob`` / ``source``；MemPrivacy 模式额外携带
+    ``privacy_level`` 字段（``"PL1"``–``"PL4"``）。
+    """
+    if mode == "2":
+        _logger.info("Routing to MemPrivacy mode (tenant_id=%s)", tenant_id)
+        from internal.memprivacy.memprivacy_infer import memprivacy_predict
+
+        return memprivacy_predict(text, tenant_id=tenant_id or "")
+
+    _logger.info("Routing to RaNER+regex mode")
     ner_ents = raner_predict(text)
     reg_ents = regex_pii_extract(text)
     return ner_ents + reg_ents

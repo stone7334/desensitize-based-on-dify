@@ -86,6 +86,7 @@ export type FlattenedSensitiveEntity = {
   end: number
   prob?: number
   source?: string
+  privacy_level?: string | null
 }
 
 export type FetchSensitiveEntitiesResponse = {

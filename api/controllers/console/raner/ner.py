@@ -29,6 +29,24 @@ def _get_raner_funcs():
     return raner_predict, regex_pii_extract, get_all_sensitive_info
 
 
+def get_current_pii_mode() -> str:
+    """从 ``code_dictionary`` 表读取当前敏感信息检测模式。
+
+    查询 ``code_type='piimodeselect'`` 的记录，返回其 ``code_name``：
+    - ``"1"``: 正则 + RaNER 模型
+    - ``"2"``: Qwen3-4B-MemPrivacy-4B-RL
+
+    无记录时默认返回 ``"1"``（保持现有行为，向后兼容）。
+    """
+    from models.code_dictionary import CodeDictionary
+
+    entry = db.session.scalar(
+        select(CodeDictionary).where(CodeDictionary.code_type == "piimodeselect")
+    )
+    mode = entry.code_name if entry else "1"
+    return mode
+
+
 def _format_text_with_entities(text: str, entities: list[dict]) -> str:
     """将原文中的实体用 <【类型】>实体</类型> 标签包裹返回
 
@@ -73,10 +91,16 @@ class NerApi(Resource):
     @login_required
     @account_initialization_required
     def post(self):
-        """Extract named entities and PII from text using RaNER + regex.
+        """Extract named entities and PII from text.
+
+        Detection engine is selected by the ``piimodeselect`` entry in
+        ``code_dictionary`` (see ``get_current_pii_mode``):
+        - mode ``"1"``: RaNER + regex (default)
+        - mode ``"2"``: MemPrivacy-4B-RL via Dify's internal ModelManager
 
         format parameter controls the response shape:
         - 'json' (default): returns separate entities and pii_entities lists
+          (RaNER mode only; MemPrivacy mode returns everything in 'entities')
         - 'all': returns single combined entities list
         - 'text': returns original text with entities wrapped in <【type】> tags
 
@@ -87,11 +111,13 @@ class NerApi(Resource):
         text = args.text
         output_format = args.format
 
+        current_user, current_tenant_id = current_account_with_tenant()
         raner_predict, regex_pii_extract, get_all_sensitive_info = _get_raner_funcs()
+        mode = get_current_pii_mode()
 
         if output_format == "text":
             try:
-                all_ents = get_all_sensitive_info(text)
+                all_ents = get_all_sensitive_info(text, mode=mode, tenant_id=current_tenant_id)
             except Exception:
                 logger.exception("Combined NER extraction failed")
                 all_ents = []
@@ -100,13 +126,25 @@ class NerApi(Resource):
 
         if output_format == "all":
             try:
-                all_ents = get_all_sensitive_info(text)
+                all_ents = get_all_sensitive_info(text, mode=mode, tenant_id=current_tenant_id)
             except Exception:
                 logger.exception("Combined NER extraction failed")
                 all_ents = []
             return {"entities": all_ents}, 200
 
-        # default: separate NER entities and PII entities
+        # MemPrivacy mode: single combined list, no separate regex entities.
+        if mode == "2":
+            try:
+                all_ents = get_all_sensitive_info(text, mode=mode, tenant_id=current_tenant_id)
+            except Exception:
+                logger.exception("MemPrivacy detection failed")
+                all_ents = []
+            return {
+                "entities": all_ents,
+                "pii_entities": [],
+            }, 200
+
+        # default (RaNER mode): separate NER entities and PII entities
         try:
             ner_ents = raner_predict(text)
         except Exception:
@@ -153,6 +191,7 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
     ).all()
 
     _, _, get_all_sensitive_info = _get_raner_funcs()
+    mode = get_current_pii_mode()
 
     updated = 0
     failed = 0
@@ -161,7 +200,7 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
         if not raw.strip():
             continue
         try:
-            ents = get_all_sensitive_info(raw)
+            ents = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id)
             seg.sensitive_entities = ents or None
             updated += 1
         except Exception:
@@ -556,6 +595,7 @@ class DatasetSensitiveEntitiesApi(Resource):
                     "end": ent.get("end", 0),
                     "prob": ent.get("prob"),
                     "source": ent.get("source"),
+                    "privacy_level": ent.get("privacy_level"),
                 })
 
         return {

@@ -81,6 +81,56 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
       color: '#4338ca',
     },
   },
+  // MemPrivacy-specific types (not produced by RaNER)
+  医疗健康: {
+    labelKey: 'ner.type.medical',
+    dotColor: 'bg-[#991b1b]',
+    style: {
+      background: 'linear-gradient(135deg, #fee2e2, #fecaca)',
+      color: '#991b1b',
+    },
+  },
+  密码: {
+    labelKey: 'ner.type.password',
+    dotColor: 'bg-[#1f2937]',
+    style: {
+      background: 'linear-gradient(135deg, #e5e7eb, #d1d5db)',
+      color: '#1f2937',
+    },
+  },
+  验证码: {
+    labelKey: 'ner.type.verificationCode',
+    numeric: true,
+    dotColor: 'bg-[#7c2d12]',
+    style: {
+      background: 'linear-gradient(135deg, #fed7aa, #fdba74)',
+      color: '#7c2d12',
+    },
+  },
+  令牌: {
+    labelKey: 'ner.type.token',
+    dotColor: 'bg-[#374151]',
+    style: {
+      background: 'linear-gradient(135deg, #f3f4f6, #e5e7eb)',
+      color: '#374151',
+    },
+  },
+  API密钥: {
+    labelKey: 'ner.type.apiKey',
+    dotColor: 'bg-[#581c87]',
+    style: {
+      background: 'linear-gradient(135deg, #f3e8ff, #e9d5ff)',
+      color: '#581c87',
+    },
+  },
+  其他: {
+    labelKey: 'ner.type.other',
+    dotColor: 'bg-[#78350f]',
+    style: {
+      background: 'linear-gradient(135deg, #fef3c7, #fde68a)',
+      color: '#78350f',
+    },
+  },
 }
 
 const DEFAULT_CONFIG: EntityConfig = {
@@ -90,6 +140,15 @@ const DEFAULT_CONFIG: EntityConfig = {
     background: 'linear-gradient(135deg, #fef3c7, #fde68a)',
     color: '#92400e',
   },
+}
+
+// MemPrivacy privacy_level (PL1-PL4) badge colors.
+// Only shown for source='memprivacy' entities; RaNER/regex entities have no level.
+const PRIVACY_LEVEL_STYLES: Record<string, string> = {
+  PL1: 'bg-blue-50 text-blue-700',
+  PL2: 'bg-yellow-50 text-yellow-700',
+  PL3: 'bg-orange-50 text-orange-700',
+  PL4: 'bg-red-50 text-red-700',
 }
 
 function getEntityConfig(type: string): EntityConfig {
@@ -129,6 +188,7 @@ export default function SensitiveEntityList({ className, datasetId, documentId }
       end: e.end,
       prob: e.prob,
       source: e.source,
+      privacy_level: e.privacy_level,
     }))
   }, [allEntitiesRaw])
 
@@ -299,7 +359,18 @@ export default function SensitiveEntityList({ className, datasetId, documentId }
                                 {tDocNs('ner.source.regex')}
                               </span>
                             )}
-                            {ent.source !== 'regex' && ent.prob != null && (
+                            {ent.source === 'memprivacy' && ent.privacy_level && (
+                              <span
+                                className={cn(
+                                  'rounded px-1.5 py-0.5 system-xs-medium',
+                                  PRIVACY_LEVEL_STYLES[ent.privacy_level] || 'bg-components-badge-text-df-badge-bg text-components-badge-text-df-badge-text',
+                                )}
+                                title={tDocNs(`ner.privacyLevel.${ent.privacy_level}`)}
+                              >
+                                {ent.privacy_level}
+                              </span>
+                            )}
+                            {ent.source !== 'regex' && ent.source !== 'memprivacy' && ent.prob != null && (
                               <span className="system-xs-regular">
                                 {tDocNs('ner.confidence')}
                                 {' '}

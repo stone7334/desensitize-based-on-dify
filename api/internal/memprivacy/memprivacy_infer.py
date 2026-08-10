@@ -1,0 +1,271 @@
+"""MemPrivacy-4B-RL sensitive information detection via Dify's internal LLM runtime.
+
+Purpose
+-------
+Detect privacy-sensitive information in text by invoking the MemPrivacy-4B-RL
+model that is already configured in Dify's model provider settings (the model
+shows up as ``MemPrivacy-4B-RL`` under the Ollama provider in the console).
+
+This module does **not** manage its own HTTP client or model loading — it
+routes every call through Dify's ``ModelManager``, reusing the provider
+credentials, base URL, and authentication that the admin already configured
+in the "Model Provider" screen.
+
+Key invariants & gotchas
+------------------------
+- **Dify internal only**: the model is reached via ``ModelManager`` /
+  ``PluginModelRuntime``. Provider (``"ollama"``) and model name
+  (``"MemPrivacy-4B-RL"``) are hard-coded because the user configures them
+  through the Dify UI, not through a separate config file.
+- **No native offsets**: the model only returns ``original_text`` spans
+  without character offsets. ``_locate_and_normalize`` scans the input text
+  with ``str.find`` (advancing a cursor to handle repeated occurrences) to
+  recover ``start``/``end``. Spans not found in the text (model hallucination
+  or minor reformatting) are silently dropped.
+- **No native confidence**: generative models do not emit per-token label
+  probabilities. ``prob`` is always ``None`` for MemPrivacy entities; the
+  frontend shows ``privacy_level`` (PL1-PL4) instead of a confidence
+  percentage.
+- **Schema alignment**: output dicts mirror the RaNER entity schema
+  (``entity_text``, ``entity_type``, ``start``, ``end``, ``prob``, ``source``)
+  plus the extra ``privacy_level`` field, so the same storage / rendering
+  pipeline works for both engines.
+- **LLM response is free-form text**: the model is prompted to output a JSON
+  array, but there is no structured-output / schema enforcement layer. The
+  raw text is parsed with ``json_repair`` to be robust against stray
+  characters, extra commas, or trailing non-JSON content.
+"""
+
+import json
+import logging
+import re
+from pathlib import Path
+
+import json_repair
+
+from graphon.model_runtime.entities.message_entities import SystemPromptMessage, UserPromptMessage
+from graphon.model_runtime.entities.model_entities import ModelType
+from graphon.model_runtime.errors.invoke import InvokeAuthorizationError, InvokeError
+
+_logger = logging.getLogger(__name__)
+
+# Hard-coded provider / model name — matches what the user configured in the
+# Dify "Model Provider" screen. These can be moved to code_dictionary later.
+_PROVIDER = "ollama"
+_MODEL_NAME = "MemPrivacy-4B-RL"
+
+# Directory holding prompt template files (shipped with this module).
+_PROMPT_DIR = Path(__file__).parent / "prompts"
+
+# MemPrivacy English privacy_type labels -> Chinese display names.
+# Mirrors the ENTITY_TYPE_MAP pattern in raner_infer.py so the frontend
+# ENTITY_CONFIGS table can look up highlight styles by Chinese key.
+PRIVACY_TYPE_MAP = {
+    "Real Name": "人名",
+    "Phone Number": "手机号码",
+    "Email": "邮箱",
+    "ID Number": "身份证号",
+    "Bank Card": "银行卡号",
+    "Financial Account": "银行卡号",
+    "IP Address": "IP地址",
+    "Address": "地名",
+    "Location": "地名",
+    "Medical Health": "医疗健康",
+    "Password": "密码",
+    "Verification Code": "验证码",
+    "Token": "令牌",
+    "API Key": "API密钥",
+    "Workplace": "组织机构",
+    "Organization": "组织机构",
+}
+
+# Prompt template (cached on first load).
+_prompt_template: str | None = None
+
+
+def _get_prompt_template() -> str:
+    """Load the system prompt template from the prompts/ directory (cached)."""
+    global _prompt_template
+    if _prompt_template is None:
+        template_path = _PROMPT_DIR / "detect.txt"
+        _prompt_template = template_path.read_text(encoding="utf-8")
+    return _prompt_template
+
+
+def _build_prompt_messages(text: str) -> list:
+    """Build the system + user prompt messages for MemPrivacy.
+
+    The system prompt (from the template file) instructs the model to output
+    a JSON array of ``{original_text, privacy_type, privacy_level}``. The
+    user message carries the input text as a JSON-serialised dialogue so
+    the model can see a clear boundary between instructions and data.
+    """
+    template = _get_prompt_template()
+    system_content = template.format(real_name="用户")
+    user_content = json.dumps(
+        {"role": "user", "content": text},
+        ensure_ascii=False,
+        indent=2,
+    )
+    return [
+        SystemPromptMessage(content=system_content),
+        UserPromptMessage(content=user_content),
+    ]
+
+
+def _strip_think_block(content: str) -> str:
+    """Remove ``<think>...</think>`` reasoning blocks from the model output.
+
+    Qwen3-family models may emit a chain-of-thought block even when not
+    explicitly requested. Stripping it makes JSON parsing robust.
+    """
+    return re.sub(
+        r"<think>.*?</think>",
+        "",
+        content,
+        flags=re.DOTALL | re.IGNORECASE,
+    ).strip()
+
+
+def _locate_and_normalize(text: str, raw_items: list[dict]) -> list[dict]:
+    """Convert raw model output into the RaNER-compatible entity schema.
+
+    For each item the model returned, locate ``original_text`` inside the
+    input ``text`` to recover character offsets. A cursor is advanced so
+    repeated occurrences (e.g. a name mentioned twice) are matched in order.
+    Spans that cannot be found (hallucination / reformatting) are dropped.
+
+    Adds ``source="memprivacy"`` and ``prob=None`` so the frontend can
+    distinguish MemPrivacy entities from RaNER / regex ones, and carries
+    over ``privacy_level`` (PL1-PL4) as an extra field.
+    """
+    entities: list[dict] = []
+    cursor = 0
+
+    for item in raw_items:
+        span = item.get("original_text", "")
+        if not span:
+            continue
+
+        # Try to find the span starting from the cursor (sequential match).
+        idx = text.find(span, cursor)
+        if idx == -1:
+            # Fallback: global search from the beginning (handles out-of-order).
+            idx = text.find(span)
+        if idx == -1:
+            # Span not in text at all — model hallucination, drop it.
+            _logger.debug(
+                "Dropping MemPrivacy entity '%s' not found in input text",
+                span,
+            )
+            continue
+
+        raw_type = item.get("privacy_type", "")
+        cn_type = PRIVACY_TYPE_MAP.get(raw_type, raw_type or "其他")
+
+        entities.append(
+            {
+                "entity_text": span,
+                "entity_type": cn_type,
+                "start": idx,
+                "end": idx + len(span),
+                "prob": None,
+                "source": "memprivacy",
+                "privacy_level": item.get("privacy_level"),
+            }
+        )
+        # Advance cursor past this match so the next search doesn't re-find it.
+        cursor = idx + len(span)
+
+    return entities
+
+
+def memprivacy_predict(text: str, tenant_id: str) -> list[dict]:
+    """Detect sensitive information in ``text`` via MemPrivacy-4B-RL.
+
+    The model is invoked through Dify's internal ``ModelManager``, which
+    picks up the provider credentials that the admin configured in the
+    "Model Provider" screen. No separate HTTP client is managed here.
+
+    Returns a list of entity dicts in the same schema as ``raner_predict``:
+    ``{entity_text, entity_type, start, end, prob, source}``, plus the extra
+    ``privacy_level`` field (``"PL1"``–``"PL4"`` or ``None``).
+
+    If the model invocation fails or returns an unparseable response, an
+    empty list is returned and the error is logged. This mirrors the
+    failure semantics of ``raner_predict`` (which returns ``[]`` on model
+    errors) so callers need not distinguish the two engines.
+    """
+    if not text.strip():
+        return []
+
+    from core.model_manager import ModelManager
+
+    try:
+        model_manager = ModelManager.for_tenant(tenant_id=tenant_id)
+        model_instance = model_manager.get_model_instance(
+            tenant_id=tenant_id,
+            model_type=ModelType.LLM,
+            provider=_PROVIDER,
+            model=_MODEL_NAME,
+        )
+    except Exception:
+        _logger.exception("Failed to get MemPrivacy model instance")
+        return []
+
+    prompt_messages = _build_prompt_messages(text)
+
+    try:
+        response = model_instance.invoke_llm(
+            prompt_messages=list(prompt_messages),
+            model_parameters={
+                "max_tokens": 4096,
+                "temperature": 0.1,
+            },
+            stream=False,
+        )
+    except (InvokeAuthorizationError, InvokeError):
+        _logger.exception("MemPrivacy model invocation failed")
+        return []
+    except Exception:
+        _logger.exception("MemPrivacy model invocation failed (unexpected)")
+        return []
+
+    answer = response.message.get_text_content() if response.message else ""
+    answer = _strip_think_block(answer)
+
+    if not answer:
+        _logger.warning("MemPrivacy returned empty content")
+        return []
+
+    # Parse with json_repair — the model may emit extra commas or stray text.
+    try:
+        raw_items = json.loads(answer)
+    except json.JSONDecodeError:
+        try:
+            raw_items = json_repair.loads(answer)
+        except Exception:
+            _logger.exception(
+                "MemPrivacy returned unparseable JSON (length=%d): %.200s",
+                len(answer),
+                answer,
+            )
+            return []
+
+    if not isinstance(raw_items, list):
+        _logger.warning(
+            "MemPrivacy returned non-array JSON: %s",
+            type(raw_items).__name__,
+        )
+        return []
+
+    entities = _locate_and_normalize(text, raw_items)
+
+    _logger.info(
+        "MemPrivacy detected %d/%d entities (dropped %d not found in text)",
+        len(entities),
+        len(raw_items),
+        len(raw_items) - len(entities),
+    )
+
+    return entities

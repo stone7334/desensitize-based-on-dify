@@ -71,6 +71,50 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
       color: '#4338ca',
     },
   },
+  // MemPrivacy-specific types (not produced by RaNER)
+  医疗健康: {
+    labelKey: 'ner.type.medical',
+    style: {
+      background: 'linear-gradient(135deg, #fee2e2, #fecaca)',
+      color: '#991b1b',
+    },
+  },
+  密码: {
+    labelKey: 'ner.type.password',
+    style: {
+      background: 'linear-gradient(135deg, #e5e7eb, #d1d5db)',
+      color: '#1f2937',
+    },
+  },
+  验证码: {
+    labelKey: 'ner.type.verificationCode',
+    numeric: true,
+    style: {
+      background: 'linear-gradient(135deg, #fed7aa, #fdba74)',
+      color: '#7c2d12',
+    },
+  },
+  令牌: {
+    labelKey: 'ner.type.token',
+    style: {
+      background: 'linear-gradient(135deg, #f3f4f6, #e5e7eb)',
+      color: '#374151',
+    },
+  },
+  API密钥: {
+    labelKey: 'ner.type.apiKey',
+    style: {
+      background: 'linear-gradient(135deg, #f3e8ff, #e9d5ff)',
+      color: '#581c87',
+    },
+  },
+  其他: {
+    labelKey: 'ner.type.other',
+    style: {
+      background: 'linear-gradient(135deg, #fef3c7, #fde68a)',
+      color: '#78350f',
+    },
+  },
 }
 
 const DEFAULT_CONFIG: EntityConfig = {
@@ -118,7 +162,9 @@ function EntityToken({ token }: { token: NerToken }) {
         {t(config.labelKey)}
         {token.source === 'regex'
           ? `（${t('ner.source.regex')}）`
-          : token.prob != null && `（${t('ner.confidence')} ${Math.round(token.prob * 100)}%）`}
+          : token.source === 'memprivacy' && token.privacy_level
+            ? `（${t(`ner.privacyLevel.${token.privacy_level}`)}）`
+            : token.prob != null && `（${t('ner.confidence')} ${Math.round(token.prob * 100)}%）`}
       </TooltipContent>
     </Tooltip>
   )
