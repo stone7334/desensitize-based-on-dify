@@ -37,6 +37,9 @@ from services.summary_index_service import SummaryIndexService
 def _marshal_segment_with_summary(segment, dataset_id: str) -> dict[str, Any]:
     """Marshal a single segment and enrich it with summary content."""
     segment_dict: dict[str, Any] = dict(marshal(segment, segment_fields))  # type: ignore[arg-type]
+    mode = _get_pii_mode()
+    if mode == "2":
+        segment_dict["sensitive_entities"] = segment_dict.get("sensitive_entities_memprivacy")
     summary = SummaryIndexService.get_segment_summary(segment_id=segment.id, dataset_id=dataset_id)
     segment_dict["summary"] = summary.summary_content if summary else None
     return segment_dict
@@ -50,12 +53,22 @@ def _marshal_segments_with_summary(segments, dataset_id: str) -> list[dict[str, 
         summary_records = SummaryIndexService.get_segments_summaries(segment_ids=segment_ids, dataset_id=dataset_id)
         summaries = {chunk_id: record.summary_content for chunk_id, record in summary_records.items()}
 
+    mode = _get_pii_mode()
     result: list[dict[str, Any]] = []
     for segment in segments:
         segment_dict: dict[str, Any] = dict(marshal(segment, segment_fields))  # type: ignore[arg-type]
+        if mode == "2":
+            segment_dict["sensitive_entities"] = segment_dict.get("sensitive_entities_memprivacy")
         segment_dict["summary"] = summaries.get(segment.id)
         result.append(segment_dict)
     return result
+
+
+def _get_pii_mode() -> str:
+    """Return the current PII detection mode (lazy import to avoid circular deps)."""
+    from controllers.console.raner.ner import get_current_pii_mode
+
+    return get_current_pii_mode()
 
 
 class SegmentCreatePayload(BaseModel):

@@ -165,11 +165,19 @@ class NerApi(Resource):
 
 def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int, int, int]:
     """Detect sensitive entities in all completed segments of a document and
-    write the entity list (type + start/end offsets) to ``DocumentSegment.sensitive_entities``.
+    write the entity list (type + start/end offsets) to the segment.
 
-    The original ``content`` is NEVER mutated — the frontend renders highlights
-    purely from the coordinate data, so vector indexes remain valid and the raw
-    text stays intact.
+    The target column is selected by the current PII detection mode:
+    - mode ``"1"`` (RaNER + regex): writes to ``sensitive_entities``
+    - mode ``"2"`` (MemPrivacy):   writes to ``sensitive_entities_memprivacy``
+
+    The two columns are independent — switching mode does not overwrite the
+    other engine's previously persisted results, so toggling back and forth
+    preserves both datasets without re-running detection.
+
+    The original ``content`` is NEVER mutated — the frontend renders
+    highlights purely from the coordinate data, so vector indexes remain
+    valid and the raw text stays intact.
 
     Args:
         document_id: Document whose segments should be annotated.
@@ -201,7 +209,12 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
             continue
         try:
             ents = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id)
-            seg.sensitive_entities = ents or None
+            # Route results to the column matching the active mode so the
+            # other engine's persisted data is left intact.
+            if mode == "2":
+                seg.sensitive_entities_memprivacy = ents or None
+            else:
+                seg.sensitive_entities = ents or None
             updated += 1
         except Exception:
             logger.exception("Sensitive detection failed for segment %s", seg.id)
@@ -545,11 +558,15 @@ class DatasetSensitiveEntitiesApi(Resource):
     @account_initialization_required
     def get(self, dataset_id: UUID, document_id: UUID):
         """Return a flattened list of every sensitive entity stored in the
-        ``sensitive_entities`` JSON field of each completed segment, together
-        with the segment position and id so the frontend can jump to it.
+        segment JSON field, together with the segment position and id so the
+        frontend can jump to it.
 
-        Only segments that have already been processed (i.e. have a
-        non-null / non-empty ``sensitive_entities``) are included.
+        The source column is selected by the current PII detection mode:
+        - mode ``"1"`` (RaNER + regex): reads ``sensitive_entities``
+        - mode ``"2"`` (MemPrivacy):   reads ``sensitive_entities_memprivacy``
+
+        Only segments that have already been processed for the active mode
+        (i.e. have a non-null column for that mode) are included.
         """
         current_user, current_tenant_id = current_account_with_tenant()
 
@@ -567,6 +584,16 @@ class DatasetSensitiveEntitiesApi(Resource):
         if not document:
             raise NotFound("Document not found.")
 
+        # Pick the column matching the active mode so the frontend shows the
+        # entities produced by the engine the user currently has selected.
+        mode = get_current_pii_mode()
+        if mode == "2":
+            target_column = DocumentSegment.sensitive_entities_memprivacy
+            target_attr = "sensitive_entities_memprivacy"
+        else:
+            target_column = DocumentSegment.sensitive_entities
+            target_attr = "sensitive_entities"
+
         segments = db.session.scalars(
             select(DocumentSegment)
             .where(
@@ -574,14 +601,14 @@ class DatasetSensitiveEntitiesApi(Resource):
                 DocumentSegment.tenant_id == current_tenant_id,
                 DocumentSegment.enabled == True,
                 DocumentSegment.status == SegmentStatus.COMPLETED,
-                DocumentSegment.sensitive_entities.isnot(None),
+                target_column.isnot(None),
             )
             .order_by(DocumentSegment.position.asc())
         ).all()
 
         entities = []
         for seg in segments:
-            seg_entities = seg.sensitive_entities
+            seg_entities = getattr(seg, target_attr)
             if not seg_entities:
                 continue
             for idx, ent in enumerate(seg_entities):

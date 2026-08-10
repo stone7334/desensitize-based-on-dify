@@ -47,11 +47,28 @@ from services.errors.chunk import ChildChunkIndexingError as ChildChunkIndexingS
 from tasks.batch_create_segment_to_index_task import batch_create_segment_to_index_task
 
 
+def _resolve_sensitive_entities(segment_dict: dict, mode: str) -> dict:
+    """Swap ``sensitive_entities`` with the column matching the active PII mode.
+
+    The DB stores MemPrivacy results in ``sensitive_entities_memprivacy``
+    (when mode = "2") and RaNER + regex results in ``sensitive_entities``
+    (when mode = "1"). The frontend always reads ``sensitive_entities``, so
+    we copy the correct column into that key before returning the dict.
+    """
+    if mode == "2":
+        segment_dict["sensitive_entities"] = segment_dict.get("sensitive_entities_memprivacy")
+    return segment_dict
+
+
 def _get_segment_with_summary(segment, dataset_id):
     """Helper function to marshal segment and add summary information."""
+    # Import here to avoid circular import at module load time
+    from controllers.console.raner.ner import get_current_pii_mode
     from services.summary_index_service import SummaryIndexService
 
     segment_dict = dict(marshal(segment, segment_fields))  # type: ignore
+    mode = get_current_pii_mode()
+    segment_dict = _resolve_sensitive_entities(segment_dict, mode)
     # Query summary for this segment (only enabled summaries)
     summary = SummaryIndexService.get_segment_summary(segment_id=segment.id, dataset_id=dataset_id)
     segment_dict["summary"] = summary.summary_content if summary else None
@@ -209,10 +226,14 @@ class DatasetDocumentSegmentListApi(Resource):
             # Only include enabled summaries (already filtered by service)
             summaries = {chunk_id: summary.summary_content for chunk_id, summary in summary_records.items()}
 
-        # Add summary to each segment
+        # Add summary to each segment and resolve sensitive entities based on PII mode
+        from controllers.console.raner.ner import get_current_pii_mode
+
+        mode = get_current_pii_mode()
         segments_with_summary = []
         for segment in segments.items:
             segment_dict = dict(marshal(segment, segment_fields))  # type: ignore
+            segment_dict = _resolve_sensitive_entities(segment_dict, mode)
             segment_dict["summary"] = summaries.get(segment.id)
             segments_with_summary.append(segment_dict)
 

@@ -33,6 +33,7 @@ segment_fields = {
     "tokens": fields.Integer,
     "keywords": fields.List(fields.String),
     "sensitive_entities": fields.List(fields.Raw),
+    "sensitive_entities_memprivacy": fields.List(fields.Raw),
     "index_node_id": fields.String,
     "index_node_hash": fields.String,
     "hit_count": fields.Integer,
