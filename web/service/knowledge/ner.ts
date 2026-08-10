@@ -132,3 +132,19 @@ export type SavePIIDetectionModeResponse = {
 export function savePiIDetectionMode(data: SavePIIDetectionModeRequest): Promise<SavePIIDetectionModeResponse> {
   return post<SavePIIDetectionModeResponse>('/inner/raner/code-dictionary', { body: data })
 }
+
+/**
+ * Fetch the current PII detection mode from code_dictionary table.
+ * Returns '1' for RaNER+regex mode, '2' for MemPrivacy mode.
+ */
+export async function fetchCurrentPiiMode(): Promise<string> {
+  try {
+    const res = await fetchCodeDictionary('piimodeselect')
+    if (res.entries && res.entries.length > 0)
+      return res.entries[0].code_name
+    return '1' // default to RaNER mode
+  }
+  catch {
+    return '1' // fallback to RaNER mode on error
+  }
+}

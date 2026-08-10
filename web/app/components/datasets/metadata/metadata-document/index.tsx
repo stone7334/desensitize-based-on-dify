@@ -8,12 +8,19 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
 import SensitiveEntityList from '@/app/components/datasets/documents/detail/components/sensitive-entity-list'
+import { fetchCurrentPiiMode } from '@/service/knowledge/ner'
 import { useSensitiveDetectionSelector } from '../../documents/detail/hooks/sensitive-detection-context'
 import useMetadataDocument from '../hooks/use-metadata-document'
 import InfoGroup from './info-group'
 import NoData from './no-data'
 
 const i18nPrefix = 'metadata.documentMetadata'
+
+// Mode display names
+const MODE_LABELS: Record<string, string> = {
+  1: '正则+RANER模型',
+  2: 'Qwen3-4B-MemPrivacy-4B-RL',
+}
 
 type Props = {
   datasetId: string
@@ -32,6 +39,15 @@ const MetadataDocument: FC<Props> = ({
   const runDetection = useSensitiveDetectionSelector(s => s.runDetection)
   const runDetectionAndSave = useSensitiveDetectionSelector(s => s.runDetectionAndSave)
   const isDetecting = useSensitiveDetectionSelector(s => s.isDetecting)
+  const isSaving = useSensitiveDetectionSelector(s => s.isSaving)
+  const [currentMode, setCurrentMode] = React.useState<string>('1')
+
+  // Fetch current PII detection mode on mount
+  React.useEffect(() => {
+    fetchCurrentPiiMode().then(setCurrentMode)
+  }, [])
+
+  const modeLabel = MODE_LABELS[currentMode] || MODE_LABELS['1']
 
   const handleStartDetection = React.useCallback(() => {
     runDetection()
@@ -116,13 +132,18 @@ const MetadataDocument: FC<Props> = ({
       {/* Sensitive info detection panel */}
       <div className="pl-2">
         <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
-          <div className="text-xs/5 font-semibold text-text-secondary">{t('metadata.sensitiveDetection.title', { ns: 'dataset' })}</div>
+          <div className="flex items-center justify-between">
+            <div className="text-xs/5 font-semibold text-text-secondary">{t('metadata.sensitiveDetection.title', { ns: 'dataset' })}</div>
+            <span className="bg-components-badge-bg rounded px-1.5 py-0.5 system-xs-medium text-text-tertiary">
+              {modeLabel}
+            </span>
+          </div>
           <div className="mt-1 system-xs-regular text-text-tertiary">{t('metadata.sensitiveDetection.description', { ns: 'dataset' })}</div>
           <div className="mt-2 flex space-x-2">
-            <Button variant="primary" size="small" onClick={handleStartDetection} disabled={isDetecting} loading={isDetecting}>
+            <Button variant="primary" size="small" onClick={handleStartDetection} disabled={isDetecting || isSaving} loading={isDetecting}>
               <div>{isDetecting ? t('metadata.sensitiveDetection.detecting', { ns: 'dataset' }) : t('metadata.sensitiveDetection.start', { ns: 'dataset' })}</div>
             </Button>
-            <Button variant="primary" size="small" onClick={handleDetectAndSave} disabled={isDetecting} loading={isDetecting}>
+            <Button variant="primary" size="small" onClick={handleDetectAndSave} disabled={isDetecting || isSaving} loading={isSaving}>
               <div>{t('metadata.sensitiveDetection.detectAndSave', { ns: 'dataset' })}</div>
             </Button>
           </div>

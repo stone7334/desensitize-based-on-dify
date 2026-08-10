@@ -24,8 +24,10 @@ export type TargetEntityLocation = {
 export type SensitiveDetectionContextValue = {
   /** segmentId -> annotated text */
   annotatedChunks: Record<string, string>
-  /** Whether detection is currently running */
+  /** Whether detection (preview only) is currently running */
   isDetecting: boolean
+  /** Whether detection-and-save (persist to DB) is currently running */
+  isSaving: boolean
   /** Current page segments (set by Completed component) */
   currentSegments: SegmentDetailModel[]
   /** All sensitive entities across the entire document (from API) */
@@ -64,6 +66,7 @@ export type SensitiveDetectionContextValue = {
 export const SensitiveDetectionContext = createContext<SensitiveDetectionContextValue>({
   annotatedChunks: {},
   isDetecting: false,
+  isSaving: false,
   currentSegments: [],
   allEntities: [],
   targetEntity: null,

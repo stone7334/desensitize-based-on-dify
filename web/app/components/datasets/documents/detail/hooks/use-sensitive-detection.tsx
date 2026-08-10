@@ -14,6 +14,7 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
   const queryClient = useQueryClient()
   const [annotatedChunks, setAnnotatedChunks] = useState<Record<string, string>>({})
   const [isDetecting, setIsDetecting] = useState(false)
+  const [isSaving, setIsSaving] = useState(false)
   const [currentSegments, setCurrentSegments] = useState<SegmentDetailModel[]>([])
   const [targetEntity, setTargetEntityState] = useState<TargetEntityLocation>(null)
   const [allEntities, setAllEntitiesState] = useState<FlattenedSensitiveEntity[]>([])
@@ -167,7 +168,7 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
   }, [])
 
   const runDetectionAndSave = useCallback(async (datasetId: string, documentId: string) => {
-    setIsDetecting(true)
+    setIsSaving(true)
     try {
       const result = await detectAndSave(datasetId, documentId)
       // Invalidate segment list so the page reloads annotated content from DB.
@@ -183,7 +184,7 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
       toast.error(t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
     }
     finally {
-      setIsDetecting(false)
+      setIsSaving(false)
     }
   }, [queryClient, t, fetchAllEntitiesInternal])
 
@@ -198,6 +199,7 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
   const value: SensitiveDetectionContextValue = {
     annotatedChunks,
     isDetecting,
+    isSaving,
     currentSegments,
     allEntities,
     targetEntity,
