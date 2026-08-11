@@ -1,11 +1,12 @@
 'use client'
 import type { FlattenedSensitiveEntity, SensitiveDetectionContextValue, TargetEntityLocation } from './sensitive-detection-context'
 import type { SegmentDetailModel } from '@/models/datasets'
+import type { StreamProgressEvent } from '@/service/knowledge/ner'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { detectAndSave, detectSensitiveInfo, fetchSensitiveEntities } from '@/service/knowledge/ner'
+import { detectAndSave, detectAndSaveStream, detectSensitiveInfo, fetchCurrentPiiMode, fetchSensitiveEntities } from '@/service/knowledge/ner'
 import { useSegmentListKey } from '@/service/knowledge/use-segment'
 import { SensitiveDetectionContext } from './sensitive-detection-context'
 
@@ -15,6 +16,8 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
   const [annotatedChunks, setAnnotatedChunks] = useState<Record<string, string>>({})
   const [isDetecting, setIsDetecting] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
+  const [saveProgressCurrent, setSaveProgressCurrent] = useState(0)
+  const [saveProgressTotal, setSaveProgressTotal] = useState(0)
   const [currentSegments, setCurrentSegments] = useState<SegmentDetailModel[]>([])
   const [targetEntity, setTargetEntityState] = useState<TargetEntityLocation>(null)
   const [allEntities, setAllEntitiesState] = useState<FlattenedSensitiveEntity[]>([])
@@ -169,8 +172,30 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
 
   const runDetectionAndSave = useCallback(async (datasetId: string, documentId: string) => {
     setIsSaving(true)
+    setSaveProgressCurrent(0)
+    setSaveProgressTotal(0)
     try {
-      const result = await detectAndSave(datasetId, documentId)
+      // Pick the streaming endpoint when MemPrivacy mode is active so the UI
+      // can show a live progress counter; otherwise fall back to the plain
+      // JSON endpoint (RaNER mode is fast enough not to need it).
+      const mode = await fetchCurrentPiiMode()
+      let result: { updated: number, failed: number, total: number }
+      if (mode === '2') {
+        const done = await detectAndSaveStream(datasetId, documentId, (evt: StreamProgressEvent) => {
+          if (evt.event === 'start') {
+            setSaveProgressTotal(evt.total)
+            setSaveProgressCurrent(0)
+          }
+          else if (evt.event === 'progress') {
+            setSaveProgressCurrent(evt.current)
+            setSaveProgressTotal(evt.total)
+          }
+        })
+        result = { updated: done.updated, failed: done.failed, total: done.total }
+      }
+      else {
+        result = await detectAndSave(datasetId, documentId)
+      }
       // Invalidate segment list so the page reloads annotated content from DB.
       await queryClient.invalidateQueries({ queryKey: useSegmentListKey })
       // Fetch the complete entity list for the result panel.
@@ -185,6 +210,8 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     }
     finally {
       setIsSaving(false)
+      setSaveProgressCurrent(0)
+      setSaveProgressTotal(0)
     }
   }, [queryClient, t, fetchAllEntitiesInternal])
 
@@ -200,6 +227,8 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     annotatedChunks,
     isDetecting,
     isSaving,
+    saveProgressCurrent,
+    saveProgressTotal,
     currentSegments,
     allEntities,
     targetEntity,

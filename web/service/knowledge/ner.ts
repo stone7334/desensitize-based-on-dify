@@ -1,3 +1,5 @@
+import Cookies from 'js-cookie'
+import { API_PREFIX, CSRF_COOKIE_NAME, CSRF_HEADER_NAME } from '@/config'
 // eslint-disable-next-line no-restricted-imports -- NER endpoint has no generated contract yet
 import { del, get, post, put } from '../base'
 
@@ -147,4 +149,82 @@ export async function fetchCurrentPiiMode(): Promise<string> {
   catch {
     return '1' // fallback to RaNER mode on error
   }
+}
+
+export type StreamProgressEvent
+  = | { event: 'start', total: number, mode: string }
+    | { event: 'progress', current: number, total: number, segment_id: string, entities: number }
+    | { event: 'done', updated: number, failed: number, total: number }
+
+/**
+ * Stream sensitive-entity detection progress via Server-Sent Events.
+ *
+ * Calls the streaming endpoint and parses each ``data: {json}`` line,
+ * invoking ``onProgress`` for every event. Returns the final ``done``
+ * payload so the caller can show success/failure toast.
+ *
+ * Uses native ``fetch`` + ReadableStream (not the system ``post`` helper)
+ * because the system helper buffers the whole response body via ``ky``;
+ * for SSE we must read chunks as they arrive.
+ */
+export async function detectAndSaveStream(
+  datasetId: string,
+  documentId: string,
+  onProgress: (event: StreamProgressEvent) => void,
+): Promise<Extract<StreamProgressEvent, { event: 'done' }>> {
+  const url = `${API_PREFIX}/datasets/${datasetId}/documents/${documentId}/segments/detect-sensitive-save-stream`
+  const response = await fetch(url, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      [CSRF_HEADER_NAME]: Cookies.get(CSRF_COOKIE_NAME()) || '',
+    },
+    body: JSON.stringify({}),
+  })
+
+  if (!response.ok || !response.body)
+    throw new Error(`Stream request failed: ${response.status}`)
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let doneEvent: Extract<StreamProgressEvent, { event: 'done' }> | null = null
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done)
+      break
+    buffer += decoder.decode(value, { stream: true })
+
+    // SSE events are separated by "\n\n"
+    let idx = buffer.indexOf('\n\n')
+    while (idx !== -1) {
+      const chunk = buffer.slice(0, idx)
+      buffer = buffer.slice(idx + 2)
+      // Each chunk may contain multiple "data: ..." lines; parse them.
+      for (const line of chunk.split('\n')) {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data:'))
+          continue
+        const jsonStr = trimmed.slice(5).trim()
+        if (!jsonStr)
+          continue
+        try {
+          const evt = JSON.parse(jsonStr) as StreamProgressEvent
+          onProgress(evt)
+          if (evt.event === 'done')
+            doneEvent = evt
+        }
+        catch {
+          // ignore malformed lines
+        }
+      }
+      idx = buffer.indexOf('\n\n')
+    }
+  }
+
+  if (!doneEvent)
+    throw new Error('Stream ended without done event')
+  return doneEvent
 }

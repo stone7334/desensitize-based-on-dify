@@ -28,6 +28,10 @@ export type SensitiveDetectionContextValue = {
   isDetecting: boolean
   /** Whether detection-and-save (persist to DB) is currently running */
   isSaving: boolean
+  /** Streaming detection progress: current segment index (1-based, 0 = not started) */
+  saveProgressCurrent: number
+  /** Streaming detection progress: total segments to process */
+  saveProgressTotal: number
   /** Current page segments (set by Completed component) */
   currentSegments: SegmentDetailModel[]
   /** All sensitive entities across the entire document (from API) */
@@ -67,6 +71,8 @@ export const SensitiveDetectionContext = createContext<SensitiveDetectionContext
   annotatedChunks: {},
   isDetecting: false,
   isSaving: false,
+  saveProgressCurrent: 0,
+  saveProgressTotal: 0,
   currentSegments: [],
   allEntities: [],
   targetEntity: null,

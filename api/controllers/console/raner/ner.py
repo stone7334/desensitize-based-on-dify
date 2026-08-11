@@ -1,9 +1,10 @@
+import json
 import logging
 import operator
 from datetime import datetime
 from uuid import UUID
 
-from flask import request
+from flask import Response, request, stream_with_context
 from flask_restx import Resource, fields
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -263,6 +264,119 @@ class DatasetSensitiveDetectSaveApi(Resource):
 
         updated, failed, total = _detect_and_persist_segments(document_id_str, current_tenant_id)
         return {"updated": updated, "failed": failed, "total": total}, 200
+
+
+def _stream_detect_and_persist(document_id: str, tenant_id: str):
+    """Generator that detects sensitive entities segment-by-segment and yields
+    SSE-formatted progress events.
+
+    Used by the streaming detection endpoint so the frontend can render a
+    live progress indicator (``current/total``) while MemPrivacy inference
+    is running — each chunk can take several seconds because it is an LLM
+    call, so a single blocking HTTP response would feel frozen.
+
+    Yields ``data: {json}\\n\\n`` lines with one of these shapes:
+    - ``{"event": "start", "total": N, "mode": "2"}``
+    - ``{"event": "progress", "current": i, "total": N, "segment_id": "...", "entities": k}``
+    - ``{"event": "done", "updated": U, "failed": F, "total": N}``
+
+    The DB commit happens at the end (after the loop) so partial failures
+    don't leave half-written rows.
+    """
+    segments = db.session.scalars(
+        select(DocumentSegment)
+        .where(
+            DocumentSegment.document_id == document_id,
+            DocumentSegment.tenant_id == tenant_id,
+            DocumentSegment.enabled == True,
+            DocumentSegment.status == SegmentStatus.COMPLETED,
+        )
+        .order_by(DocumentSegment.position.asc())
+    ).all()
+
+    # Filter out empty segments up front so "total" reflects real work.
+    pending = [(i + 1, seg) for i, seg in enumerate(segments) if seg.content and seg.content.strip()]
+    total = len(pending)
+
+    _, _, get_all_sensitive_info = _get_raner_funcs()
+    mode = get_current_pii_mode()
+
+    yield f"data: {json.dumps({'event': 'start', 'total': total, 'mode': mode})}\n\n"
+
+    updated = 0
+    failed = 0
+    for idx, seg in pending:
+        raw = seg.content
+        try:
+            ents = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id)
+            if mode == "2":
+                seg.sensitive_entities_memprivacy = ents or None
+            else:
+                seg.sensitive_entities = ents or None
+            updated += 1
+            ent_count = len(ents) if ents else 0
+        except Exception:
+            logger.exception("Sensitive detection failed for segment %s", seg.id)
+            failed += 1
+            ent_count = 0
+
+        progress_payload = {
+            "event": "progress",
+            "current": idx,
+            "total": total,
+            "segment_id": seg.id,
+            "entities": ent_count,
+        }
+        yield f"data: {json.dumps(progress_payload)}\n\n"
+
+    db.session.commit()
+    yield f"data: {json.dumps({'event': 'done', 'updated': updated, 'failed': failed, 'total': total})}\n\n"
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/segments/detect-sensitive-save-stream")
+class DatasetSensitiveDetectSaveStreamApi(Resource):
+    @console_ns.doc("dataset_sensitive_detect_save_stream")
+    @console_ns.doc(description="Detect sensitive info with streaming progress events (SSE)")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "document_id": "Document ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self, dataset_id: UUID, document_id: UUID):
+        """Stream sensitive-entity detection progress as Server-Sent Events.
+
+        Designed for MemPrivacy mode where each chunk is an LLM call and can
+        take several seconds. The response is a ``text/event-stream`` of
+        ``data: {json}`` lines (see ``_stream_detect_and_persist`` for the
+        event schema). The frontend reads these to render a live
+        ``current/total`` progress indicator next to the detect button.
+        """
+        current_user, current_tenant_id = current_account_with_tenant()
+
+        dataset_id_str = str(dataset_id)
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except services.errors.account.NoPermissionError as e:
+            raise Forbidden(str(e))
+
+        document_id_str = str(document_id)
+        document = DocumentService.get_document(dataset_id_str, document_id_str)
+        if not document:
+            raise NotFound("Document not found.")
+
+        if not current_user.is_dataset_editor:
+            raise Forbidden()
+
+        return Response(
+            stream_with_context(_stream_detect_and_persist(document_id_str, current_tenant_id)),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",  # disable nginx buffering
+            },
+        )
 
 
 @console_ns.route("/inner/raner/code-dictionary")

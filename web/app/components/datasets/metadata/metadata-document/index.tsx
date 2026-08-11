@@ -40,6 +40,8 @@ const MetadataDocument: FC<Props> = ({
   const runDetectionAndSave = useSensitiveDetectionSelector(s => s.runDetectionAndSave)
   const isDetecting = useSensitiveDetectionSelector(s => s.isDetecting)
   const isSaving = useSensitiveDetectionSelector(s => s.isSaving)
+  const saveProgressCurrent = useSensitiveDetectionSelector(s => s.saveProgressCurrent)
+  const saveProgressTotal = useSensitiveDetectionSelector(s => s.saveProgressTotal)
   const [currentMode, setCurrentMode] = React.useState<string>('1')
 
   // Fetch current PII detection mode on mount
@@ -134,18 +136,33 @@ const MetadataDocument: FC<Props> = ({
         <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
           <div className="flex items-center justify-between">
             <div className="text-xs/5 font-semibold text-text-secondary">{t('metadata.sensitiveDetection.title', { ns: 'dataset' })}</div>
-            <span className="bg-components-badge-bg rounded px-1.5 py-0.5 system-xs-medium text-text-tertiary">
+            <span className="rounded bg-black/5 px-1.5 py-0.5 system-xs-medium text-text-tertiary">
               {modeLabel}
             </span>
           </div>
           <div className="mt-1 system-xs-regular text-text-tertiary">{t('metadata.sensitiveDetection.description', { ns: 'dataset' })}</div>
-          <div className="mt-2 flex space-x-2">
-            <Button variant="primary" size="small" onClick={handleStartDetection} disabled={isDetecting || isSaving} loading={isDetecting}>
-              <div>{isDetecting ? t('metadata.sensitiveDetection.detecting', { ns: 'dataset' }) : t('metadata.sensitiveDetection.start', { ns: 'dataset' })}</div>
-            </Button>
-            <Button variant="primary" size="small" onClick={handleDetectAndSave} disabled={isDetecting || isSaving} loading={isSaving}>
-              <div>{t('metadata.sensitiveDetection.detectAndSave', { ns: 'dataset' })}</div>
-            </Button>
+          <div className="mt-2 flex flex-col gap-y-2">
+            <div className="flex space-x-2">
+              <Button variant="primary" size="small" onClick={handleStartDetection} disabled={isDetecting || isSaving} loading={isDetecting}>
+                <div>{isDetecting ? t('metadata.sensitiveDetection.detecting', { ns: 'dataset' }) : t('metadata.sensitiveDetection.start', { ns: 'dataset' })}</div>
+              </Button>
+              <Button variant="primary" size="small" onClick={handleDetectAndSave} disabled={isDetecting || isSaving} loading={isSaving}>
+                <div>{t('metadata.sensitiveDetection.detectAndSave', { ns: 'dataset' })}</div>
+              </Button>
+            </div>
+            {isSaving && saveProgressTotal > 0 && (
+              <div className="system-xs-medium text-text-tertiary">
+                共
+                {' '}
+                {saveProgressTotal}
+                {' '}
+                chunk，检测到第
+                {' '}
+                {saveProgressCurrent}
+                {' '}
+                条
+              </div>
+            )}
           </div>
         </div>
       </div>
