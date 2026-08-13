@@ -38,12 +38,13 @@ Key invariants & gotchas
 
 import json
 import logging
+import operator
 import re
 from pathlib import Path
 
 import json_repair
 
-from graphon.model_runtime.entities.message_entities import SystemPromptMessage, UserPromptMessage
+from graphon.model_runtime.entities.message_entities import UserPromptMessage
 from graphon.model_runtime.entities.model_entities import ModelType
 from graphon.model_runtime.errors.invoke import InvokeAuthorizationError, InvokeError
 
@@ -93,23 +94,38 @@ def _get_prompt_template() -> str:
 
 
 def _build_prompt_messages(text: str) -> list:
-    """Build the system + user prompt messages for MemPrivacy.
+    """Build the prompt messages for MemPrivacy following the official reference.
 
-    The system prompt (from the template file) instructs the model to output
-    a JSON array of ``{original_text, privacy_type, privacy_level}``. The
-    user message carries the input text as a JSON-serialised dialogue so
-    the model can see a clear boundary between instructions and data.
+    The official prompt template (from ``prompts/detect.txt``, synced with
+    MemTensor/MemPrivacy ``src/prompts/extract_privacy.txt``) carries two
+    placeholders:
+
+    - ``{real_name}`` — the user's verified real full name, used by the
+      model to decide whether a name in the dialogue is the user's own
+      (tagged ``Real Name``) or a third party's (tagged
+      ``Third-Party Identifiable Info``).
+    - ``{input_dialogue_content}`` — the dialogue text, JSON-serialised so
+      the model sees a clear boundary between instructions and data.
+
+    The official reference implementation (MemTensor/MemPrivacy README and
+    ``src/`` writer function) concatenates ``system_prompt + query`` and
+    sends the result as a **single user message** — the Qwen3 chat template
+    handles the system-role assignment internally via its embedded system
+    template. We mirror that exactly to maximise model compatibility and
+    avoid double-processing of system instructions.
     """
     template = _get_prompt_template()
-    system_content = template.format(real_name="用户")
-    user_content = json.dumps(
+    dialogue_content = json.dumps(
         {"role": "user", "content": text},
         ensure_ascii=False,
         indent=2,
     )
+    full_prompt = template.format(
+        real_name="用户",
+        input_dialogue_content=dialogue_content,
+    )
     return [
-        SystemPromptMessage(content=system_content),
-        UserPromptMessage(content=user_content),
+        UserPromptMessage(content=full_prompt),
     ]
 
 
@@ -131,8 +147,10 @@ def _locate_and_normalize(text: str, raw_items: list[dict]) -> list[dict]:
     """Convert raw model output into the RaNER-compatible entity schema.
 
     For each item the model returned, locate ``original_text`` inside the
-    input ``text`` to recover character offsets. A cursor is advanced so
-    repeated occurrences (e.g. a name mentioned twice) are matched in order.
+    input ``text`` to recover character offsets. Since the same span may
+    appear multiple times in the text (e.g. a name mentioned twice), we
+    scan the entire text and create a separate entity for every occurrence.
+
     Spans that cannot be found (hallucination / reformatting) are dropped.
 
     Adds ``source="memprivacy"`` and ``prob=None`` so the frontend can
@@ -140,43 +158,45 @@ def _locate_and_normalize(text: str, raw_items: list[dict]) -> list[dict]:
     over ``privacy_level`` (PL1-PL4) as an extra field.
     """
     entities: list[dict] = []
-    cursor = 0
 
     for item in raw_items:
         span = item.get("original_text", "")
         if not span:
             continue
 
-        # Try to find the span starting from the cursor (sequential match).
-        idx = text.find(span, cursor)
-        if idx == -1:
-            # Fallback: global search from the beginning (handles out-of-order).
-            idx = text.find(span)
-        if idx == -1:
-            # Span not in text at all — model hallucination, drop it.
+        raw_type = item.get("privacy_type", "")
+        cn_type = PRIVACY_TYPE_MAP.get(raw_type, raw_type or "其他")
+
+        # Find ALL occurrences of this span in the input text.
+        search_start = 0
+        found_any = False
+        while True:
+            idx = text.find(span, search_start)
+            if idx == -1:
+                break
+            entities.append(
+                {
+                    "entity_text": span,
+                    "entity_type": cn_type,
+                    "start": idx,
+                    "end": idx + len(span),
+                    "prob": None,
+                    "source": "memprivacy",
+                    "privacy_level": item.get("privacy_level"),
+                }
+            )
+            found_any = True
+            search_start = idx + len(span)
+
+        if not found_any:
             _logger.debug(
                 "Dropping MemPrivacy entity '%s' not found in input text",
                 span,
             )
-            continue
 
-        raw_type = item.get("privacy_type", "")
-        cn_type = PRIVACY_TYPE_MAP.get(raw_type, raw_type or "其他")
-
-        entities.append(
-            {
-                "entity_text": span,
-                "entity_type": cn_type,
-                "start": idx,
-                "end": idx + len(span),
-                "prob": None,
-                "source": "memprivacy",
-                "privacy_level": item.get("privacy_level"),
-            }
-        )
-        # Advance cursor past this match so the next search doesn't re-find it.
-        cursor = idx + len(span)
-
+    # Sort by start offset so the frontend renderer processes entities
+    # in document order (required by buildTokensFromEntities).
+    entities.sort(key=operator.itemgetter("start"))
     return entities
 
 
@@ -219,8 +239,15 @@ def memprivacy_predict(text: str, tenant_id: str) -> list[dict]:
         response = model_instance.invoke_llm(
             prompt_messages=list(prompt_messages),
             model_parameters={
+                # Parameters aligned with the official ModelScope model page
+                # vLLM deployment example (SamplingParams):
+                #   temperature=0.1, top_p=0.1, repetition_penalty=1.05, max_tokens=6144
+                # Ollama maps max_tokens to num_predict with a hard 4096 cap,
+                # so we cannot use the recommended 6144.
                 "max_tokens": 4096,
                 "temperature": 0.1,
+                "top_p": 0.1,
+                "repetition_penalty": 1.05,
             },
             stream=False,
         )

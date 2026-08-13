@@ -66,6 +66,10 @@ docker run -d --name vllm-qwen4b --gpus all --shm-size=2g -v D:/models/qwen3_Mem
 dify安装详细步骤：https://www.cnblogs.com/april-code/p/19140222
 
 
+-----------------------------  模型 从Safetensors格式转为 gguf ----------------------------
+ 装好后为了让ollama调用，因为vllm调用会内存溢出（vllm要求比较高）
+ python convert_hf_to_gguf.py "D:\models\qwen3_MemPrivacy\MemPrivacy-4B-RL" --outtype f16 --outfile MemPrivacy-4B-RL.gguf
+
 
 ------------------------ 缓存清理  ----------------------
 1. 先停掉前端 dev 服务器（必须）
@@ -73,19 +77,14 @@ cd D:\DEV\dify114\dify\web
 Remove-Item -Recurse -Force .next\dev\cache
 Remove-Item -Recurse -Force .next\cache
 Remove-Item -Recurse -Force node_modules\.cache
------------------------------------------------------
+
 
 
 ----------   敏感信息检索功能  ----------------------
 知识库上传文件的时候可以去掉邮件地址和url，实际代表已经可以检索敏感信息，有这个功能了
 
 
---------------------------------------------------------
 
-
-修改清单：
-1.每个敏感信息上显示置信度，正则还是模型检测
-2.右边显示所有检测出的敏感信息清单；
 
 
 -------------------  数据表中的正则表达式 sensitive_regex_rules  ---------------------------------
