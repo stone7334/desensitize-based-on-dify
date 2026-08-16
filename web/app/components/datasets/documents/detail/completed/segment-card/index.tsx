@@ -72,6 +72,7 @@ const SegmentCard: FC<ISegmentCardProps> = ({
     enabled,
     content,
     sign_content,
+    annotated_text,
     word_count,
     hit_count,
     answer,
@@ -250,6 +251,7 @@ const SegmentCard: FC<ISegmentCardProps> = ({
           content,
           sign_content,
           sensitive_entities,
+          annotated_text,
         }}
         isFullDocMode={isFullDocMode}
         className={contentOpacity}

@@ -14,6 +14,7 @@ type ChunkContentProps = {
     content: string
     sign_content: string
     sensitive_entities?: SensitiveEntity[]
+    annotated_text?: string
   }
   isFullDocMode: boolean
   className?: string
@@ -26,12 +27,12 @@ const ChunkContent: FC<ChunkContentProps> = ({
   isFullDocMode,
   className,
 }) => {
-  const { answer, content, sign_content, sensitive_entities } = detail
+  const { answer, content, sign_content, sensitive_entities, annotated_text } = detail
   const isCollapsed = useSegmentListContext(selectIsCollapsed)
 
   if (answer) {
-    const qContent = hasSensitiveEntities(sensitive_entities) || hasNerAnnotations(content)
-      ? <NerHighlightText className={cn('text-[14px]! text-text-secondary', isCollapsed ? 'line-clamp-2' : 'line-clamp-20')} text={content} entities={sensitive_entities} />
+    const qContent = hasSensitiveEntities(sensitive_entities) || hasNerAnnotations(annotated_text || content)
+      ? <NerHighlightText className={cn('text-[14px]! text-text-secondary', isCollapsed ? 'line-clamp-2' : 'line-clamp-20')} text={annotated_text || content} entities={sensitive_entities} />
       : <Markdown className={cn('text-[14px]! text-text-secondary', isCollapsed ? 'line-clamp-2' : 'line-clamp-20')} content={content} customDisallowedElements={['input']} />
     const aContent = hasNerAnnotations(answer)
       ? <NerHighlightText className={cn('text-[14px]! text-text-secondary', isCollapsed ? 'line-clamp-2' : 'line-clamp-20')} text={answer} />
@@ -50,7 +51,7 @@ const ChunkContent: FC<ChunkContentProps> = ({
     )
   }
 
-  const textContent = sign_content || content || ''
+  const textContent = annotated_text || sign_content || content || ''
   const hasAnnotations = hasSensitiveEntities(sensitive_entities) || hasNerAnnotations(textContent)
   if (hasAnnotations) {
     return (

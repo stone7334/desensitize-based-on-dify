@@ -42,6 +42,8 @@ const MetadataDocument: FC<Props> = ({
   const isSaving = useSensitiveDetectionSelector(s => s.isSaving)
   const saveProgressCurrent = useSensitiveDetectionSelector(s => s.saveProgressCurrent)
   const saveProgressTotal = useSensitiveDetectionSelector(s => s.saveProgressTotal)
+  const detectProgressCurrent = useSensitiveDetectionSelector(s => s.detectProgressCurrent)
+  const detectProgressTotal = useSensitiveDetectionSelector(s => s.detectProgressTotal)
   const [currentMode, setCurrentMode] = React.useState<string>('1')
 
   // Fetch current PII detection mode on mount
@@ -141,26 +143,21 @@ const MetadataDocument: FC<Props> = ({
             </span>
           </div>
           <div className="mt-1 system-xs-regular text-text-tertiary">{t('metadata.sensitiveDetection.description', { ns: 'dataset' })}</div>
-          <div className="mt-2 flex flex-col gap-y-2">
-            <div className="flex space-x-2">
-              <Button variant="primary" size="small" onClick={handleStartDetection} disabled={isDetecting || isSaving} loading={isDetecting}>
-                <div>{isDetecting ? t('metadata.sensitiveDetection.detecting', { ns: 'dataset' }) : t('metadata.sensitiveDetection.start', { ns: 'dataset' })}</div>
-              </Button>
-              <Button variant="primary" size="small" onClick={handleDetectAndSave} disabled={isDetecting || isSaving} loading={isSaving}>
-                <div>{t('metadata.sensitiveDetection.detectAndSave', { ns: 'dataset' })}</div>
-              </Button>
-            </div>
+          <div className="mt-2 flex items-center space-x-2">
+            <Button variant="primary" size="small" onClick={handleStartDetection} disabled={isDetecting || isSaving} loading={isDetecting}>
+              <div>{isDetecting ? t('metadata.sensitiveDetection.detecting', { ns: 'dataset' }) : t('metadata.sensitiveDetection.start', { ns: 'dataset' })}</div>
+            </Button>
+            <Button variant="primary" size="small" onClick={handleDetectAndSave} disabled={isDetecting || isSaving} loading={isSaving}>
+              <div>{t('metadata.sensitiveDetection.detectAndSave', { ns: 'dataset' })}</div>
+            </Button>
+            {isDetecting && detectProgressTotal > 0 && (
+              <div className="system-xs-medium text-text-tertiary">
+                {t('metadata.sensitiveDetection.progressDetecting', { ns: 'dataset', current: detectProgressCurrent, total: detectProgressTotal })}
+              </div>
+            )}
             {isSaving && saveProgressTotal > 0 && (
               <div className="system-xs-medium text-text-tertiary">
-                共
-                {' '}
-                {saveProgressTotal}
-                {' '}
-                chunk，检测到第
-                {' '}
-                {saveProgressCurrent}
-                {' '}
-                条
+                {t('metadata.sensitiveDetection.progressSaving', { ns: 'dataset', current: saveProgressCurrent, total: saveProgressTotal })}
               </div>
             )}
           </div>

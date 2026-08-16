@@ -145,6 +145,8 @@
   "metadata.sensitiveDetection.error": "Sensitive information detection failed",
   "metadata.sensitiveDetection.jumpTo": "Locate",
   "metadata.sensitiveDetection.noResultHint": "No detection results yet. Click the buttons above to start detection, or Detect & Save to automatically load previously annotated content.",
+  "metadata.sensitiveDetection.progressDetecting": "Total {{total}} segments, processing segment {{current}}",
+  "metadata.sensitiveDetection.progressSaving": "Total {{total}} segments, processing segment {{current}}",
   "metadata.sensitiveDetection.resultCount": "{{count}} total",
   "metadata.sensitiveDetection.resultList": "Detection Result List",
   "metadata.sensitiveDetection.saveError": "Sensitive information detection and save failed",

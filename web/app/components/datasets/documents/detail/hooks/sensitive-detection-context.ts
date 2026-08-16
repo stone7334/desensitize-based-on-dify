@@ -32,6 +32,10 @@ export type SensitiveDetectionContextValue = {
   saveProgressCurrent: number
   /** Streaming detection progress: total segments to process */
   saveProgressTotal: number
+  /** Preview-only detection progress: current segment index (1-based, 0 = not started) */
+  detectProgressCurrent: number
+  /** Preview-only detection progress: total segments to process */
+  detectProgressTotal: number
   /** Current page segments (set by Completed component) */
   currentSegments: SegmentDetailModel[]
   /** All sensitive entities across the entire document (from API) */
@@ -73,6 +77,8 @@ export const SensitiveDetectionContext = createContext<SensitiveDetectionContext
   isSaving: false,
   saveProgressCurrent: 0,
   saveProgressTotal: 0,
+  detectProgressCurrent: 0,
+  detectProgressTotal: 0,
   currentSegments: [],
   allEntities: [],
   targetEntity: null,

@@ -142,7 +142,7 @@ const Completed: FC<ICompletedProps> = ({
       return segmentListDataHook.segments
     return segmentListDataHook.segments.map((seg) => {
       if (annotatedChunks[seg.id]) {
-        return { ...seg, content: annotatedChunks[seg.id], sign_content: annotatedChunks[seg.id] }
+        return { ...seg, annotated_text: annotatedChunks[seg.id] }
       }
       return seg
     })
