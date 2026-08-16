@@ -131,6 +131,171 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
       color: '#78350f',
     },
   },
+  // MemPrivacy PL4 additions
+  密钥: {
+    labelKey: 'ner.type.key',
+    dotColor: 'bg-[#1f2937]',
+    style: {
+      background: 'linear-gradient(135deg, #e5e7eb, #d1d5db)',
+      color: '#1f2937',
+    },
+  },
+  私钥: {
+    labelKey: 'ner.type.privateKey',
+    dotColor: 'bg-[#1f2937]',
+    style: {
+      background: 'linear-gradient(135deg, #374151, #1f2937)',
+      color: '#f3f4f6',
+    },
+  },
+  支付安全码: {
+    labelKey: 'ner.type.paymentSecurityCode',
+    numeric: true,
+    dotColor: 'bg-[#be185d]',
+    style: {
+      background: 'linear-gradient(135deg, #fce7f3, #fbcfe8)',
+      color: '#be185d',
+    },
+  },
+  数据库连接串: {
+    labelKey: 'ner.type.dbConnectionString',
+    dotColor: 'bg-[#0e7490]',
+    style: {
+      background: 'linear-gradient(135deg, #cffafe, #a5f3fc)',
+      color: '#0e7490',
+    },
+  },
+  漏洞详情: {
+    labelKey: 'ner.type.vulnerabilityDetails',
+    dotColor: 'bg-[#991b1b]',
+    style: {
+      background: 'linear-gradient(135deg, #fee2e2, #fecaca)',
+      color: '#991b1b',
+    },
+  },
+  商业机密: {
+    labelKey: 'ner.type.businessSecret',
+    dotColor: 'bg-[#78350f]',
+    style: {
+      background: 'linear-gradient(135deg, #fef3c7, #fde68a)',
+      color: '#78350f',
+    },
+  },
+  // MemPrivacy PL3 additions
+  精确位置: {
+    labelKey: 'ner.type.preciseLocation',
+    dotColor: 'bg-[#c2410c]',
+    style: {
+      background: 'linear-gradient(135deg, #fbe6cb, #f6d4a3)',
+      color: '#c2410c',
+    },
+  },
+  交易记录: {
+    labelKey: 'ner.type.transactionRecord',
+    dotColor: 'bg-[#be185d]',
+    style: {
+      background: 'linear-gradient(135deg, #fce7f3, #fbcfe8)',
+      color: '#be185d',
+    },
+  },
+  资产收入: {
+    labelKey: 'ner.type.assetsIncome',
+    numeric: true,
+    dotColor: 'bg-[#78350f]',
+    style: {
+      background: 'linear-gradient(135deg, #fef3c7, #fde68a)',
+      color: '#78350f',
+    },
+  },
+  行程轨迹: {
+    labelKey: 'ner.type.itineraryTrajectory',
+    dotColor: 'bg-[#4338ca]',
+    style: {
+      background: 'linear-gradient(135deg, #e0e7ff, #c7d2fe)',
+      color: '#4338ca',
+    },
+  },
+  生物特征: {
+    labelKey: 'ner.type.biometrics',
+    dotColor: 'bg-[#be185d]',
+    style: {
+      background: 'linear-gradient(135deg, #fce7f3, #fbcfe8)',
+      color: '#be185d',
+    },
+  },
+  通信内容: {
+    labelKey: 'ner.type.communicationContent',
+    dotColor: 'bg-[#1d4ed8]',
+    style: {
+      background: 'linear-gradient(135deg, #d3e2fb, #bcd2f9)',
+      color: '#1d4ed8',
+    },
+  },
+  敏感身份: {
+    labelKey: 'ner.type.sensitiveIdentity',
+    dotColor: 'bg-[#b91c1c]',
+    style: {
+      background: 'linear-gradient(135deg, #fcdada, #f9bcbc)',
+      color: '#b91c1c',
+    },
+  },
+  司法记录: {
+    labelKey: 'ner.type.judicialRecord',
+    dotColor: 'bg-[#1f2937]',
+    style: {
+      background: 'linear-gradient(135deg, #e5e7eb, #d1d5db)',
+      color: '#1f2937',
+    },
+  },
+  // MemPrivacy PL2 additions
+  详细地址: {
+    labelKey: 'ner.type.detailedAddress',
+    dotColor: 'bg-[#c2410c]',
+    style: {
+      background: 'linear-gradient(135deg, #fbe6cb, #f6d4a3)',
+      color: '#c2410c',
+    },
+  },
+  账号标识: {
+    labelKey: 'ner.type.accountId',
+    dotColor: 'bg-[#0e7490]',
+    style: {
+      background: 'linear-gradient(135deg, #cffafe, #a5f3fc)',
+      color: '#0e7490',
+    },
+  },
+  用户名: {
+    labelKey: 'ner.type.username',
+    dotColor: 'bg-[#4338ca]',
+    style: {
+      background: 'linear-gradient(135deg, #e0e7ff, #c7d2fe)',
+      color: '#4338ca',
+    },
+  },
+  网络标识: {
+    labelKey: 'ner.type.networkIdentifier',
+    dotColor: 'bg-[#1d4ed8]',
+    style: {
+      background: 'linear-gradient(135deg, #d3e2fb, #bcd2f9)',
+      color: '#1d4ed8',
+    },
+  },
+  身份背景: {
+    labelKey: 'ner.type.identityBackground',
+    dotColor: 'bg-[#5b21b6]',
+    style: {
+      background: 'linear-gradient(135deg, #ece0ff, #ddc9fd)',
+      color: '#5b21b6',
+    },
+  },
+  关系信息: {
+    labelKey: 'ner.type.relationshipInfo',
+    dotColor: 'bg-[#15803d]',
+    style: {
+      background: 'linear-gradient(135deg, #dcfce7, #bbf7d0)',
+      color: '#15803d',
+    },
+  },
 }
 
 const DEFAULT_CONFIG: EntityConfig = {
@@ -152,7 +317,7 @@ const PRIVACY_LEVEL_STYLES: Record<string, string> = {
 }
 
 function getEntityConfig(type: string): EntityConfig {
-  return ENTITY_CONFIGS[type] || DEFAULT_CONFIG
+  return ENTITY_CONFIGS[type] || { ...DEFAULT_CONFIG, labelKey: type }
 }
 
 type SensitiveEntityListProps = {
@@ -167,7 +332,7 @@ export default function SensitiveEntityList({ className, datasetId, documentId }
   const allEntitiesRaw = useSensitiveDetectionSelector(s => s.allEntities)
   const setTargetEntity = useSensitiveDetectionSelector(s => s.setTargetEntity)
   const fetchAllEntities = useSensitiveDetectionSelector(s => s.fetchAllEntities)
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set())
 
   // Fetch all entities from the backend on mount / when document changes
   useEffect(() => {
@@ -355,7 +520,7 @@ export default function SensitiveEntityList({ className, datasetId, documentId }
                               {String(ent.segmentPosition).padStart(2, '0')}
                             </span>
                             {ent.source === 'regex' && (
-                              <span className="bg-components-badge-text-df-badge-bg text-components-badge-text-df-badge-text rounded px-1.5 py-0.5 system-xs-medium">
+                              <span className="rounded bg-black/5 px-1.5 py-0.5 system-xs-medium text-text-tertiary">
                                 {tDocNs('ner.source.regex')}
                               </span>
                             )}
@@ -363,7 +528,7 @@ export default function SensitiveEntityList({ className, datasetId, documentId }
                               <span
                                 className={cn(
                                   'rounded px-1.5 py-0.5 system-xs-medium',
-                                  PRIVACY_LEVEL_STYLES[ent.privacy_level] || 'bg-components-badge-text-df-badge-bg text-components-badge-text-df-badge-text',
+                                  PRIVACY_LEVEL_STYLES[ent.privacy_level] || 'bg-black/5 text-text-tertiary',
                                 )}
                                 title={tDocNs(`ner.privacyLevel.${ent.privacy_level}`)}
                               >

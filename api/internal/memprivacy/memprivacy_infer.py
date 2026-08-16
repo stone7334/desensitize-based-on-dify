@@ -62,6 +62,7 @@ _PROMPT_DIR = Path(__file__).parent / "prompts"
 # Mirrors the ENTITY_TYPE_MAP pattern in raner_infer.py so the frontend
 # ENTITY_CONFIGS table can look up highlight styles by Chinese key.
 PRIVACY_TYPE_MAP = {
+    # PL4 (Confidential / Credentials)
     "Real Name": "人名",
     "Phone Number": "手机号码",
     "Email": "邮箱",
@@ -71,13 +72,35 @@ PRIVACY_TYPE_MAP = {
     "IP Address": "IP地址",
     "Address": "地名",
     "Location": "地名",
-    "Medical Health": "医疗健康",
+    "Workplace": "组织机构",
+    "Organization": "组织机构",
     "Password": "密码",
     "Verification Code": "验证码",
     "Token": "令牌",
     "API Key": "API密钥",
-    "Workplace": "组织机构",
-    "Organization": "组织机构",
+    "Key": "密钥",
+    "Private Key": "私钥",
+    "Payment Security Code": "支付安全码",
+    "Database Connection String": "数据库连接串",
+    "Vulnerability Details": "漏洞详情",
+    "Business Secret": "商业机密",
+    # PL3 (Highly Sensitive PII)
+    "Medical Health": "医疗健康",
+    "Precise Location": "精确位置",
+    "Transaction Record": "交易记录",
+    "Assets/Income": "资产收入",
+    "Itinerary/Trajectory": "行程轨迹",
+    "Biometrics": "生物特征",
+    "Communication Content": "通信内容",
+    "Sensitive Identity": "敏感身份",
+    "Judicial Record": "司法记录",
+    # PL2 (Identifiable PII)
+    "Detailed Address": "详细地址",
+    "Account ID": "账号标识",
+    "Username": "用户名",
+    "Network Identifier": "网络标识",
+    "Identity Background": "身份背景",
+    "Relationship Info": "关系信息",
 }
 
 # Prompt template (cached on first load).
