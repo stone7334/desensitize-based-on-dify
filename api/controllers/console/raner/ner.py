@@ -7,7 +7,7 @@ from uuid import UUID
 from flask import Response, request, stream_with_context
 from flask_restx import Resource, fields
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from werkzeug.exceptions import Forbidden, NotFound
 
 import services
@@ -201,6 +201,20 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
 
     _, _, get_all_sensitive_info = _get_raner_funcs()
     mode = get_current_pii_mode()
+
+    # Clear the active mode's column for ALL segments of this document
+    # before re-detection, so stale data from segments that are skipped
+    # (empty content, disabled, failed, etc.) does not persist.
+    col = (
+        DocumentSegment.sensitive_entities_memprivacy
+        if mode == "2"
+        else DocumentSegment.sensitive_entities
+    )
+    db.session.execute(
+        update(DocumentSegment)
+        .where(DocumentSegment.document_id == document_id)
+        .values({col: None})
+    )
 
     updated = 0
     failed = 0

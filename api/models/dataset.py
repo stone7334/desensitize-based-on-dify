@@ -860,12 +860,12 @@ class DocumentSegment(TypeBase):
     enabled: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, server_default=sa.text("true"), default=True)
     answer: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     keywords: Mapped[Any] = mapped_column(sa.JSON, nullable=True, default=None)
-    sensitive_entities: Mapped[Any] = mapped_column(sa.JSON, nullable=True, default=None)
+    sensitive_entities: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     # MemPrivacy-4B-RL detection results — written when PII mode = "2".
     # Same schema as ``sensitive_entities``; kept separate so switching the
     # detection mode back to RaNER ("1") preserves the previously detected
     # entities without re-running detection.
-    sensitive_entities_memprivacy: Mapped[Any] = mapped_column(sa.JSON, nullable=True, default=None)
+    sensitive_entities_memprivacy: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     disabled_by: Mapped[str | None] = mapped_column(StringUUID, nullable=True, default=None)
     status: Mapped[SegmentStatus] = mapped_column(

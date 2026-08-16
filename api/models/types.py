@@ -138,7 +138,15 @@ class BinaryData(TypeDecorator[bytes | None]):
 
 
 class AdjustedJSON(TypeDecorator[dict | list | None]):
-    impl = sa.JSON
+    """JSON column that stores readable UTF-8 (ensure_ascii=False).
+
+    For PostgreSQL, delegates to native ``JSONB``.  For SQLite / MySQL,
+    stores a ``TEXT`` column with ``json.dumps(…, ensure_ascii=False)`` so
+    non-ASCII characters (e.g. Chinese) are stored as-is instead of
+    ``\\uXXXX`` escape sequences.
+    """
+
+    impl = TEXT
     cache_ok = True
 
     def __init__(self, astext_type=None):
@@ -153,20 +161,28 @@ class AdjustedJSON(TypeDecorator[dict | list | None]):
             else:
                 return dialect.type_descriptor(JSONB())
         elif dialect.name == "mysql":
-            return dialect.type_descriptor(sa.JSON())
+            return dialect.type_descriptor(LONGTEXT())
         else:
-            return dialect.type_descriptor(sa.JSON())
+            return dialect.type_descriptor(TEXT())
 
     @override
     def process_bind_param(
         self, value: dict[str, Any] | list[Any] | None, dialect: Dialect
-    ) -> dict[str, Any] | list[Any] | None:
-        return value
+    ) -> dict[str, Any] | list[Any] | str | None:
+        if value is None:
+            return None
+        if dialect.name == "postgresql":
+            return value
+        return json.dumps(value, ensure_ascii=False)
 
     @override
     def process_result_value(
-        self, value: dict[str, Any] | list[Any] | None, dialect: Dialect
+        self, value: dict[str, Any] | list[Any] | str | None, dialect: Dialect
     ) -> dict[str, Any] | list[Any] | None:
+        if value is None or value == "":
+            return None
+        if isinstance(value, str):
+            return json.loads(value)
         return value
 
 
