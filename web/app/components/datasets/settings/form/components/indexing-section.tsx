@@ -206,6 +206,10 @@ const IndexingSection = ({
               <Radio value="2" />
               <span className="text-sm">{t('form.piiDetectionMode.memprivacy', { ns: 'datasetSettings' })}</span>
             </label>
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <Radio value="3" />
+              <span className="text-sm">{t('form.piiDetectionMode.memprivacy17b', { ns: 'datasetSettings' })}</span>
+            </label>
           </RadioGroup>
         </div>
       </div>

@@ -866,6 +866,10 @@ class DocumentSegment(TypeBase):
     # detection mode back to RaNER ("1") preserves the previously detected
     # entities without re-running detection.
     sensitive_entities_memprivacy: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    # MemPrivacy-1.7B-RL detection results — written when PII mode = "3".
+    # Same schema as above; kept separate from the 4B column so switching
+    # between the two MemPrivacy variants does not lose data.
+    sensitive_entities_memprivacy_17b: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     disabled_by: Mapped[str | None] = mapped_column(StringUUID, nullable=True, default=None)
     status: Mapped[SegmentStatus] = mapped_column(

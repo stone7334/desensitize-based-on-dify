@@ -1,5 +1,18 @@
 # AGENTS.md
 
+## 【最高强制规范｜任何编码任务最先执行，不可忽略】
+在每一轮对话开始思考前，主动重读本段硬性编码流程
+
+
+硬性编码流程（严格按顺序执行，**禁止跳过任意步骤**）
+1. 新增组件、新增功能、编写任何代码前，**主动检索项目内同类UI、同类业务模块**；
+2. 对比现有代码：组件结构、hooks使用、样式方案、接口调用、命名规范；
+3. 严格对齐已有实现范式；**严禁自创全新代码模式、全新组件写法**；
+4. 如果找不到可供参考的现有代码，先向我确认方案，禁止直接生成不兼容代码。
+违规判定：生成代码风格、架构与项目现存实现不一致，视为无效输出，必须重新实现。
+
+
+
 ## Project Overview
 
 Dify is an open-source platform for developing LLM applications with an intuitive interface combining agentic AI workflows, RAG pipelines, agent capabilities, and model management.

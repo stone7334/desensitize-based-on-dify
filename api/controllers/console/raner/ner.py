@@ -13,6 +13,7 @@ from werkzeug.exceptions import Forbidden, NotFound
 import services
 from controllers.common.schema import register_schema_model
 from controllers.console import console_ns
+from controllers.console.error import ModelNotConfiguredError
 from controllers.console.wraps import account_initialization_required, setup_required
 from extensions.ext_database import db
 from libs.login import current_account_with_tenant, login_required
@@ -36,6 +37,7 @@ def get_current_pii_mode() -> str:
     查询 ``code_type='piimodeselect'`` 的记录，返回其 ``code_name``：
     - ``"1"``: 正则 + RaNER 模型
     - ``"2"``: Qwen3-4B-MemPrivacy-4B-RL
+    - ``"3"``: Qwen3-1.7B-MemPrivacy-1.7B-RL
 
     无记录时默认返回 ``"1"``（保持现有行为，向后兼容）。
     """
@@ -119,6 +121,8 @@ class NerApi(Resource):
         if output_format == "text":
             try:
                 all_ents = get_all_sensitive_info(text, mode=mode, tenant_id=current_tenant_id)
+            except ValueError as e:
+                raise ModelNotConfiguredError(str(e))
             except Exception:
                 logger.exception("Combined NER extraction failed")
                 all_ents = []
@@ -128,15 +132,19 @@ class NerApi(Resource):
         if output_format == "all":
             try:
                 all_ents = get_all_sensitive_info(text, mode=mode, tenant_id=current_tenant_id)
+            except ValueError as e:
+                raise ModelNotConfiguredError(str(e))
             except Exception:
                 logger.exception("Combined NER extraction failed")
                 all_ents = []
             return {"entities": all_ents}, 200
 
-        # MemPrivacy mode: single combined list, no separate regex entities.
-        if mode == "2":
+        # MemPrivacy mode (4B or 1.7B): single combined list, no separate regex entities.
+        if mode in {"2", "3"}:
             try:
                 all_ents = get_all_sensitive_info(text, mode=mode, tenant_id=current_tenant_id)
+            except ValueError as e:
+                raise ModelNotConfiguredError(str(e))
             except Exception:
                 logger.exception("MemPrivacy detection failed")
                 all_ents = []
@@ -148,6 +156,8 @@ class NerApi(Resource):
         # default (RaNER mode): separate NER entities and PII entities
         try:
             ner_ents = raner_predict(text)
+        except ValueError as e:
+            raise ModelNotConfiguredError(str(e))
         except Exception:
             logger.exception("RaNER model inference failed")
             ner_ents = []
@@ -205,11 +215,12 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
     # Clear the active mode's column for ALL segments of this document
     # before re-detection, so stale data from segments that are skipped
     # (empty content, disabled, failed, etc.) does not persist.
-    col = (
-        DocumentSegment.sensitive_entities_memprivacy
-        if mode == "2"
-        else DocumentSegment.sensitive_entities
-    )
+    if mode == "3":
+        col = DocumentSegment.sensitive_entities_memprivacy_17b
+    elif mode == "2":
+        col = DocumentSegment.sensitive_entities_memprivacy
+    else:
+        col = DocumentSegment.sensitive_entities
     db.session.execute(
         update(DocumentSegment)
         .where(DocumentSegment.document_id == document_id)
@@ -226,16 +237,27 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
             ents = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id)
             # Route results to the column matching the active mode so the
             # other engine's persisted data is left intact.
-            if mode == "2":
+            if mode == "3":
+                seg.sensitive_entities_memprivacy_17b = ents or None
+            elif mode == "2":
                 seg.sensitive_entities_memprivacy = ents or None
             else:
                 seg.sensitive_entities = ents or None
             updated += 1
+        except ValueError:
+            logger.exception("Model unavailable during detection (segment %s, mode %s)", seg.id, mode)
+            failed += 1
         except Exception:
             logger.exception("Sensitive detection failed for segment %s", seg.id)
             failed += 1
 
-    db.session.commit()
+    try:
+        db.session.commit()
+    except Exception:
+        logger.exception("Database commit failed during detection")
+        db.session.rollback()
+        raise
+
     return updated, failed, len(segments)
 
 
@@ -276,7 +298,10 @@ class DatasetSensitiveDetectSaveApi(Resource):
         if not current_user.is_dataset_editor:
             raise Forbidden()
 
-        updated, failed, total = _detect_and_persist_segments(document_id_str, current_tenant_id)
+        try:
+            updated, failed, total = _detect_and_persist_segments(document_id_str, current_tenant_id)
+        except ValueError as e:
+            raise ModelNotConfiguredError(str(e))
         return {"updated": updated, "failed": failed, "total": total}, 200
 
 
@@ -323,12 +348,18 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
         raw = seg.content
         try:
             ents = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id)
-            if mode == "2":
+            if mode == "3":
+                seg.sensitive_entities_memprivacy_17b = ents or None
+            elif mode == "2":
                 seg.sensitive_entities_memprivacy = ents or None
             else:
                 seg.sensitive_entities = ents or None
             updated += 1
             ent_count = len(ents) if ents else 0
+        except ValueError:
+            logger.exception("Model unavailable during streaming detection (segment %s, mode %s)", seg.id, mode)
+            failed += 1
+            ent_count = 0
         except Exception:
             logger.exception("Sensitive detection failed for segment %s", seg.id)
             failed += 1
@@ -343,7 +374,14 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
         }
         yield f"data: {json.dumps(progress_payload)}\n\n"
 
-    db.session.commit()
+    try:
+        db.session.commit()
+    except Exception:
+        logger.exception("Database commit failed during streaming detection")
+        db.session.rollback()
+        yield f"data: {json.dumps({'event': 'done', 'updated': updated, 'failed': failed + 1, 'total': total})}\n\n"
+        return
+
     yield f"data: {json.dumps({'event': 'done', 'updated': updated, 'failed': failed, 'total': total})}\n\n"
 
 
@@ -382,6 +420,23 @@ class DatasetSensitiveDetectSaveStreamApi(Resource):
 
         if not current_user.is_dataset_editor:
             raise Forbidden()
+
+        mode = get_current_pii_mode()
+
+        # Pre-check model availability BEFORE constructing the streaming
+        # Response so that model-availability errors surface as a proper
+        # 400 JSON response instead of an SSE stream.
+        try:
+            if mode in ("2", "3"):
+                from internal.memprivacy.memprivacy_infer import _ensure_model_available
+
+                _ensure_model_available(tenant_id=current_tenant_id, mode=mode)
+            else:
+                from internal.raner_local.raner_infer import _ensure_raner_available
+
+                _ensure_raner_available()
+        except ValueError as e:
+            raise ModelNotConfiguredError(str(e))
 
         return Response(
             stream_with_context(_stream_detect_and_persist(document_id_str, current_tenant_id)),
@@ -448,7 +503,7 @@ class CodeDictionaryApi(Resource):
                 ),
                 "code_name": fields.String(
                     required=True,
-                    description="Selected mode value: '1' for raner, '2' for memprivacy",
+                    description="Selected mode value: '1' for raner, '2' for MemPrivacy-4B, '3' for MemPrivacy-1.7B",
                 ),
             },
         )
@@ -461,7 +516,10 @@ class CodeDictionaryApi(Resource):
 
         If an entry with the given code_type already exists, updates its code_name.
         Otherwise creates a new entry. The special code_type 'piimodeselect'
-        stores the user's choice between raner (value '1') and memprivacy (value '2').
+        stores the user's choice between:
+        - ``"1"``: RaNER + regex
+        - ``"2"``: Qwen3-4B-MemPrivacy-4B-RL
+        - ``"3"``: Qwen3-1.7B-MemPrivacy-1.7B-RL
         """
         from models.code_dictionary import CodeDictionary
 
@@ -715,7 +773,10 @@ class DatasetSensitiveEntitiesApi(Resource):
         # Pick the column matching the active mode so the frontend shows the
         # entities produced by the engine the user currently has selected.
         mode = get_current_pii_mode()
-        if mode == "2":
+        if mode == "3":
+            target_column = DocumentSegment.sensitive_entities_memprivacy_17b
+            target_attr = "sensitive_entities_memprivacy_17b"
+        elif mode == "2":
             target_column = DocumentSegment.sensitive_entities_memprivacy
             target_attr = "sensitive_entities_memprivacy"
         else:

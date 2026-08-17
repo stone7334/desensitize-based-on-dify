@@ -107,3 +107,8 @@ class ComplianceRateLimitError(BaseHTTPException):
     error_code = "compliance_rate_limit"
     description = "Rate limit exceeded for downloading compliance report."
     code = 429
+
+
+class ModelNotConfiguredError(BaseHTTPException):
+    error_code = "model_not_configured"
+    code = 400

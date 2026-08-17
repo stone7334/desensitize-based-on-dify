@@ -183,8 +183,24 @@ export async function detectAndSaveStream(
     body: JSON.stringify({}),
   })
 
-  if (!response.ok || !response.body)
-    throw new Error(`Stream request failed: ${response.status}`)
+  if (!response.ok) {
+    // Try to extract the backend's user-facing error message from the
+    // JSON response body (produced by the console error handler). Falls
+    // back to the generic status text if parsing fails.
+    let errorMessage = `Stream request failed: ${response.status}`
+    try {
+      const data = await response.clone().json()
+      if (data?.message)
+        errorMessage = data.message
+    }
+    catch {
+      // JSON parsing failed — keep the default message
+    }
+    throw new Error(errorMessage)
+  }
+
+  if (!response.body)
+    throw new Error('Stream request failed: no response body')
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder()

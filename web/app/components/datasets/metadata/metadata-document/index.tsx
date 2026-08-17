@@ -20,6 +20,7 @@ const i18nPrefix = 'metadata.documentMetadata'
 const MODE_LABELS: Record<string, string> = {
   1: '正则+RANER模型',
   2: 'Qwen3-4B-MemPrivacy-4B-RL',
+  3: 'Qwen3-1.7B-MemPrivacy-1.7B-RL',
 }
 
 type Props = {

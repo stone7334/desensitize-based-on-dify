@@ -49,6 +49,7 @@ if "transformers.onnx" not in sys.modules:
 
 import re
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -75,14 +76,46 @@ ENTITY_TYPE_MAP = {
 }
 
 
+def _ensure_raner_available():
+    """Pre-flight check: raise ``ValueError`` if the local RaNER model dir
+    is missing.
+
+    Used by the streaming endpoint before its first ``yield`` so that any
+    model-availability error surfaces as a proper 400 BadRequest before SSE
+    headers are written. The actual pipeline is still lazy-loaded via
+    ``_get_pipeline`` for inference.
+    """
+    if not Path(MODEL_PATH).exists():
+        raise ValueError(
+            f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），"
+            f"请确认模型目录存在且可读。"
+        )
+
+
 def _get_pipeline():
-    """Lazy-load the NER pipeline on first call, with Hook to capture logits."""
+    """Lazy-load the NER pipeline on first call, with Hook to capture logits.
+
+    Raises ``ValueError`` with a user-facing message if the local RaNER
+    model directory does not exist or the pipeline cannot be constructed,
+    so the controller layer can convert it into a 400 BadRequest.
+    """
     global _ner_pipeline
     if _ner_pipeline is None:
-        _ner_pipeline = pipeline(
-            task=Tasks.named_entity_recognition,
-            model=MODEL_PATH,
-        )
+        if not Path(MODEL_PATH).exists():
+            raise ValueError(
+                f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），"
+                f"请确认模型目录存在且可读。"
+            )
+        try:
+            _ner_pipeline = pipeline(
+                task=Tasks.named_entity_recognition,
+                model=MODEL_PATH,
+            )
+        except Exception as e:
+            raise ValueError(
+                f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），"
+                f"加载模型失败：{e}"
+            )
         # Hook: capture raw logits and offset_mapping from the last inference
         _ner_pipeline._last_logits = None
         _ner_pipeline._last_offset_mapping = None
@@ -447,6 +480,8 @@ def get_all_sensitive_info(text: str, mode: str = "1", tenant_id: str | None = N
             - ``"1"``: RaNER + 正则（现有逻辑，判别式 NER + 结构化正则兜底）
             - ``"2"``: MemPrivacy-4B-RL（生成式 LLM，通过 Dify 内部 ModelManager 调用，
               不走正则；模型原生覆盖结构化 PII）
+            - ``"3"``: MemPrivacy-1.7B-RL（生成式 LLM，参数更少；使用同一套 prompt
+              与 taxonomy，仅模型名不同）
         tenant_id: 当前租户 ID，MemPrivacy 模式下必需（用于通过 ModelManager
             获取模型实例）。RaNER 模式下忽略此参数。
 
@@ -454,11 +489,11 @@ def get_all_sensitive_info(text: str, mode: str = "1", tenant_id: str | None = N
     ``start`` / ``end`` / ``prob`` / ``source``；MemPrivacy 模式额外携带
     ``privacy_level`` 字段（``"PL1"``–``"PL4"``）。
     """
-    if mode == "2":
-        _logger.info("Routing to MemPrivacy mode (tenant_id=%s)", tenant_id)
+    if mode in {"2", "3"}:
+        _logger.info("Routing to MemPrivacy mode=%s (tenant_id=%s)", mode, tenant_id)
         from internal.memprivacy.memprivacy_infer import memprivacy_predict
 
-        return memprivacy_predict(text, tenant_id=tenant_id or "")
+        return memprivacy_predict(text, tenant_id=tenant_id or "", mode=mode)
 
     _logger.info("Routing to RaNER+regex mode")
     ner_ents = raner_predict(text)

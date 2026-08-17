@@ -207,8 +207,8 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
       else
         toast.success(t('metadata.sensitiveDetection.saveSuccess', { ns: 'dataset' }))
     }
-    catch {
-      toast.error(t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
+    catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
     }
     finally {
       setIsSaving(false)

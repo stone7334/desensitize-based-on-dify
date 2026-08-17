@@ -50,12 +50,16 @@ from tasks.batch_create_segment_to_index_task import batch_create_segment_to_ind
 def _resolve_sensitive_entities(segment_dict: dict, mode: str) -> dict:
     """Swap ``sensitive_entities`` with the column matching the active PII mode.
 
-    The DB stores MemPrivacy results in ``sensitive_entities_memprivacy``
-    (when mode = "2") and RaNER + regex results in ``sensitive_entities``
-    (when mode = "1"). The frontend always reads ``sensitive_entities``, so
-    we copy the correct column into that key before returning the dict.
+    The DB stores MemPrivacy-4B results in ``sensitive_entities_memprivacy``
+    (when mode = "2"), MemPrivacy-1.7B results in
+    ``sensitive_entities_memprivacy_17b`` (when mode = "3"), and RaNER + regex
+    results in ``sensitive_entities`` (when mode = "1"). The frontend always
+    reads ``sensitive_entities``, so we copy the correct column into that key
+    before returning the dict.
     """
-    if mode == "2":
+    if mode == "3":
+        segment_dict["sensitive_entities"] = segment_dict.get("sensitive_entities_memprivacy_17b")
+    elif mode == "2":
         segment_dict["sensitive_entities"] = segment_dict.get("sensitive_entities_memprivacy")
     return segment_dict
 

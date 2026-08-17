@@ -31,6 +31,7 @@
   "form.permissionsInvitedMembers": "部分團隊成員",
   "form.permissionsOnlyMe": "只有我",
   "form.piiDetectionMode.memprivacy": "Qwen3-4B-MemPrivacy-4B-RL",
+  "form.piiDetectionMode.memprivacy17b": "Qwen3-1.7B-MemPrivacy-1.7B-RL",
   "form.piiDetectionMode.raner": "正則+RANER模型",
   "form.piiDetectionMode.save": "儲存",
   "form.piiDetectionMode.saveError": "儲存失敗",

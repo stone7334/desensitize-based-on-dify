@@ -42,7 +42,12 @@ import operator
 import re
 from pathlib import Path
 
-import json_repair
+try:
+    import json_repair
+    _HAS_JSON_REPAIR = True
+except ImportError:
+    _HAS_JSON_REPAIR = False
+    json_repair = None
 
 from graphon.model_runtime.entities.message_entities import UserPromptMessage
 from graphon.model_runtime.entities.model_entities import ModelType
@@ -53,7 +58,15 @@ _logger = logging.getLogger(__name__)
 # Hard-coded provider / model name — matches what the user configured in the
 # Dify "Model Provider" screen. These can be moved to code_dictionary later.
 _PROVIDER = "ollama"
-_MODEL_NAME = "MemPrivacy-4B-RL"
+_MODEL_NAMES = {
+    "2": "MemPrivacy-4B-RL",
+    "3": "MemPrivacy-1.7B-RL",
+}
+_MODE_LABELS = {
+    "1": "正则+RaNER模型",
+    "2": "Qwen3-4B-MemPrivacy-4B-RL",
+    "3": "Qwen3-1.7B-MemPrivacy-1.7B-RL",
+}
 
 # Directory holding prompt template files (shipped with this module).
 _PROMPT_DIR = Path(__file__).parent / "prompts"
@@ -223,8 +236,41 @@ def _locate_and_normalize(text: str, raw_items: list[dict]) -> list[dict]:
     return entities
 
 
-def memprivacy_predict(text: str, tenant_id: str) -> list[dict]:
-    """Detect sensitive information in ``text`` via MemPrivacy-4B-RL.
+def _ensure_model_available(tenant_id: str, mode: str = "2") -> None:
+    """Pre-flight check: raise ``ValueError`` if the MemPrivacy model for
+    ``mode`` is not configured in Dify's model provider settings.
+
+    Used by the streaming endpoint before its first ``yield`` so that any
+    model-availability error surfaces as a proper 400 BadRequest before SSE
+    headers are written. The actual ModelManager lookup is cached on the
+    manager side, so doing it once here is essentially free.
+    """
+    model_name = _MODEL_NAMES.get(mode, _MODEL_NAMES["2"])
+    from core.model_manager import ModelManager
+
+    try:
+        model_manager = ModelManager.for_tenant(tenant_id=tenant_id)
+        model_manager.get_model_instance(
+            tenant_id=tenant_id,
+            model_type=ModelType.LLM,
+            provider=_PROVIDER,
+            model=model_name,
+        )
+    except Exception:
+        _logger.exception("MemPrivacy model not configured (mode=%s, model=%s)", mode, model_name)
+        label = _MODE_LABELS.get(mode, f"模式{mode}")
+        raise ValueError(
+            f"当前检测模式：{label}（实际模型：{model_name}），"
+            f"请在 设置 → 模型供应商 → Ollama 中添加模型「{model_name}」。"
+        )
+
+
+def memprivacy_predict(text: str, tenant_id: str, mode: str = "2") -> list[dict]:
+    """Detect sensitive information in ``text`` via MemPrivacy model.
+
+    The model variant is selected by ``mode``:
+    - ``mode="2"``: MemPrivacy-4B-RL
+    - ``mode="3"``: MemPrivacy-1.7B-RL
 
     The model is invoked through Dify's internal ``ModelManager``, which
     picks up the provider credentials that the admin configured in the
@@ -242,6 +288,9 @@ def memprivacy_predict(text: str, tenant_id: str) -> list[dict]:
     if not text.strip():
         return []
 
+    model_name = _MODEL_NAMES.get(mode, _MODEL_NAMES["2"])
+    _logger.info("MemPrivacy predict using mode=%s, model=%s", mode, model_name)
+
     from core.model_manager import ModelManager
 
     try:
@@ -250,53 +299,75 @@ def memprivacy_predict(text: str, tenant_id: str) -> list[dict]:
             tenant_id=tenant_id,
             model_type=ModelType.LLM,
             provider=_PROVIDER,
-            model=_MODEL_NAME,
+            model=model_name,
         )
     except Exception:
-        _logger.exception("Failed to get MemPrivacy model instance")
-        return []
+        _logger.exception("Failed to get MemPrivacy model instance (mode=%s, model=%s)", mode, model_name)
+        label = _MODE_LABELS.get(mode, f"模式{mode}")
+        raise ValueError(
+            f"当前检测模式：{label}（实际模型：{model_name}），"
+            f"请在 设置 → 模型供应商 → Ollama 中添加模型「{model_name}」。"
+        )
 
     prompt_messages = _build_prompt_messages(text)
+    _logger.debug("MemPrivacy prompt built (mode=%s, model=%s, text_len=%d)", mode, model_name, len(text))
+
+    model_parameters = {
+        # Official recommended values (same for 4B and 1.7B):
+        #   temperature=0.1, top_p=0.1, repetition_penalty=1.05, max_tokens=6144
+        # Ollama maps max_tokens to num_predict with a hard 4096 cap,
+        # so we cannot use the recommended 6144.
+        "max_tokens": 4096,
+        "temperature": 0.1,
+        "top_p": 0.1,
+        "repetition_penalty": 1.05,
+    }
 
     try:
         response = model_instance.invoke_llm(
             prompt_messages=list(prompt_messages),
-            model_parameters={
-                # Parameters aligned with the official ModelScope model page
-                # vLLM deployment example (SamplingParams):
-                #   temperature=0.1, top_p=0.1, repetition_penalty=1.05, max_tokens=6144
-                # Ollama maps max_tokens to num_predict with a hard 4096 cap,
-                # so we cannot use the recommended 6144.
-                "max_tokens": 4096,
-                "temperature": 0.1,
-                "top_p": 0.1,
-                "repetition_penalty": 1.05,
-            },
+            model_parameters=model_parameters,
             stream=False,
         )
-    except (InvokeAuthorizationError, InvokeError):
-        _logger.exception("MemPrivacy model invocation failed")
+    except (InvokeAuthorizationError, InvokeError) as e:
+        _logger.exception(
+            "MemPrivacy model invocation failed (mode=%s, model=%s, error_type=%s)",
+            mode, model_name, type(e).__name__,
+        )
         return []
-    except Exception:
-        _logger.exception("MemPrivacy model invocation failed (unexpected)")
+    except Exception as e:
+        _logger.exception(
+            "MemPrivacy model invocation failed unexpectedly (mode=%s, model=%s, error_type=%s)",
+            mode, model_name, type(e).__name__,
+        )
         return []
 
     answer = response.message.get_text_content() if response.message else ""
+    _logger.debug("MemPrivacy raw response (mode=%s, model=%s, len=%d): %.200s", mode, model_name, len(answer), answer)
     answer = _strip_think_block(answer)
 
     if not answer:
-        _logger.warning("MemPrivacy returned empty content")
+        _logger.warning("MemPrivacy returned empty content (mode=%s, model=%s)", mode, model_name)
         return []
 
-    # Parse with json_repair — the model may emit extra commas or stray text.
+    # Parse the model output — try strict json.loads first, then fall back
+    # to json_repair (if available) to handle stray text or extra commas.
     try:
         raw_items = json.loads(answer)
     except json.JSONDecodeError:
-        try:
-            raw_items = json_repair.loads(answer)
-        except Exception:
-            _logger.exception(
-                "MemPrivacy returned unparseable JSON (length=%d): %.200s",
+        if _HAS_JSON_REPAIR:
+            try:
+                raw_items = json_repair.loads(answer)
+            except Exception:
+                _logger.exception(
+                    "MemPrivacy returned unparseable JSON (length=%d): %.200s",
+                    len(answer),
+                    answer,
+                )
+                return []
+        else:
+            _logger.warning(
+                "MemPrivacy returned invalid JSON and json_repair is not available (length=%d): %.200s",
                 len(answer),
                 answer,
             )
