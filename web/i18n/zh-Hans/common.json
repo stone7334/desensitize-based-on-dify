@@ -157,6 +157,7 @@
   "datasetMenus.noRelatedApp": "无关联应用",
   "datasetMenus.pipeline": "流水线",
   "datasetMenus.relatedApp": "个关联应用",
+  "datasetMenus.sensitiveDetection": "敏感检测",
   "datasetMenus.settings": "设置",
   "datasetMenus.viewDoc": "查看文档",
   "dynamicSelect.error": "加载选项失败",

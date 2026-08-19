@@ -1,0 +1,283 @@
+'use client'
+import type { FC } from 'react'
+import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
+import { Checkbox } from '@langgenius/dify-ui/checkbox'
+import { CheckboxGroup } from '@langgenius/dify-ui/checkbox-group'
+import { cn } from '@langgenius/dify-ui/cn'
+import { Pagination } from '@langgenius/dify-ui/pagination'
+import { useCallback, useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
+import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
+import { FileAppearanceTypeEnum } from '@/app/components/base/file-uploader/types'
+
+type PaginationProps = {
+  className?: string
+  current: number
+  total: number
+  limit?: number
+  onChange: (page: number) => void
+  onLimitChange?: (limit: number) => void
+}
+
+const EXT_TO_FILE_TYPE: Record<string, FileAppearanceTypeEnum> = {
+  pdf: FileAppearanceTypeEnum.pdf,
+  docx: FileAppearanceTypeEnum.word,
+  doc: FileAppearanceTypeEnum.word,
+  txt: FileAppearanceTypeEnum.document,
+  md: FileAppearanceTypeEnum.markdown,
+  xlsx: FileAppearanceTypeEnum.excel,
+  xls: FileAppearanceTypeEnum.excel,
+  csv: FileAppearanceTypeEnum.excel,
+}
+
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes <= 0)
+    return '-'
+  const KB = 1024
+  if (bytes < KB)
+    return `${bytes} B`
+  const MB = KB * KB
+  if (bytes < MB)
+    return `${(bytes / KB).toFixed(1)} KB`
+  const GB = MB * KB
+  if (bytes < GB)
+    return `${(bytes / MB).toFixed(1)} MB`
+  return `${(bytes / GB).toFixed(2)} GB`
+}
+
+export type LocalFileStage
+  = | 'pending'
+    | 'uploading'
+    | 'indexing'
+    | 'detecting'
+    | 'detected'
+    | 'failed'
+
+export type LocalFilePerStage = Record<string, LocalFileStage>
+
+type LocalFileListProps = {
+  files: LocalFileInfo[]
+  selectedPaths: string[]
+  onSelectedPathsChange: (next: string[]) => void
+  pagination: PaginationProps
+  onFileClick?: (absolutePath: string) => void
+  pathToDocumentId?: Record<string, string>
+  fileStage?: LocalFilePerStage
+  isDetecting: boolean
+  onNavigateDocument: (documentId: string) => void
+}
+
+const LocalFileList: FC<LocalFileListProps> = ({
+  files = [],
+  selectedPaths,
+  onSelectedPathsChange,
+  pagination,
+  onFileClick,
+  pathToDocumentId = {},
+  fileStage = {},
+  isDetecting,
+  onNavigateDocument,
+}) => {
+  const { t } = useTranslation()
+  const pageSize = pagination.limit ?? 10
+  const totalPages = Math.max(Math.ceil(pagination.total / pageSize), 1)
+
+  const allPaths = useMemo(() => files.map(f => f.absolute_path), [files])
+
+  const handleSelectAll = useCallback((checked: boolean) => {
+    if (checked) {
+      const merged = Array.from(new Set([...selectedPaths, ...allPaths]))
+      onSelectedPathsChange(merged)
+    }
+    else {
+      onSelectedPathsChange(selectedPaths.filter(id => !allPaths.includes(id)))
+    }
+  }, [selectedPaths, allPaths, onSelectedPathsChange])
+
+  const handleSelectOne = useCallback((path: string, checked: boolean) => {
+    if (checked)
+      onSelectedPathsChange([...selectedPaths, path])
+    else
+      onSelectedPathsChange(selectedPaths.filter(id => id !== path))
+  }, [selectedPaths, onSelectedPathsChange])
+
+  const allSelected = allPaths.length > 0 && allPaths.every(p => selectedPaths.includes(p))
+
+  const renderStatus = (file: LocalFileInfo) => {
+    const stage = fileStage[file.absolute_path]
+    const hasDocId = !!pathToDocumentId[file.absolute_path]
+    // detected / ready
+    if (stage === 'detected' || hasDocId) {
+      return (
+        <span className="bg-success-bg text-success inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium">
+          <span className="bg-success size-1.5 rounded-full" />
+          {t('sensitiveDetection.detected', { ns: 'datasetDocuments' })}
+        </span>
+      )
+    }
+    if (stage === 'failed') {
+      return (
+        <span className="bg-warning-bg text-warning inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium">
+          <span className="bg-warning size-1.5 rounded-full" />
+          {t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' })}
+        </span>
+      )
+    }
+    if (stage === 'uploading') {
+      return (
+        <span className="bg-bg-subtle inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-text-tertiary">
+          {t('sensitiveDetection.localFile.statusUploading', { ns: 'datasetDocuments' })}
+        </span>
+      )
+    }
+    if (stage === 'indexing') {
+      return (
+        <span className="bg-bg-subtle inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-text-tertiary">
+          {t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' })}
+        </span>
+      )
+    }
+    if (stage === 'detecting') {
+      return (
+        <span className="bg-state-not-start inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-text-accent">
+          <span className="size-1.5 animate-pulse rounded-full bg-text-accent" />
+          {t('sensitiveDetection.notReady', { ns: 'datasetDocuments' })}
+        </span>
+      )
+    }
+    return (
+      <span className="bg-bg-subtle inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-text-tertiary">
+        <span className="size-1.5 rounded-full bg-text-tertiary" />
+        {t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' })}
+      </span>
+    )
+  }
+
+  return (
+    <div className="relative mt-3 flex size-full flex-col">
+      <CheckboxGroup
+        value={selectedPaths}
+        onValueChange={nextSelectedPaths => onSelectedPathsChange(nextSelectedPaths)}
+        allValues={allPaths}
+        className={cn('relative h-0 grow overflow-x-auto')}
+      >
+        <table className="w-full max-w-full min-w-[700px] border-collapse border-0 text-sm">
+          <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
+            <tr>
+              <td className="w-12">
+                <div className="flex items-center" onClick={e => e.stopPropagation()}>
+                  <Checkbox
+                    className="mr-2 shrink-0"
+                    parent
+                    checked={allSelected}
+                    onCheckedChange={handleSelectAll}
+                    aria-label={t('operation.selectAll', { ns: 'common' })}
+                  />
+                  #
+                </div>
+              </td>
+              <td>
+                {t('list.table.header.fileName', { ns: 'datasetDocuments' })}
+              </td>
+              <td className="w-24">
+                {t('sensitiveDetection.localFile.fileSize', { ns: 'datasetDocuments' })}
+              </td>
+              <td className="w-44">
+                {t('sensitiveDetection.localFile.columnStatus', { ns: 'datasetDocuments' })}
+              </td>
+              <td className="w-44">
+                {t('list.table.header.uploadTime', { ns: 'datasetDocuments' })}
+              </td>
+              <td className="w-20">
+                {t('list.table.header.action', { ns: 'datasetDocuments' })}
+              </td>
+            </tr>
+          </thead>
+          <tbody className="text-text-secondary">
+            {files.map((file, index) => {
+              const isSelected = selectedPaths.includes(file.absolute_path)
+              const docId = pathToDocumentId[file.absolute_path]
+              return (
+                <tr
+                  key={file.absolute_path}
+                  className="hover:bg-bg-hover-state-row border-b border-divider-subtle"
+                >
+                  <td className="w-12" onClick={e => e.stopPropagation()}>
+                    <Checkbox
+                      checked={isSelected}
+                      onCheckedChange={checked => handleSelectOne(file.absolute_path, !!checked)}
+                      className="mr-2 shrink-0"
+                      aria-label={t('operation.select', { ns: 'common' })}
+                    />
+                    {index + 1}
+                  </td>
+                  <td>
+                    <div
+                      className="flex cursor-pointer items-center gap-2 truncate hover:text-text-accent"
+                      onClick={() => onFileClick?.(file.absolute_path)}
+                      title={file.absolute_path}
+                    >
+                      <FileTypeIcon
+                        type={EXT_TO_FILE_TYPE[file.extension] ?? FileAppearanceTypeEnum.document}
+                        size="sm"
+                      />
+                      <span className="truncate text-text-primary">
+                        {file.name}
+                      </span>
+                    </div>
+                  </td>
+                  <td className="text-xs text-text-tertiary">
+                    {formatFileSize(file.size)}
+                  </td>
+                  <td>
+                    {renderStatus(file)}
+                  </td>
+                  <td className="text-xs text-text-tertiary">
+                    {file.mtime
+                      ? new Date(file.mtime * 1000).toLocaleString()
+                      : '-'}
+                  </td>
+                  <td>
+                    <button
+                      className="hover:text-text-accent-hover text-xs text-text-accent disabled:cursor-not-allowed disabled:opacity-50"
+                      onClick={() => docId && onNavigateDocument(docId)}
+                      disabled={isDetecting || !docId}
+                    >
+                      {t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
+                    </button>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </CheckboxGroup>
+
+      {!!pagination.total && (
+        <Pagination
+          className="shrink-0"
+          page={pagination.current + 1}
+          totalPages={totalPages}
+          onPageChange={page => pagination.onChange(page - 1)}
+          labels={{
+            previous: t('pagination.previous', { ns: 'common' }),
+            next: t('pagination.next', { ns: 'common' }),
+            editPageNumber: (page, totalPages) => t('pagination.editPageNumber', { ns: 'common', page, totalPages }),
+            pageNumberInput: t('pagination.pageNumber', { ns: 'common' }),
+          }}
+          pageSize={pagination.onLimitChange
+            ? {
+                value: pageSize,
+                options: [10, 25, 50],
+                onValueChange: pagination.onLimitChange,
+                label: t('pagination.perPage', { ns: 'common' }),
+                ariaLabel: t('pagination.perPage', { ns: 'common' }),
+              }
+            : undefined}
+        />
+      )}
+    </div>
+  )
+}
+
+export default LocalFileList

@@ -9,6 +9,8 @@ import {
   RiFileTextLine,
   RiFocus2Fill,
   RiFocus2Line,
+  RiShieldKeyholeFill,
+  RiShieldKeyholeLine,
 } from '@remixicon/react'
 import * as React from 'react'
 import { useEffect, useMemo, useState } from 'react'
@@ -84,6 +86,13 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
 
   const navigation = useMemo(() => {
     const baseNavigation = [
+      {
+        name: t('datasetMenus.sensitiveDetection', { ns: 'common' }),
+        href: `/datasets/${datasetId}/sensitiveDetection`,
+        icon: RiShieldKeyholeLine,
+        selectedIcon: RiShieldKeyholeFill,
+        disabled: isButtonDisabledWithPipeline,
+      },
       {
         name: t('datasetMenus.hitTesting', { ns: 'common' }),
         href: `/datasets/${datasetId}/hitTesting`,

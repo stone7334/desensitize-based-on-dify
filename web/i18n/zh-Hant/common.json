@@ -157,6 +157,7 @@
   "datasetMenus.noRelatedApp": "沒有連結的應用程式",
   "datasetMenus.pipeline": "管道",
   "datasetMenus.relatedApp": "個關聯應用",
+  "datasetMenus.sensitiveDetection": "敏感檢測",
   "datasetMenus.settings": "設定",
   "datasetMenus.viewDoc": "檢視文件",
   "dynamicSelect.error": "載入選項失敗",

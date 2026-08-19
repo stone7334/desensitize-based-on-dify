@@ -1,7 +1,10 @@
 import json
 import logging
+import mimetypes
 import operator
+import os
 from datetime import datetime
+from pathlib import Path
 from uuid import UUID
 
 from flask import Response, request, stream_with_context
@@ -15,13 +18,136 @@ from controllers.common.schema import register_schema_model
 from controllers.console import console_ns
 from controllers.console.error import ModelNotConfiguredError
 from controllers.console.wraps import account_initialization_required, setup_required
+from core.rag.index_processor.constant.index_type import IndexStructureType
 from extensions.ext_database import db
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import DocumentSegment
 from models.enums import SegmentStatus
 from services.dataset_service import DatasetService, DocumentService
+from services.entities.knowledge_entities.knowledge_entities import (
+    DataSource,
+    FileInfo,
+    InfoList,
+    KnowledgeConfig,
+    ProcessRule,
+)
+from services.file_service import FileService
+
+# ---------------------------------------------------------------------------
+# Local-file browse helpers (shared between Browse API and Local Detect API)
+# ---------------------------------------------------------------------------
 
 logger = logging.getLogger(__name__)
+
+LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"docx", "pdf", "txt", "xlsx", "csv"}
+
+
+def _get_local_file_browse_roots() -> list[str]:
+    """Return the allowed root paths for local file browsing.
+
+    Priority:
+    1. ``LOCAL_FILE_BROWSE_ROOTS`` env var (comma separated).
+    2. Windows drive roots (C:/, D:/, ...) that actually exist + dify project root.
+    """
+    env_roots = os.environ.get("LOCAL_FILE_BROWSE_ROOTS")
+    if env_roots:
+        return [r.strip() for r in env_roots.split(",") if r.strip()]
+
+    roots: list[str] = []
+
+    # dify project root (two levels up from api/controllers/console/raner)
+    try:
+        project_root = Path(__file__).resolve().parents[5]
+        roots.append(str(project_root))
+    except Exception as e:
+        logger.warning("Failed to resolve project root for local file browse: %s", e)
+
+    # Windows drive letters
+    if os.name == "nt":
+        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = f"{letter}:/"
+            if os.path.isdir(drive):
+                roots.append(drive)
+
+    # Deduplicate preserving order, normalize to realpath
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for r in roots:
+        try:
+            rp = os.path.realpath(r)
+        except Exception:
+            rp = r
+        if rp not in seen and os.path.isdir(rp):
+            seen.add(rp)
+            # On Windows normalize to lowercase for case-insensitive matching later
+            if os.name == "nt":
+                rp = rp.lower()
+            normalized.append(rp)
+    return normalized
+
+
+def _validate_local_path(raw_path: str) -> str:
+    """Validate and normalize a user-supplied local filesystem path.
+
+    Raises ``Forbidden`` for path traversal / out-of-whitelist paths;
+    raises ``NotFound`` when the path does not exist or is not a directory.
+    """
+    if not raw_path:
+        raise Forbidden("Path is required")
+
+    # Block path traversal attempts (before any normalization)
+    if ".." in raw_path.replace("\\", "/").split("/"):
+        raise Forbidden("Invalid path: traversal segments are not allowed.")
+
+    # Normalize separators and resolve symlinks/dots
+    try:
+        normalized = os.path.realpath(raw_path)
+    except Exception as e:
+        logger.exception("Failed to normalize path: %s", raw_path)
+        raise Forbidden("Invalid path") from e
+
+    if not os.path.exists(normalized):
+        raise NotFound("Path does not exist")
+
+    if not os.path.isdir(normalized):
+        raise Forbidden("Path is not a directory")
+
+    # On Windows normalize to lowercase for case-insensitive comparison
+    if os.name == "nt":
+        normalized = normalized.lower()
+
+    # Must start with one of the allowed roots
+    allowed_roots = _get_local_file_browse_roots()
+    in_whitelist = False
+    for root in allowed_roots:
+        # Normalize for comparison: ensure root ends with sep for child-path checks
+        if normalized == root:
+            in_whitelist = True
+            break
+        child_prefix = root if root.endswith(("/", "\\")) else root + os.sep
+        if normalized.startswith(child_prefix):
+            in_whitelist = True
+            break
+    if not in_whitelist:
+        raise Forbidden(f"Path is outside the allowed access scope. normalized={normalized}, roots={allowed_roots}")
+
+    return normalized
+
+
+def _guess_mime_type_from_ext(extension: str) -> str:
+    """Best-effort MIME guess with explicit overrides for Office types."""
+    ext = extension.lower().lstrip(".")
+    overrides = {
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pdf": "application/pdf",
+        "txt": "text/plain",
+        "csv": "text/csv",
+    }
+    if ext in overrides:
+        return overrides[ext]
+    guessed, _ = mimetypes.guess_type("f." + ext)
+    return guessed or "application/octet-stream"
 
 
 def _get_raner_funcs():
@@ -818,3 +944,720 @@ class DatasetSensitiveEntitiesApi(Resource):
             "entities": entities,
             "total": len(entities),
         }, 200
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/documents/batch-detect-sensitive-stream")
+class BatchSensitiveDetectSaveStreamApi(Resource):
+    @console_ns.doc("batch_sensitive_detect_save_stream")
+    @console_ns.doc(description="Detect sensitive info across multiple documents with SSE progress")
+    @console_ns.doc(params={"dataset_id": "Dataset ID"})
+    @console_ns.expect(
+        console_ns.model(
+            "BatchDetectRequest",
+            {
+                "document_ids": fields.List(
+                    fields.String(required=True),
+                    required=True,
+                    description="List of document IDs",
+                ),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self, dataset_id: UUID):
+        """Stream sensitive-entity detection progress for multiple documents.
+
+        Iterates over each selected document, running the existing
+        ``_stream_detect_and_persist`` per document, and yields SSE events
+        with both document-level and segment-level progress so the frontend
+        can render a multi-level progress bar.
+
+        Event schema::
+
+            {"event": "batch_start", "total_documents": N, "mode": "3"}
+            {"event": "document_start", "current_doc": i, "total_documents": N, "document_id": "..."}
+            {"event": "progress", "current": i, "total": M, "segment_id": "...", "entities": k,
+             "document_id": "...", "current_doc": ci, "total_documents": N}
+            {"event": "document_done", "current_doc": i, "total_documents": N, "document_id": "...",
+             "updated": U, "failed": F}
+            {"event": "batch_done", "total_documents": N, "total_updated": U, "total_failed": F}
+        """
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except services.errors.account.NoPermissionError as e:
+            raise Forbidden(str(e))
+
+        if not current_user.is_dataset_editor:
+            raise Forbidden()
+
+        data = request.json or {}
+        document_ids = data.get("document_ids", [])
+        if not document_ids:
+            return {"error": "document_ids is required"}, 400
+
+        mode = get_current_pii_mode()
+
+        # Pre-check model availability before constructing the stream
+        try:
+            if mode in ("2", "3"):
+                from internal.memprivacy.memprivacy_infer import _ensure_model_available
+
+                _ensure_model_available(tenant_id=current_tenant_id, mode=mode)
+            else:
+                from internal.raner_local.raner_infer import _ensure_raner_available
+
+                _ensure_raner_available()
+        except ValueError as e:
+            raise ModelNotConfiguredError(str(e))
+
+        # Validate all document IDs exist in this dataset
+        for doc_id in document_ids:
+            doc = DocumentService.get_document(dataset_id_str, doc_id)
+            if not doc:
+                raise NotFound(f"Document {doc_id} not found in this dataset.")
+
+        def _batch_stream():
+            total_docs = len(document_ids)
+            batch_start_evt = {
+                'event': 'batch_start',
+                'total_documents': total_docs,
+                'mode': mode,
+            }
+            yield f"data: {json.dumps(batch_start_evt)}\n\n"
+
+            total_updated = 0
+            total_failed = 0
+
+            for doc_idx, doc_id in enumerate(document_ids):
+                doc_start_evt = {
+                    'event': 'document_start',
+                    'current_doc': doc_idx + 1,
+                    'total_documents': total_docs,
+                    'document_id': doc_id,
+                }
+                yield f"data: {json.dumps(doc_start_evt)}\n\n"
+
+                # Run per-document detection using the existing generator
+                for event_line in _stream_detect_and_persist(doc_id, current_tenant_id):
+                    # Parse the inner event to enrich with doc-level progress
+                    try:
+                        inner_json = event_line.strip()
+                        inner_json = inner_json.removeprefix("data: ")
+                        evt = json.loads(inner_json)
+                        # Enrich progress events with document-level counters
+                        if evt.get("event") == "progress":
+                            evt["document_id"] = doc_id
+                            evt["current_doc"] = doc_idx + 1
+                            evt["total_documents"] = total_docs
+                        elif evt.get("event") == "done":
+                            total_updated += evt.get("updated", 0)
+                            total_failed += evt.get("failed", 0)
+                            evt["document_id"] = doc_id
+                            evt["current_doc"] = doc_idx + 1
+                            evt["total_documents"] = total_docs
+                            yield f"data: {json.dumps(evt)}\n\n"
+                            break  # inner done event ends this document
+                        yield f"data: {json.dumps(evt)}\n\n"
+                    except Exception:
+                        yield event_line
+
+            batch_done_evt = {
+                'event': 'batch_done',
+                'total_documents': total_docs,
+                'total_updated': total_updated,
+                'total_failed': total_failed,
+            }
+            yield f"data: {json.dumps(batch_done_evt)}\n\n"
+
+        return Response(
+            stream_with_context(_batch_stream()),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/sensitive-entities-summary")
+class SensitiveEntitiesSummaryApi(Resource):
+    @console_ns.doc("sensitive_entities_summary")
+    @console_ns.doc(description="Get cross-document sensitive entity summary for a dataset")
+    @console_ns.doc(params={"dataset_id": "Dataset ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID):
+        """Return aggregate sensitive entity statistics across all documents
+        in a dataset, filtered by the current PII detection mode.
+
+        Returns:
+            - ``document_count``: total documents in the dataset
+            - ``detected_count``: documents with at least one detected entity
+            - ``hit_count``: total entities across all detected documents
+            - ``entity_type_distribution``: top N entity types with counts
+            - ``top_documents``: documents ranked by entity count
+        """
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except services.errors.account.NoPermissionError as e:
+            raise Forbidden(str(e))
+
+        mode = get_current_pii_mode()
+        if mode == "3":
+            target_column = DocumentSegment.sensitive_entities_memprivacy_17b
+            target_attr = "sensitive_entities_memprivacy_17b"
+        elif mode == "2":
+            target_column = DocumentSegment.sensitive_entities_memprivacy
+            target_attr = "sensitive_entities_memprivacy"
+        else:
+            target_column = DocumentSegment.sensitive_entities
+            target_attr = "sensitive_entities"
+
+        # Get all completed segments with non-null entities for current mode
+        segments = db.session.scalars(
+            select(DocumentSegment)
+            .where(
+                DocumentSegment.dataset_id == dataset_id_str,
+                DocumentSegment.tenant_id == current_tenant_id,
+                DocumentSegment.enabled == True,
+                DocumentSegment.status == SegmentStatus.COMPLETED,
+                target_column.isnot(None),
+            )
+        ).all()
+
+        # Aggregate by document
+        doc_entity_counts: dict[str, int] = {}
+        entity_type_counts: dict[str, int] = {}
+        total_entities = 0
+
+        for seg in segments:
+            seg_entities = getattr(seg, target_attr)
+            if not seg_entities:
+                continue
+            doc_id = seg.document_id
+            doc_entity_counts[doc_id] = doc_entity_counts.get(doc_id, 0) + len(seg_entities)
+            total_entities += len(seg_entities)
+            for ent in seg_entities:
+                etype = ent.get("entity_type", "未知")
+                entity_type_counts[etype] = entity_type_counts.get(etype, 0) + 1
+
+        # Sort entity types by count desc
+        sorted_types = sorted(entity_type_counts.items(), key=operator.itemgetter(1), reverse=True)
+        entity_type_distribution = [
+            {"entity_type": t, "count": c}
+            for t, c in sorted_types[:20]
+        ]
+
+        # Sort top documents by entity count desc
+        sorted_docs = sorted(doc_entity_counts.items(), key=operator.itemgetter(1), reverse=True)
+        top_documents = [
+            {"document_id": d, "entity_count": c}
+            for d, c in sorted_docs[:50]
+        ]
+
+        return {
+            "document_count": len({seg.document_id for seg in segments}) or len(doc_entity_counts),
+            "detected_count": len(doc_entity_counts),
+            "hit_count": total_entities,
+            "entity_type_distribution": entity_type_distribution,
+            "top_documents": top_documents,
+            "mode": mode,
+        }, 200
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/documents/browse-local")
+class LocalFileBrowseApi(Resource):
+    @console_ns.doc("browse_local_files")
+    @console_ns.doc(description="Browse local filesystem directories and list scan-able files")
+    @console_ns.doc(params={"dataset_id": "Dataset ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID):
+        """Return the folder tree (sub-directories) and a paginated list of
+        files matching the allowed extensions under a given local path.
+
+        Query parameters:
+            - ``path``: absolute directory path to browse (required)
+            - ``page``: 1-based page index for the file list (default 1)
+            - ``limit``: files per page (default 10, max 200)
+        """
+        current_user, _current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except services.errors.account.NoPermissionError as e:
+            raise Forbidden(str(e))
+
+        if not current_user.is_dataset_editor:
+            raise Forbidden()
+
+        raw_path = request.args.get("path") or ""
+        try:
+            page = max(1, int(request.args.get("page", 1)))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            limit = int(request.args.get("limit", 10))
+        except (TypeError, ValueError):
+            limit = 10
+        limit = max(1, min(limit, 200))
+
+        # ---- Special case: root-level browsing (no path specified) ----------
+        # Return the allowed browse roots (e.g. Windows drives) as folders so
+        # the frontend tree can render them as top-level selectable nodes.
+        if not raw_path:
+            allowed_roots = _get_local_file_browse_roots()
+            root_folders: list[dict] = []
+            for root in allowed_roots:
+                root_display = root
+                try:
+                    if os.path.isdir(root):
+                        has_children = False
+                        try:
+                            with os.scandir(root) as inner:
+                                for _ in inner:
+                                    has_children = True
+                                    break
+                        except (PermissionError, OSError):
+                            pass
+                        display_name = root.rstrip("/\\")
+                        if display_name.endswith(":\\"):
+                            display_name = display_name  # keep "d:\" shape for display
+                        else:
+                            display_name = os.path.basename(root.rstrip("/\\")) or root
+                        root_folders.append({
+                            "name": display_name,
+                            "path": root,
+                            "has_children": has_children,
+                        })
+                except (PermissionError, OSError):
+                    continue
+            return {
+                "current_path": "",
+                "parent_path": None,
+                "folders": root_folders,
+                "files": {
+                    "total": 0,
+                    "page": 1,
+                    "limit": limit,
+                    "data": [],
+                },
+            }, 200
+
+        dir_path = _validate_local_path(raw_path)
+
+        # ---- 1. enumerate sub folders (only those that have at least one
+        # child entry: either a sub-directory or a matching file) ----------
+        folders: list[dict] = []
+        files: list[dict] = []
+        try:
+            with os.scandir(dir_path) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            # has_children: scan at most one level to decide
+                            has_children = False
+                            try:
+                                with os.scandir(entry.path) as inner:
+                                    for _ in inner:
+                                        has_children = True
+                                        break
+                            except (PermissionError, OSError):
+                                has_children = False
+                            folders.append({
+                                "name": entry.name,
+                                "path": entry.path,
+                                "has_children": has_children,
+                            })
+                        elif entry.is_file(follow_symlinks=False):
+                            ext = os.path.splitext(entry.name)[1].lstrip(".").lower()
+                            if ext not in LOCAL_FILE_ALLOWED_EXTENSIONS:
+                                continue
+                            try:
+                                stat = entry.stat()
+                                size = int(stat.st_size)
+                                mtime = int(stat.st_mtime)
+                            except OSError:
+                                size = 0
+                                mtime = 0
+                            files.append({
+                                "name": entry.name,
+                                "absolute_path": entry.path,
+                                "extension": ext,
+                                "size": size,
+                                "mtime": mtime,
+                            })
+                    except (PermissionError, OSError):
+                        # skip entries we cannot read
+                        continue
+        except (PermissionError, OSError) as e:
+            logger.exception("Failed to scan directory %s", dir_path)
+            raise Forbidden(f"Cannot read directory: {e.__class__.__name__}") from e
+
+        folders.sort(key=lambda x: x["name"].lower())
+        files.sort(key=lambda x: x["name"].lower())
+
+        # ---- 2. paginate files --------------------------------------------
+        total = len(files)
+        start_idx = (page - 1) * limit
+        end_idx = start_idx + limit
+        page_files = files[start_idx:end_idx]
+
+        # ---- 3. compute parent_path (null if the current dir is itself a
+        # configured root, otherwise the real parent inside allowed roots) -
+        parent_path: str | None = None
+        parent = os.path.dirname(dir_path)
+        if parent and parent != dir_path:
+            try:
+                parent_real = os.path.realpath(parent)
+                if os.name == "nt":
+                    parent_real = parent_real.lower()
+                allowed_roots = _get_local_file_browse_roots()
+                for root in allowed_roots:
+                    root_clean = root.rstrip("/\\")
+                    if (
+                        parent_real == root
+                        or parent_real.startswith(root_clean + os.sep)
+                        or parent_real.startswith(root + os.sep)
+                    ):
+                        parent_path = parent_real
+                        break
+            except Exception:
+                parent_path = None
+
+        return {
+            "current_path": dir_path,
+            "parent_path": parent_path,
+            "folders": folders,
+            "files": {
+                "total": total,
+                "page": page,
+                "limit": limit,
+                "data": page_files,
+            },
+        }, 200
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/documents/batch-detect-local-stream")
+class BatchLocalFileDetectStreamApi(Resource):
+    @console_ns.doc("batch_local_file_sensitive_detect_save_stream")
+    @console_ns.doc(description="Upload local files to dataset then run batch sensitive detection with SSE progress")
+    @console_ns.doc(params={"dataset_id": "Dataset ID"})
+    @console_ns.expect(
+        console_ns.model(
+            "BatchLocalDetectRequest",
+            {
+                "local_file_paths": fields.List(
+                    fields.String(required=True), required=True, description="Absolute local file paths"
+                ),
+                "mode": fields.String(required=False, description="Detection mode override (1/2/3)"),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self, dataset_id: UUID):
+        """Stream batch detection for files read directly from the server's local disk.
+
+        Each file goes through: validate → read bytes → create UploadFile → build
+        KnowledgeConfig → save_document_with_dataset_id → wait for indexing →
+        reuse ``_stream_detect_and_persist`` → emit SSE events.
+
+        Event schema (same shape as existing batch stream, extra upload_progress
+        event is optional):
+
+            {"event": "batch_start", "total_documents": N, "mode": "..."}
+            {"event": "document_start", "current_doc": i, "total_documents": N, "path": "..."}
+            {"event": "upload_progress", "current_doc": i, "total_documents": N, "stage": "uploading"}
+            {"event": "upload_progress", "current_doc": i, "total_documents": N, "stage": "indexing"}
+            {"event": "progress", "current": m, "total": M, "segment_id": "...", "entities": k,
+             "document_id": "...", "current_doc": i, "total_documents": N}
+            {"event": "document_done", "current_doc": i, "total_documents": N,
+             "document_id": "...", "updated": U, "failed": F}
+            {"event": "batch_done", "total_documents": N, "total_updated": U, "total_failed": F}
+        """
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except services.errors.account.NoPermissionError as e:
+            raise Forbidden(str(e))
+
+        if not current_user.is_dataset_editor:
+            raise Forbidden()
+
+        data = request.json or {}
+        local_file_paths_raw: list[str] = data.get("local_file_paths") or []
+        if not local_file_paths_raw:
+            return {"error": "local_file_paths is required"}, 400
+
+        # Dedup while preserving order
+        seen_paths: set[str] = set()
+        local_file_paths: list[str] = []
+        for p in local_file_paths_raw:
+            rp = os.path.realpath(p) if os.path.exists(p) else p
+            if rp not in seen_paths:
+                seen_paths.add(rp)
+                local_file_paths.append(p)
+
+        mode: str = data.get("mode") or get_current_pii_mode()
+
+        # ---- Pre-check model availability (identical pattern to existing API)
+        try:
+            if mode in {"2", "3"}:
+                from internal.memprivacy.memprivacy_infer import _ensure_model_available
+
+                _ensure_model_available(tenant_id=current_tenant_id, mode=mode)
+            else:
+                from internal.raner_local.raner_infer import _ensure_raner_available
+
+                _ensure_raner_available()
+        except ValueError as e:
+            raise ModelNotConfiguredError(str(e))
+
+        # ---- Validate each file early: extension + existence + within whitelist
+        validated: list[tuple[str, str]] = []  # (normalized_path, ext)
+        for raw_p in local_file_paths:
+            if ".." in raw_p.replace("\\", "/").split("/"):
+                raise Forbidden(f"Invalid path (traversal not allowed): {raw_p}")
+            try:
+                norm = os.path.realpath(raw_p)
+            except Exception as e:
+                logger.exception("Invalid path %s", raw_p)
+                raise Forbidden(f"Invalid path: {raw_p}") from e
+            if not os.path.isfile(norm):
+                raise NotFound(f"File not found: {raw_p}")
+            ext = os.path.splitext(norm)[1].lstrip(".").lower()
+            if ext not in LOCAL_FILE_ALLOWED_EXTENSIONS:
+                raise Forbidden(f"Unsupported file extension .{ext} for file: {raw_p}")
+            # Reuse path whitelist check: validate the *parent directory*
+            parent_dir = os.path.dirname(norm) or norm
+            # Run through the validator (will raise Forbidden/NotFound on violations)
+            _validate_local_path(parent_dir)
+            validated.append((norm, ext))
+
+        # ---- Fallback doc_form when the dataset does not already define one
+        default_doc_form = (
+            dataset.doc_form
+            if getattr(dataset, "doc_form", None)
+            else IndexStructureType.PARAGRAPH_INDEX
+        )
+        default_indexing = (
+            dataset.indexing_technique.value
+            if getattr(dataset, "indexing_technique", None)
+            else "economy"
+        )
+
+        # ---------------------------------------------------------------------
+        def _wait_for_indexing(document_id: str, timeout_s: float = 120.0, poll_s: float = 0.5) -> bool:
+            import time
+
+            from models.dataset import Document
+            from models.enums import IndexingStatus
+
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                doc = db.session.scalar(
+                    select(Document).where(Document.id == document_id).limit(1)
+                )
+                if not doc:
+                    return False
+                status = doc.indexing_status
+                if status == IndexingStatus.COMPLETED:
+                    return True
+                if status == IndexingStatus.ERROR:
+                    return False
+                db.session.close()
+                time.sleep(poll_s)
+            return False
+
+        def _batch_stream():
+            total_docs = len(validated)
+            batch_start_evt = {
+                'event': 'batch_start',
+                'total_documents': total_docs,
+                'mode': mode,
+            }
+            yield f"data: {json.dumps(batch_start_evt)}\n\n"
+
+            total_updated = 0
+            total_failed = 0
+
+            for doc_idx, (abs_path, ext) in enumerate(validated):
+                file_basename = os.path.basename(abs_path)
+                doc_start_evt = {
+                    'event': 'document_start',
+                    'current_doc': doc_idx + 1,
+                    'total_documents': total_docs,
+                    'path': abs_path,
+                }
+                yield f"data: {json.dumps(doc_start_evt)}\n\n"
+
+                doc_id: str | None = None
+                file_updated = 0
+                file_failed = 1
+
+                try:
+                    # ---- Stage A: read bytes + size limit
+                    upload_evt = {
+                        'event': 'upload_progress',
+                        'current_doc': doc_idx + 1,
+                        'total_documents': total_docs,
+                        'stage': 'uploading',
+                    }
+                    yield f"data: {json.dumps(upload_evt)}\n\n"
+                    try:
+                        from configs import dify_config  # type: ignore
+
+                        size_limit_bytes = int(dify_config.UPLOAD_FILE_SIZE_LIMIT) * 1024 * 1024
+                    except Exception:
+                        size_limit_bytes = 100 * 1024 * 1024
+
+                    content_bytes = Path(abs_path).read_bytes()
+                    if len(content_bytes) > size_limit_bytes:
+                        raise ValueError(f"File too large (limit {size_limit_bytes // 1024 // 1024}MB)")
+                    if len(content_bytes) == 0:
+                        raise ValueError("File is empty")
+
+                    mime = _guess_mime_type_from_ext(ext)
+
+                    # ---- Stage B: create UploadFile record
+                    fs = FileService(db.engine)
+                    upload_file = fs.upload_file(
+                        filename=file_basename,
+                        content=content_bytes,
+                        mimetype=mime,
+                        user=current_user,
+                        source="datasets",
+                    )
+                    upload_file_id = upload_file.id
+
+                    # ---- Stage C: build KnowledgeConfig (identical structure to
+                    # service_api/dataset/document.py example) -----------------
+                    data_source_obj = DataSource(
+                        info_list=InfoList(
+                            data_source_type="upload_file",
+                            file_info_list=FileInfo(file_ids=[upload_file_id]),
+                        )
+                    )
+                    process_rule_obj = ProcessRule(mode="automatic")
+
+                    knowledge_config = KnowledgeConfig(
+                        duplicate=False,
+                        indexing_technique=default_indexing,  # type: ignore[arg-type]
+                        data_source=data_source_obj,
+                        process_rule=process_rule_obj,
+                        doc_form=default_doc_form,
+                        doc_language=getattr(dataset, "doc_language", "English") or "English",
+                        embedding_model=getattr(dataset, "embedding_model", None),
+                        embedding_model_provider=getattr(dataset, "embedding_model_provider", None),
+                    )
+
+                    # ---- Stage D: save document to dataset (triggers indexing)
+                    documents, _batch = DocumentService.save_document_with_dataset_id(
+                        dataset=dataset,
+                        knowledge_config=knowledge_config,
+                        account=current_user,
+                        dataset_process_rule=None,
+                        created_from="web",
+                    )
+                    if not documents:
+                        raise ValueError("Document was not created")
+                    doc_id = documents[0].id
+
+                    # ---- Stage E: wait for indexing completion
+                    indexing_evt = {
+                        'event': 'upload_progress',
+                        'current_doc': doc_idx + 1,
+                        'total_documents': total_docs,
+                        'stage': 'indexing',
+                    }
+                    yield f"data: {json.dumps(indexing_evt)}\n\n"
+                    indexing_ok = _wait_for_indexing(doc_id)
+                    if not indexing_ok:
+                        raise ValueError("Document indexing timed out or failed")
+
+                    # ---- Stage F: reuse existing detection generator
+                    file_updated_count = 0
+                    file_failed_count = 0
+                    for event_line in _stream_detect_and_persist(doc_id, current_tenant_id):
+                        try:
+                            inner_json = event_line.strip()
+                            inner_json = inner_json.removeprefix("data: ")
+                            evt = json.loads(inner_json)
+                            if evt.get("event") == "progress":
+                                evt["document_id"] = doc_id
+                                evt["current_doc"] = doc_idx + 1
+                                evt["total_documents"] = total_docs
+                                yield f"data: {json.dumps(evt)}\n\n"
+                            elif evt.get("event") == "done":
+                                file_updated_count = int(evt.get("updated", 0))
+                                file_failed_count = int(evt.get("failed", 0))
+                                evt["document_id"] = doc_id
+                                evt["current_doc"] = doc_idx + 1
+                                evt["total_documents"] = total_docs
+                                yield f"data: {json.dumps(evt)}\n\n"
+                                break
+                        except Exception:
+                            # pass through unparsable lines unchanged
+                            yield event_line
+
+                    file_updated = file_updated_count
+                    file_failed = file_failed_count
+                except Exception as exc:
+                    logger.exception("Local file detection failed: %s", abs_path)
+                    # Fail this document but continue the batch
+                finally:
+                    total_updated += file_updated
+                    total_failed += file_failed
+                    doc_done_evt = {
+                        'event': 'document_done',
+                        'current_doc': doc_idx + 1,
+                        'total_documents': total_docs,
+                        'document_id': doc_id or '',
+                        'updated': file_updated,
+                        'failed': file_failed,
+                    }
+                    yield f"data: {json.dumps(doc_done_evt)}\n\n"
+
+            batch_done_evt = {
+                'event': 'batch_done',
+                'total_documents': total_docs,
+                'total_updated': total_updated,
+                'total_failed': total_failed,
+            }
+            yield f"data: {json.dumps(batch_done_evt)}\n\n"
+
+        return Response(
+            stream_with_context(_batch_stream()),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )

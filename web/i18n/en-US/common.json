@@ -157,6 +157,7 @@
   "datasetMenus.noRelatedApp": "No linked apps",
   "datasetMenus.pipeline": "Pipeline",
   "datasetMenus.relatedApp": "linked apps",
+  "datasetMenus.sensitiveDetection": "Sensitive Detection",
   "datasetMenus.settings": "Settings",
   "datasetMenus.viewDoc": "View documentation",
   "dynamicSelect.error": "Loading options failed",
