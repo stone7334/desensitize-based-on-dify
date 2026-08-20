@@ -87,7 +87,7 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
   const navigation = useMemo(() => {
     const baseNavigation = [
       {
-        name: t('datasetMenus.sensitiveDetection', { ns: 'common' }),
+        name: t('datasetMenus.localDocDetection', { ns: 'common' }),
         href: `/datasets/${datasetId}/sensitiveDetection`,
         icon: RiShieldKeyholeLine,
         selectedIcon: RiShieldKeyholeFill,
@@ -118,7 +118,7 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
         disabled: false,
       })
       baseNavigation.unshift({
-        name: t('datasetMenus.documents', { ns: 'common' }),
+        name: t('datasetMenus.documentUploadCheck', { ns: 'common' }),
         href: `/datasets/${datasetId}/documents`,
         icon: RiFileTextLine,
         selectedIcon: RiFileTextFill,

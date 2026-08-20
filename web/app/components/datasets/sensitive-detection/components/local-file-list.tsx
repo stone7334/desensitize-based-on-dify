@@ -9,6 +9,7 @@ import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
 import { FileAppearanceTypeEnum } from '@/app/components/base/file-uploader/types'
+import { formatTime } from '@/utils/time'
 
 type PaginationProps = {
   className?: string
@@ -185,8 +186,11 @@ const LocalFileList: FC<LocalFileListProps> = ({
               <td className="w-44">
                 {t('sensitiveDetection.localFile.columnStatus', { ns: 'datasetDocuments' })}
               </td>
-              <td className="w-44">
-                {t('list.table.header.uploadTime', { ns: 'datasetDocuments' })}
+              <td className="w-32">
+                {t('sensitiveDetection.localFile.columnModTime', { ns: 'datasetDocuments' })}
+              </td>
+              <td className="w-32">
+                {t('sensitiveDetection.localFile.columnUploadTime', { ns: 'datasetDocuments' })}
               </td>
               <td className="w-20">
                 {t('list.table.header.action', { ns: 'datasetDocuments' })}
@@ -234,7 +238,12 @@ const LocalFileList: FC<LocalFileListProps> = ({
                   </td>
                   <td className="text-xs text-text-tertiary">
                     {file.mtime
-                      ? new Date(file.mtime * 1000).toLocaleString()
+                      ? formatTime({ date: file.mtime * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
+                      : '-'}
+                  </td>
+                  <td className="text-xs text-text-tertiary">
+                    {file.upload_time
+                      ? formatTime({ date: file.upload_time * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
                       : '-'}
                   </td>
                   <td>

@@ -6,6 +6,7 @@ import { get } from '../base'
 export type BatchDetectStreamEvent
   = | { event: 'batch_start', total_documents: number, mode: string }
     | { event: 'document_start', current_doc: number, total_documents: number, document_id: string, path?: string }
+    | { event: 'document_id_mapping', current_doc: number, total_documents: number, path: string, document_id: string }
     | { event: 'upload_progress', current_doc: number, total_documents: number, stage: 'uploading' | 'indexing' }
     | { event: 'progress', current: number, total: number, segment_id: string, entities: number, document_id: string, current_doc: number, total_documents: number }
     | { event: 'done', updated: number, failed: number, total: number, document_id: string, current_doc: number, total_documents: number }
@@ -36,6 +37,7 @@ export type LocalFileInfo = {
   extension: string
   size: number
   mtime: number
+  upload_time?: number | null
 }
 
 export type LocalBrowseResponse = {

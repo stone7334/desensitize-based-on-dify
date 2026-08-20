@@ -4,7 +4,7 @@ import type { LocalFilePerStage, LocalFileStage } from './components/local-file-
 import type { LocalBatchDetectStreamEvent, LocalFileInfo } from '@/service/knowledge/sensitive-detection'
 import { toast } from '@langgenius/dify-ui/toast'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Loading from '@/app/components/base/loading'
 import { useDatasetDetailContextWithSelector } from '@/context/dataset-detail'
@@ -49,8 +49,95 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     setIsDetecting: setLocalIsDetecting,
   } = useLocalFilePageState('')
 
-  const [localPathToDocumentId, setLocalPathToDocumentId] = useState<Record<string, string>>({})
+  const MAPPING_STORAGE_KEY = 'sensitive-detection-path-to-docid'
+
+  const [localPathToDocumentId, setLocalPathToDocumentId] = useState<Record<string, string>>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(MAPPING_STORAGE_KEY)
+        if (raw) {
+          const parsed = JSON.parse(raw)
+          if (typeof parsed === 'object' && parsed !== null)
+            return parsed
+        }
+      }
+      catch {}
+    }
+    return {}
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(localPathToDocumentId))
+    }
+    catch {}
+  }, [localPathToDocumentId])
   const [fileStage, setFileStage] = useState<LocalFilePerStage>({})
+
+  // Resizable left panel
+  const RESIZE_STORAGE_KEY = 'sensitive-detection-left-panel-width'
+  const DEFAULT_LEFT_WIDTH = 240
+  const MIN_LEFT_WIDTH = 150
+  const MIN_RIGHT_WIDTH = 200
+
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [leftWidth, setLeftWidth] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem(RESIZE_STORAGE_KEY)
+      if (saved) {
+        const parsed = Number.parseInt(saved, 10)
+        if (Number.isFinite(parsed) && parsed >= MIN_LEFT_WIDTH)
+          return parsed
+      }
+    }
+    return DEFAULT_LEFT_WIDTH
+  })
+  const isDraggingRef = useRef(false)
+  const startXRef = useRef(0)
+  const startWidthRef = useRef(0)
+  const leftWidthRef = useRef(leftWidth)
+
+  useEffect(() => {
+    leftWidthRef.current = leftWidth
+  }, [leftWidth])
+
+  const handleResizeStart = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    isDraggingRef.current = true
+    startXRef.current = e.clientX
+    startWidthRef.current = leftWidthRef.current
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+  }, [])
+
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!isDraggingRef.current || !containerRef.current)
+        return
+      const containerWidth = containerRef.current.offsetWidth
+      const delta = e.clientX - startXRef.current
+      let newWidth = startWidthRef.current + delta
+      const maxLeft = containerWidth - MIN_RIGHT_WIDTH
+      newWidth = Math.max(MIN_LEFT_WIDTH, Math.min(newWidth, maxLeft))
+      setLeftWidth(newWidth)
+    }
+
+    const handleMouseUp = () => {
+      if (!isDraggingRef.current)
+        return
+      isDraggingRef.current = false
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      localStorage.setItem(RESIZE_STORAGE_KEY, String(leftWidthRef.current))
+    }
+
+    document.addEventListener('mousemove', handleMouseMove)
+    document.addEventListener('mouseup', handleMouseUp)
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove)
+      document.removeEventListener('mouseup', handleMouseUp)
+    }
+  }, [])
 
   const applyStageBatch = useCallback((paths: string[], stage: LocalFileStage) => {
     setFileStage((prev) => {
@@ -154,6 +241,9 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
               }
             }
           }
+          else if (event.event === 'document_id_mapping') {
+            setLocalPathToDocumentId(prev => ({ ...prev, [event.path]: event.document_id }))
+          }
           else if (event.event === 'done') {
             if (path) {
               if (event.failed >= 0 && event.failed > event.total) {
@@ -219,17 +309,17 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
       )
     }
 
-    if (currentPath && localFiles.length === 0 && localTotal === 0) {
-      return (
-        <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
-          {t('sensitiveDetection.localFile.emptyFolder', { ns: 'datasetDocuments' })}
-        </div>
-      )
-    }
+    const isEmptyFolder = !!currentPath && localFiles.length === 0 && localTotal === 0
 
     return (
-      <div className="flex h-full min-h-0 grow overflow-hidden border border-components-panel-border bg-components-panel-bg-blur">
-        <div className="h-full w-60 shrink-0 overflow-x-hidden border-r border-divider-regular py-1">
+      <div
+        ref={containerRef}
+        className="flex h-full min-h-0 grow overflow-hidden border border-components-panel-border bg-components-panel-bg-blur"
+      >
+        <div
+          className="h-full shrink-0 overflow-hidden py-1"
+          style={{ width: `${leftWidth}px` }}
+        >
           {localRes?.parent_path && (
             <button
               type="button"
@@ -254,23 +344,38 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
           />
         </div>
 
+        <div
+          className="group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center transition-[width] duration-100 hover:w-1.5"
+          onMouseDown={handleResizeStart}
+        >
+          <div className="group-hover:bg-border-accent absolute inset-y-0 left-0 w-px bg-divider-regular transition-colors" />
+        </div>
+
         <div className="flex h-full min-h-0 min-w-0 grow flex-col px-3 py-3">
-          <LocalFileList
-            files={localFiles}
-            selectedPaths={selectedPaths}
-            onSelectedPathsChange={setSelectedPaths}
-            pagination={{
-              total: localTotal,
-              current: localCurrPage,
-              limit: localLimit,
-              onChange: handleLocalPageChange,
-              onLimitChange: handleLocalLimitChange,
-            }}
-            pathToDocumentId={localPathToDocumentId}
-            fileStage={fileStage}
-            isDetecting={localIsDetectingFlag}
-            onNavigateDocument={handleDocumentClick}
-          />
+          {isEmptyFolder
+            ? (
+                <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
+                  {t('sensitiveDetection.localFile.emptyFolder', { ns: 'datasetDocuments' })}
+                </div>
+              )
+            : (
+                <LocalFileList
+                  files={localFiles}
+                  selectedPaths={selectedPaths}
+                  onSelectedPathsChange={setSelectedPaths}
+                  pagination={{
+                    total: localTotal,
+                    current: localCurrPage,
+                    limit: localLimit,
+                    onChange: handleLocalPageChange,
+                    onLimitChange: handleLocalLimitChange,
+                  }}
+                  pathToDocumentId={localPathToDocumentId}
+                  fileStage={fileStage}
+                  isDetecting={localIsDetectingFlag}
+                  onNavigateDocument={handleDocumentClick}
+                />
+              )}
         </div>
       </div>
     )

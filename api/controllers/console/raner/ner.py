@@ -21,7 +21,7 @@ from controllers.console.wraps import account_initialization_required, setup_req
 from core.rag.index_processor.constant.index_type import IndexStructureType
 from extensions.ext_database import db
 from libs.login import current_account_with_tenant, login_required
-from models.dataset import DocumentSegment
+from models.dataset import Document, DocumentSegment
 from models.enums import SegmentStatus
 from services.dataset_service import DatasetService, DocumentService
 from services.entities.knowledge_entities.knowledge_entities import (
@@ -47,7 +47,7 @@ def _get_local_file_browse_roots() -> list[str]:
 
     Priority:
     1. ``LOCAL_FILE_BROWSE_ROOTS`` env var (comma separated).
-    2. Windows drive roots (C:/, D:/, ...) that actually exist + dify project root.
+    2. Windows drive roots (C:/, D:/, ...) that actually exist.
     """
     env_roots = os.environ.get("LOCAL_FILE_BROWSE_ROOTS")
     if env_roots:
@@ -55,19 +55,16 @@ def _get_local_file_browse_roots() -> list[str]:
 
     roots: list[str] = []
 
-    # dify project root (two levels up from api/controllers/console/raner)
-    try:
-        project_root = Path(__file__).resolve().parents[5]
-        roots.append(str(project_root))
-    except Exception as e:
-        logger.warning("Failed to resolve project root for local file browse: %s", e)
-
     # Windows drive letters
     if os.name == "nt":
         for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
             drive = f"{letter}:/"
-            if os.path.isdir(drive):
+            is_dir = os.path.isdir(drive)
+            logger.info("Checking drive %s: isdir=%s", drive, is_dir)
+            if is_dir:
                 roots.append(drive)
+
+    logger.info("Raw roots before normalization: %s", roots)
 
     # Deduplicate preserving order, normalize to realpath
     seen: set[str] = set()
@@ -77,12 +74,16 @@ def _get_local_file_browse_roots() -> list[str]:
             rp = os.path.realpath(r)
         except Exception:
             rp = r
-        if rp not in seen and os.path.isdir(rp):
+        is_dir = os.path.isdir(rp)
+        logger.info("Normalizing root: %s -> %s, isdir=%s", r, rp, is_dir)
+        if rp not in seen and is_dir:
             seen.add(rp)
             # On Windows normalize to lowercase for case-insensitive matching later
             if os.name == "nt":
                 rp = rp.lower()
             normalized.append(rp)
+
+    logger.info("Local file browse roots: %s", normalized)
     return normalized
 
 
@@ -118,6 +119,7 @@ def _validate_local_path(raw_path: str) -> str:
 
     # Must start with one of the allowed roots
     allowed_roots = _get_local_file_browse_roots()
+    logger.info("Validating path: raw=%s, normalized=%s, roots=%s", raw_path, normalized, allowed_roots)
     in_whitelist = False
     for root in allowed_roots:
         # Normalize for comparison: ensure root ends with sep for child-path checks
@@ -129,6 +131,7 @@ def _validate_local_path(raw_path: str) -> str:
             in_whitelist = True
             break
     if not in_whitelist:
+        logger.warning("Path outside allowed scope: normalized=%s, roots=%s", normalized, allowed_roots)
         raise Forbidden(f"Path is outside the allowed access scope. normalized={normalized}, roots={allowed_roots}")
 
     return normalized
@@ -1275,6 +1278,11 @@ class LocalFileBrowseApi(Resource):
                 for entry in it:
                     try:
                         if entry.is_dir(follow_symlinks=False):
+                            # Skip directories we cannot stat or scan
+                            try:
+                                entry.stat()
+                            except (PermissionError, OSError):
+                                continue
                             # has_children: scan at most one level to decide
                             has_children = False
                             try:
@@ -1302,7 +1310,7 @@ class LocalFileBrowseApi(Resource):
                                 mtime = 0
                             files.append({
                                 "name": entry.name,
-                                "absolute_path": entry.path,
+                                "absolute_path": os.path.normcase(os.path.normpath(entry.path)),
                                 "extension": ext,
                                 "size": size,
                                 "mtime": mtime,
@@ -1311,8 +1319,18 @@ class LocalFileBrowseApi(Resource):
                         # skip entries we cannot read
                         continue
         except (PermissionError, OSError) as e:
-            logger.exception("Failed to scan directory %s", dir_path)
-            raise Forbidden(f"Cannot read directory: {e.__class__.__name__}") from e
+            logger.warning("Cannot scan directory %s: %s, returning empty result", dir_path, e)
+            return {
+                "current_path": raw_path,
+                "parent_path": os.path.dirname(raw_path) if raw_path and raw_path != os.path.dirname(raw_path) else None,
+                "folders": [],
+                "files": {
+                    "total": 0,
+                    "page": page,
+                    "limit": limit,
+                    "data": [],
+                },
+            }, 200
 
         folders.sort(key=lambda x: x["name"].lower())
         files.sort(key=lambda x: x["name"].lower())
@@ -1322,6 +1340,27 @@ class LocalFileBrowseApi(Resource):
         start_idx = (page - 1) * limit
         end_idx = start_idx + limit
         page_files = files[start_idx:end_idx]
+
+        # ---- 2.1 query documents that have been detected for these files -
+        if page_files:
+            file_paths = [f["absolute_path"] for f in page_files]
+            try:
+                docs = db.session.execute(
+                    select(Document).where(
+                        Document.dataset_id == dataset.id,
+                        Document.doc_metadata.isnot(None),
+                    )
+                ).scalars().all()
+                for doc in docs:
+                    metadata = doc.doc_metadata or {}
+                    local_path = metadata.get("local_file_path")
+                    if local_path and local_path in file_paths:
+                        for f in page_files:
+                            if f["absolute_path"] == local_path:
+                                f["upload_time"] = doc.created_at.timestamp() if doc.created_at else None
+                                break
+            except Exception:
+                logger.exception("Failed to query document upload times")
 
         # ---- 3. compute parent_path (null if the current dir is itself a
         # configured root, otherwise the real parent inside allowed roots) -
@@ -1589,6 +1628,28 @@ class BatchLocalFileDetectStreamApi(Resource):
                     if not documents:
                         raise ValueError("Document was not created")
                     doc_id = documents[0].id
+
+                    # ---- Save local file path to doc_metadata for mapping ----
+                    try:
+                        normalized_path = os.path.normcase(os.path.normpath(abs_path))
+                        doc_obj = db.session.query(Document).filter(Document.id == doc_id).first()
+                        if doc_obj:
+                            metadata = doc_obj.doc_metadata or {}
+                            metadata['local_file_path'] = normalized_path
+                            doc_obj.doc_metadata = metadata
+                            db.session.commit()
+                    except Exception:
+                        logger.exception("Failed to save local_file_path to doc_metadata")
+
+                    # ---- Send mapping event so frontend can build path→docId map ----
+                    mapping_evt = {
+                        'event': 'document_id_mapping',
+                        'current_doc': doc_idx + 1,
+                        'total_documents': total_docs,
+                        'path': os.path.normcase(os.path.normpath(abs_path)),
+                        'document_id': doc_id,
+                    }
+                    yield f"data: {json.dumps(mapping_evt)}\n\n"
 
                     # ---- Stage E: wait for indexing completion
                     indexing_evt = {
