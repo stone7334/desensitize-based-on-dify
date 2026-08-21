@@ -9,6 +9,7 @@ import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
 import { FileAppearanceTypeEnum } from '@/app/components/base/file-uploader/types'
+import { formatNumber } from '@/utils/format'
 import { formatTime } from '@/utils/time'
 
 type PaginationProps = {
@@ -44,6 +45,14 @@ function formatFileSize(bytes: number): string {
   if (bytes < GB)
     return `${(bytes / MB).toFixed(1)} MB`
   return `${(bytes / GB).toFixed(2)} GB`
+}
+
+function formatCharCount(count: number | null | undefined): string {
+  if (count == null || count <= 0)
+    return '-'
+  if (count < 1000)
+    return String(count)
+  return `${formatNumber((count / 1000).toFixed(1))}k`
 }
 
 export type LocalFileStage
@@ -108,11 +117,11 @@ const LocalFileList: FC<LocalFileListProps> = ({
     const stage = fileStage[file.absolute_path]
     const hasDocId = !!pathToDocumentId[file.absolute_path]
     // detected / ready
-    if (stage === 'detected' || hasDocId) {
+    if (stage === 'detected' || hasDocId || file.available) {
       return (
-        <span className="bg-success-bg text-success inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium">
-          <span className="bg-success size-1.5 rounded-full" />
-          {t('sensitiveDetection.detected', { ns: 'datasetDocuments' })}
+        <span className="inline-flex items-center gap-1 text-xs text-util-colors-green-green-600">
+          <span className="size-1.5 rounded-full bg-util-colors-green-green-500" />
+          {t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
         </span>
       )
     }
@@ -183,8 +192,11 @@ const LocalFileList: FC<LocalFileListProps> = ({
               <td className="w-24">
                 {t('sensitiveDetection.localFile.fileSize', { ns: 'datasetDocuments' })}
               </td>
-              <td className="w-44">
-                {t('sensitiveDetection.localFile.columnStatus', { ns: 'datasetDocuments' })}
+              <td className="w-24">
+                {t('sensitiveDetection.localFile.columnCharCount', { ns: 'datasetDocuments' })}
+              </td>
+              <td className="w-32">
+                {t('sensitiveDetection.localFile.columnAvailable', { ns: 'datasetDocuments' })}
               </td>
               <td className="w-32">
                 {t('sensitiveDetection.localFile.columnModTime', { ns: 'datasetDocuments' })}
@@ -232,6 +244,9 @@ const LocalFileList: FC<LocalFileListProps> = ({
                   </td>
                   <td className="text-xs text-text-tertiary">
                     {formatFileSize(file.size)}
+                  </td>
+                  <td className="text-xs text-text-tertiary">
+                    {formatCharCount(file.char_count)}
                   </td>
                   <td>
                     {renderStatus(file)}

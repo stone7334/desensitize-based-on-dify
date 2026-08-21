@@ -38,6 +38,8 @@ export type LocalFileInfo = {
   size: number
   mtime: number
   upload_time?: number | null
+  char_count?: number | null
+  available?: boolean
 }
 
 export type LocalBrowseResponse = {

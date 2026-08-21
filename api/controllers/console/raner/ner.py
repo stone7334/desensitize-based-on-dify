@@ -1322,7 +1322,11 @@ class LocalFileBrowseApi(Resource):
             logger.warning("Cannot scan directory %s: %s, returning empty result", dir_path, e)
             return {
                 "current_path": raw_path,
-                "parent_path": os.path.dirname(raw_path) if raw_path and raw_path != os.path.dirname(raw_path) else None,
+                "parent_path": (
+                    os.path.dirname(raw_path)
+                    if raw_path and raw_path != os.path.dirname(raw_path)
+                    else None
+                ),
                 "folders": [],
                 "files": {
                     "total": 0,
@@ -1358,9 +1362,11 @@ class LocalFileBrowseApi(Resource):
                         for f in page_files:
                             if f["absolute_path"] == local_path:
                                 f["upload_time"] = doc.created_at.timestamp() if doc.created_at else None
+                                f["char_count"] = doc.word_count if doc.word_count is not None else None
+                                f["available"] = doc.enabled
                                 break
             except Exception:
-                logger.exception("Failed to query document upload times")
+                logger.exception("Failed to query document metadata")
 
         # ---- 3. compute parent_path (null if the current dir is itself a
         # configured root, otherwise the real parent inside allowed roots) -
