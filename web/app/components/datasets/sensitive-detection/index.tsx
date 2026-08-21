@@ -6,8 +6,10 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import FloatRightContainer from '@/app/components/base/float-right-container'
 import Loading from '@/app/components/base/loading'
 import { useDatasetDetailContextWithSelector } from '@/context/dataset-detail'
+import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
 import { useRouter } from '@/next/navigation'
 import {
   batchDetectLocalSaveStream,
@@ -16,6 +18,7 @@ import {
 
 } from '@/service/knowledge/sensitive-detection'
 import { useInvalidDocumentList } from '@/service/knowledge/use-document'
+import DetectionSidebar from './components/detection-sidebar'
 import LocalFileHeader from './components/local-file-header'
 import LocalFileList from './components/local-file-list'
 import LocalFileTree from './components/local-file-tree'
@@ -32,6 +35,10 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
 
   const dataset = useDatasetDetailContextWithSelector(s => s.dataset)
   const embeddingAvailable = !!dataset?.embedding_available
+
+  const media = useBreakpoints()
+  const isMobile = media === MediaType.mobile
+  const [showSidebar, setShowSidebar] = useState(false)
 
   // eslint-disable-next-line react/use-state -- object destructuring from custom hook uses wrapper fns instead of raw setters
   const {
@@ -388,12 +395,38 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
         isDetecting={localIsDetectingFlag}
         selectedCount={selectedPaths.length}
         embeddingAvailable={embeddingAvailable}
+        showSidebar={showSidebar}
+        onToggleSidebar={() => setShowSidebar(!showSidebar)}
       />
       {summaryRes && !isSummaryFetching && (
         <SensitiveDetectionSummary summary={summaryRes} />
       )}
-      <div className="flex h-0 grow flex-col px-6 pt-4">
-        {renderLocalContent()}
+      <div className="flex h-0 grow flex-row px-6 pt-4">
+        <div className="flex min-h-0 min-w-0 grow flex-col pr-3">
+          {renderLocalContent()}
+        </div>
+        <FloatRightContainer
+          showClose
+          isOpen={showSidebar}
+          onClose={() => setShowSidebar(false)}
+          isMobile={isMobile}
+          panelClassName="justify-start!"
+        >
+          {summaryRes && !isSummaryFetching
+            ? (
+                <DetectionSidebar
+                  className="mt-3"
+                  summary={summaryRes}
+                />
+              )
+            : (
+                <div className="mt-3 w-[320px] shrink-0 rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4">
+                  <div className="text-sm text-text-tertiary">
+                    {t('sensitiveDetection.noEntities', { ns: 'datasetDocuments' })}
+                  </div>
+                </div>
+              )}
+        </FloatRightContainer>
       </div>
     </div>
   )

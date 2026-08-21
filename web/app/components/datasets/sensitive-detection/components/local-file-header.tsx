@@ -2,12 +2,15 @@
 import type { FC } from 'react'
 import { Button } from '@langgenius/dify-ui/button'
 import { useTranslation } from 'react-i18next'
+import style from './style.module.css'
 
 type LocalFileHeaderProps = {
   onBatchDetect: () => void
   isDetecting: boolean
   selectedCount: number
   embeddingAvailable: boolean
+  showSidebar: boolean
+  onToggleSidebar: () => void
 }
 
 const LocalFileHeader: FC<LocalFileHeaderProps> = ({
@@ -15,6 +18,8 @@ const LocalFileHeader: FC<LocalFileHeaderProps> = ({
   isDetecting,
   selectedCount,
   embeddingAvailable,
+  showSidebar,
+  onToggleSidebar,
 }) => {
   const { t } = useTranslation()
 
@@ -50,6 +55,17 @@ const LocalFileHeader: FC<LocalFileHeaderProps> = ({
               </span>
             )}
           </Button>
+          <button
+            type="button"
+            aria-label={showSidebar ? t('operation.close', { ns: 'common' }) : t('operation.view', { ns: 'common' })}
+            aria-pressed={showSidebar}
+            className={style.toggleSidebarIcon}
+            onClick={onToggleSidebar}
+          >
+            {showSidebar
+              ? <span className="i-ri-layout-left-2-line size-4 text-components-button-secondary-text" />
+              : <span className="i-ri-layout-right-2-line size-4 text-components-button-secondary-text" />}
+          </button>
         </div>
       </div>
     </>
