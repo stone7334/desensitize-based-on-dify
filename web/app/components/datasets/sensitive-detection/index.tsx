@@ -536,6 +536,7 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
       <LocalFileHeader
         onCreateTask={handleOpenCreateTask}
         isDetecting={localIsDetectingFlag}
+        hasTask={!!currentTask && (currentTask.status === 'pending' || currentTask.status === 'running')}
         selectedCount={selectedPaths.length}
         embeddingAvailable={embeddingAvailable}
         showSidebar={showSidebar}

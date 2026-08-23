@@ -121,6 +121,15 @@ class DetectionTask(TypeBase):
     current_chunk_total: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
     )
+    current_file_indexing_status: Mapped[str | None] = mapped_column(
+        sa.String(50), nullable=True, default=None
+    )
+    current_file_completed_segments: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    current_file_total_segments: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp(), init=False
     )

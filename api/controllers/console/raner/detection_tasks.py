@@ -101,6 +101,9 @@ def _serialize_task(task: DetectionTask, include_files: bool = False) -> dict:
             "current_file_name": task.current_file_name,
             "current_chunk_index": task.current_chunk_index,
             "current_chunk_total": task.current_chunk_total,
+            "current_file_indexing_status": task.current_file_indexing_status,
+            "current_file_completed_segments": task.current_file_completed_segments,
+            "current_file_total_segments": task.current_file_total_segments,
             "created_by": task.created_by,
             "created_at": task.created_at.isoformat() if task.created_at else None,
             "updated_at": task.updated_at.isoformat() if task.updated_at else None,
@@ -115,7 +118,7 @@ def _serialize_task(task: DetectionTask, include_files: bool = False) -> dict:
             files = db.session.scalars(
                 select(DetectionTaskFile)
                 .where(DetectionTaskFile.task_id == task.id)
-                .order_by(DetectionTaskFile.created_at.asc())
+                .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
             ).all()
             result["files"] = [_serialize_task_file(f) for f in files]
         except Exception:
@@ -460,10 +463,29 @@ class DetectionTaskRunApi(Resource):
         if task.status == TaskStatus.RUNNING:
             return {"error": "Task is already running."}, 400
 
+        from models.detection_task import DetectionTaskFile, TaskFileStatus
+
+        # Reset all file statuses to pending to ensure clean start
+        db.session.execute(
+            DetectionTaskFile.__table__.update()
+            .where(DetectionTaskFile.task_id == task_id_str)
+            .values(status=TaskFileStatus.PENDING)
+        )
+
         task.status = TaskStatus.RUNNING
-        task.current_file_index = 0
-        task.current_chunk_index = 0
-        task.current_file_name = None
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(DetectionTask.id == task_id_str)
+            .values(
+                status=TaskStatus.RUNNING,
+                current_file_index=0,
+                current_chunk_index=0,
+                current_file_name=None,
+                current_file_indexing_status=None,
+                current_file_completed_segments=0,
+                current_file_total_segments=0,
+            )
+        )
         db.session.commit()
 
         from tasks.detection_task import run_detection_task
@@ -508,7 +530,7 @@ class DetectionTaskProgressApi(Resource):
         files = db.session.scalars(
             select(DetectionTaskFile)
             .where(DetectionTaskFile.task_id == task_id_str)
-            .order_by(DetectionTaskFile.created_at.asc())
+            .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
         ).all()
 
         return {

@@ -1,4 +1,5 @@
 'use client'
+import type { TFunction } from 'i18next'
 import type { FC } from 'react'
 import type { DetectionTask, DetectionTaskFile } from '@/service/knowledge/detection-tasks'
 import { Button } from '@langgenius/dify-ui/button'
@@ -22,6 +23,11 @@ type DetectionTasksProps = {
 }
 
 const TASK_POLL_INTERVAL = 2000
+
+const getIndexingStatusLabel = (t: TFunction, status: string) => {
+  const key = `sensitiveDetection.indexingStatus.${status}`
+  return t(key, { ns: 'datasetDocuments' })
+}
 
 const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   const { t } = useTranslation()
@@ -149,6 +155,17 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   const handleViewDocument = useCallback((documentId: string) => {
     router.push(`/datasets/${datasetId}/documents/${documentId}`)
   }, [datasetId, router])
+
+  const embeddingProgress = useMemo(() => {
+    if (!taskDetail)
+      return { isEmbeddingCompleted: false, completedSegments: 0, progressPercent: 0 }
+    const isEmbeddingCompleted = taskDetail.current_file_indexing_status == null && taskDetail.current_file_total_segments > 0
+    const completedSegments = isEmbeddingCompleted ? taskDetail.current_file_total_segments : taskDetail.current_file_completed_segments
+    const progressPercent = isEmbeddingCompleted
+      ? 100
+      : Math.round((taskDetail.current_file_completed_segments / Math.max(taskDetail.current_file_total_segments, 1)) * 100)
+    return { isEmbeddingCompleted, completedSegments, progressPercent }
+  }, [taskDetail])
 
   const statusBadge = (status: string) => {
     const map: Record<string, { label: string, color: string }> = {
@@ -379,26 +396,56 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           />
                         </div>
                       </div>
-                      {taskDetail.current_chunk_total > 0 && (
-                        <div>
-                          <div className="flex items-center justify-between text-xs text-text-tertiary">
-                            <span>
-                              {t('sensitiveDetection.progressChunk', { ns: 'datasetDocuments' })}
-                              :
-                              {' '}
-                              {taskDetail.current_chunk_index}
-                              /
-                              {taskDetail.current_chunk_total}
-                            </span>
-                          </div>
-                          <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
-                            <div
-                              className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
-                              style={{ width: `${Math.round((taskDetail.current_chunk_index / Math.max(taskDetail.current_chunk_total, 1)) * 100)}%` }}
-                            />
-                          </div>
+                      <div>
+                        <div className="flex items-center justify-between text-xs text-text-tertiary">
+                          <span>
+                            {t('sensitiveDetection.progressEmbedding', { ns: 'datasetDocuments' })}
+                            {' '}
+                            {!embeddingProgress.isEmbeddingCompleted && taskDetail?.current_file_indexing_status
+                              ? (
+                                  <span className="text-text-accent">
+                                    (
+                                    {getIndexingStatusLabel(t, taskDetail.current_file_indexing_status)}
+                                    )
+                                  </span>
+                                )
+                              : null}
+                            :
+                            {' '}
+                            {embeddingProgress.completedSegments}
+                            /
+                            {taskDetail?.current_file_total_segments ?? 0}
+                          </span>
+                          <span>
+                            {embeddingProgress.progressPercent}
+                            %
+                          </span>
                         </div>
-                      )}
+                        <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/20">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${embeddingProgress.isEmbeddingCompleted ? 'bg-util-colors-green-green-500' : 'bg-util-colors-orange-orange-500'}`}
+                            style={{ width: `${embeddingProgress.progressPercent}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between text-xs text-text-tertiary">
+                          <span>
+                            {t('sensitiveDetection.progressChunk', { ns: 'datasetDocuments' })}
+                            :
+                            {' '}
+                            {taskDetail.current_chunk_index}
+                            /
+                            {taskDetail.current_chunk_total}
+                          </span>
+                        </div>
+                        <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
+                          <div
+                            className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
+                            style={{ width: `${Math.round((taskDetail.current_chunk_index / Math.max(taskDetail.current_chunk_total, 1)) * 100)}%` }}
+                          />
+                        </div>
+                      </div>
                       {taskDetail.current_file_name && (
                         <div className="text-xs text-text-secondary">
                           {t('sensitiveDetection.currentFile', { ns: 'datasetDocuments' })}

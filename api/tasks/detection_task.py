@@ -44,7 +44,7 @@ if not _api_dir_in_path:
 # any greenlet runs.
 from celery import shared_task
 from flask import current_app, g
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from extensions.ext_database import db
 from internal.memprivacy.memprivacy_infer import (
@@ -184,8 +184,15 @@ def _detect_segments_and_update_progress(
             select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
         )
         if task:
-            task.current_chunk_index = idx
-            task.current_chunk_total = total
+            # Use update() to avoid overwriting other fields (like embedding progress)
+            db.session.execute(
+                DetectionTask.__table__.update()
+                .where(DetectionTask.id == task_id)
+                .values(
+                    current_chunk_index=idx,
+                    current_chunk_total=total,
+                )
+            )
             db.session.commit()
 
     try:
@@ -320,19 +327,35 @@ def run_detection_task(self, task_id: str):
         return
 
     if self.request.retries == 0:
-        task.status = TaskStatus.RUNNING
-        task.current_file_index = 0
-        task.current_file_name = None
-        task.current_chunk_index = 0
-        task.current_chunk_total = 0
-        task.completed_files = 0
-        task.failed_files = 0
+        # Reset all file statuses to pending to ensure clean start
+        db.session.execute(
+            DetectionTaskFile.__table__.update()
+            .where(DetectionTaskFile.task_id == task_id)
+            .values(status=TaskFileStatus.PENDING)
+        )
+
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(DetectionTask.id == task_id)
+            .values(
+                status=TaskStatus.RUNNING,
+                current_file_index=0,
+                current_file_name=None,
+                current_chunk_index=0,
+                current_chunk_total=0,
+                current_file_indexing_status=None,
+                current_file_completed_segments=0,
+                current_file_total_segments=0,
+                completed_files=0,
+                failed_files=0,
+            )
+        )
         db.session.commit()
 
     files = db.session.scalars(
         select(DetectionTaskFile)
         .where(DetectionTaskFile.task_id == task_id)
-        .order_by(DetectionTaskFile.created_at.asc())
+        .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
     ).all()
 
     dataset = db.session.scalar(
@@ -371,45 +394,130 @@ def run_detection_task(self, task_id: str):
 
     total_updated = task.completed_files or 0
     total_failed = task.failed_files or 0
+    last_file_total_segments = 0
 
-    for doc_idx, task_file in enumerate(files):
-        if task_file.status in (TaskFileStatus.DETECTED, TaskFileStatus.FAILED):
-            continue
+    # Build index map for current_file_index display (IDs/order don't change)
+    file_id_to_idx = {f.id: i for i, f in enumerate(files)}
 
+    while True:
+        # Check for interruption
         fresh_task = db.session.scalar(
             select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
         )
         if fresh_task and fresh_task.status == TaskStatus.INTERRUPTED:
-            logger.info("Task %s interrupted at file %d/%d", task_id, doc_idx + 1, total_docs)
+            logger.info("Task %s interrupted", task_id)
             return
 
-        task.current_file_index = doc_idx
-        task.current_file_name = task_file.file_name
-        task.current_chunk_index = 0
-        task.current_chunk_total = 0
+        # Find the next file to process by status priority:
+        # 1. DETECTING (detection in progress - resume it)
+        # 2. INDEXING (indexing in progress - check status)
+        # 3. PENDING or UPLOADING (start new upload)
+        task_file = db.session.scalar(
+            select(DetectionTaskFile)
+            .where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.status == TaskFileStatus.DETECTING,
+            )
+            .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
+            .limit(1)
+        )
+
+        if not task_file:
+            task_file = db.session.scalar(
+                select(DetectionTaskFile)
+                .where(
+                    DetectionTaskFile.task_id == task_id,
+                    DetectionTaskFile.status == TaskFileStatus.INDEXING,
+                )
+                .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
+                .limit(1)
+            )
+
+        if not task_file:
+            task_file = db.session.scalar(
+                select(DetectionTaskFile)
+                .where(
+                    DetectionTaskFile.task_id == task_id,
+                    DetectionTaskFile.status.in_([
+                        TaskFileStatus.PENDING,
+                        TaskFileStatus.UPLOADING,
+                    ]),
+                )
+                .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
+                .limit(1)
+            )
+
+        if not task_file:
+            # No more files to process
+            break
+
+        doc_idx = file_id_to_idx.get(task_file.id, 0)
+
+        # Update current file info on task; reset progress fields when
+        # starting a brand-new file (PENDING/UPLOADING) so stale values
+        # from the previous file don't flash on the UI.
+        if task_file.status in (TaskFileStatus.PENDING, TaskFileStatus.UPLOADING):
+            db.session.execute(
+                DetectionTask.__table__.update()
+                .where(DetectionTask.id == task_id)
+                .values(
+                    current_file_index=doc_idx,
+                    current_file_name=task_file.file_name,
+                    current_chunk_index=0,
+                    current_chunk_total=0,
+                    current_file_indexing_status=None,
+                    current_file_completed_segments=0,
+                    current_file_total_segments=0,
+                )
+            )
+        else:
+            db.session.execute(
+                DetectionTask.__table__.update()
+                .where(DetectionTask.id == task_id)
+                .values(
+                    current_file_index=doc_idx,
+                    current_file_name=task_file.file_name,
+                )
+            )
         db.session.commit()
 
         # ---- Stage 1: upload + create document (triggers indexing) ----
-        if task_file.status not in {TaskFileStatus.INDEXING, TaskFileStatus.DETECTING}:
-            task_file.status = TaskFileStatus.UPLOADING
-            task_file.error_message = None
+        if task_file.status in (TaskFileStatus.PENDING, TaskFileStatus.UPLOADING):
+            db.session.execute(
+                DetectionTaskFile.__table__.update()
+                .where(DetectionTaskFile.id == task_file.id)
+                .values(status=TaskFileStatus.UPLOADING, error_message=None)
+            )
             db.session.commit()
 
             try:
                 doc_id = _upload_and_submit_indexing(task_file, dataset, account)
             except Exception as e:
-                logger.exception("Failed to upload/index file: %s", task_file.file_path)
-                task_file.status = TaskFileStatus.FAILED
-                task_file.error_message = str(e)
+                logger.exception("Failed to upload/index file: %s", task_file.file_name)
+                db.session.execute(
+                    DetectionTaskFile.__table__.update()
+                    .where(DetectionTaskFile.id == task_file.id)
+                    .values(status=TaskFileStatus.FAILED, error_message=str(e))
+                )
                 db.session.commit()
                 total_failed += 1
-                task.failed_files = total_failed
+                db.session.execute(
+                    DetectionTask.__table__.update()
+                    .where(DetectionTask.id == task_id)
+                    .values(failed_files=total_failed)
+                )
                 db.session.commit()
                 continue
 
-            task_file.document_id = doc_id
-            task_file.status = TaskFileStatus.INDEXING
-            task_file.uploaded_at = datetime.utcnow()
+            db.session.execute(
+                DetectionTaskFile.__table__.update()
+                .where(DetectionTaskFile.id == task_file.id)
+                .values(
+                    document_id=doc_id,
+                    status=TaskFileStatus.INDEXING,
+                    uploaded_at=datetime.utcnow(),
+                )
+            )
             db.session.commit()
 
             logger.info(
@@ -420,27 +528,82 @@ def run_detection_task(self, task_id: str):
 
         # ---- Stage 2: check indexing status ----
         if task_file.status == TaskFileStatus.INDEXING:
-            from models.enums import IndexingStatus
+            from models.enums import IndexingStatus, SegmentStatus
             doc = db.session.get(Document, task_file.document_id)
             if not doc:
                 logger.error("Document %s not found for task_file %s", task_file.document_id, task_file.id)
-                task_file.status = TaskFileStatus.FAILED
-                task_file.error_message = "Document not found"
+                db.session.execute(
+                    DetectionTaskFile.__table__.update()
+                    .where(DetectionTaskFile.id == task_file.id)
+                    .values(status=TaskFileStatus.FAILED, error_message="Document not found")
+                )
                 db.session.commit()
                 total_failed += 1
-                task.failed_files = total_failed
+                db.session.execute(
+                    DetectionTask.__table__.update()
+                    .where(DetectionTask.id == task_id)
+                    .values(failed_files=total_failed)
+                )
                 db.session.commit()
                 continue
 
             status = doc.indexing_status
             logger.info("[WORKER] Indexing status for doc %s: %s", task_file.document_id, status)
 
+            completed_segments = (
+                db.session.scalar(
+                    select(func.count(DocumentSegment.id)).where(
+                        DocumentSegment.completed_at.isnot(None),
+                        DocumentSegment.document_id == task_file.document_id,
+                        DocumentSegment.status != SegmentStatus.RE_SEGMENT,
+                    )
+                )
+                or 0
+            )
+            total_segments = (
+                db.session.scalar(
+                    select(func.count(DocumentSegment.id)).where(
+                        DocumentSegment.document_id == task_file.document_id,
+                        DocumentSegment.status != SegmentStatus.RE_SEGMENT,
+                    )
+                )
+                or 0
+            )
+
+            db.session.execute(
+                DetectionTask.__table__.update()
+                .where(DetectionTask.id == task_id)
+                .values(
+                    current_file_indexing_status=status,
+                    current_file_completed_segments=completed_segments,
+                    current_file_total_segments=total_segments,
+                )
+            )
+            db.session.commit()
+
             if status == IndexingStatus.ERROR:
-                task_file.status = TaskFileStatus.FAILED
-                task_file.error_message = "Document indexing failed"
+                db.session.execute(
+                    DetectionTaskFile.__table__.update()
+                    .where(DetectionTaskFile.id == task_file.id)
+                    .values(status=TaskFileStatus.FAILED, error_message="Document indexing failed")
+                )
+                db.session.commit()
+                db.session.execute(
+                    DetectionTask.__table__.update()
+                    .where(DetectionTask.id == task_id)
+                    .values(
+                        current_file_indexing_status=None,
+                        current_file_completed_segments=0,
+                        current_file_total_segments=0,
+                    )
+                )
                 db.session.commit()
                 total_failed += 1
-                task.failed_files = total_failed
+                db.session.execute(
+                    DetectionTask.__table__.update()
+                    .where(DetectionTask.id == task_id)
+                    .values(failed_files=total_failed)
+                )
                 db.session.commit()
                 continue
 
@@ -448,35 +611,90 @@ def run_detection_task(self, task_id: str):
                 logger.info("[WORKER] Indexing not done (%s), retry in 3s", status)
                 raise self.retry(countdown=3)
 
-            task_file.status = TaskFileStatus.DETECTING
+            # Indexing completed - count segments and transition to DETECTING
+            completed_segments = (
+                db.session.scalar(
+                    select(func.count(DocumentSegment.id)).where(
+                        DocumentSegment.document_id == task_file.document_id,
+                        DocumentSegment.status != SegmentStatus.RE_SEGMENT,
+                    )
+                )
+                or 0
+            )
+            total_segments = completed_segments
+
+            db.session.execute(
+                DetectionTaskFile.__table__.update()
+                .where(DetectionTaskFile.id == task_file.id)
+                .values(status=TaskFileStatus.DETECTING)
+            )
+            db.session.execute(
+                DetectionTask.__table__.update()
+                .where(DetectionTask.id == task_id)
+                .values(
+                    current_file_indexing_status=None,
+                    current_file_completed_segments=completed_segments,
+                    current_file_total_segments=total_segments,
+                )
+            )
             db.session.commit()
+            # Fall through to Stage 3 in the same iteration
 
         # ---- Stage 3: run detection ----
-        if task_file.status == TaskFileStatus.DETECTING:
+        # Re-fetch to get latest status (may have just transitioned from INDEXING)
+        task_file = db.session.get(DetectionTaskFile, task_file.id)
+        if task_file and task_file.status == TaskFileStatus.DETECTING:
             updated, failed, total_segments, interrupted = _detect_segments_and_update_progress(
                 task_file.document_id, tenant_id, mode, task_id
             )
 
             if interrupted:
-                task.status = TaskStatus.INTERRUPTED
-                task.completed_files = total_updated
-                task.failed_files = total_failed + failed
+                db.session.execute(
+                    DetectionTask.__table__.update()
+                    .where(DetectionTask.id == task_id)
+                    .values(
+                        status=TaskStatus.INTERRUPTED,
+                        completed_files=total_updated,
+                        failed_files=total_failed + failed,
+                    )
+                )
                 db.session.commit()
                 return
 
+            detected_at = datetime.utcnow()
             if failed > 0:
-                task_file.status = TaskFileStatus.FAILED
-                task_file.error_message = f"Detection failed for {failed}/{total_segments} segments"
+                db.session.execute(
+                    DetectionTaskFile.__table__.update()
+                    .where(DetectionTaskFile.id == task_file.id)
+                    .values(
+                        status=TaskFileStatus.FAILED,
+                        error_message=f"Detection failed for {failed}/{total_segments} segments",
+                        detected_at=detected_at,
+                    )
+                )
+                db.session.commit()
                 total_failed += 1
             else:
-                task_file.status = TaskFileStatus.DETECTED
+                db.session.execute(
+                    DetectionTaskFile.__table__.update()
+                    .where(DetectionTaskFile.id == task_file.id)
+                    .values(
+                        status=TaskFileStatus.DETECTED,
+                        detected_at=detected_at,
+                    )
+                )
+                db.session.commit()
                 total_updated += 1
+                last_file_total_segments = total_segments
 
-            task_file.detected_at = datetime.utcnow()
-            db.session.commit()
-
-            task.completed_files = total_updated
-            task.failed_files = total_failed
+            db.session.execute(
+                DetectionTask.__table__.update()
+                .where(DetectionTask.id == task_id)
+                .values(
+                    completed_files=total_updated,
+                    failed_files=total_failed,
+                )
+            )
             db.session.commit()
             continue
 
@@ -491,8 +709,43 @@ def run_detection_task(self, task_id: str):
         final_task.completed_files = total_updated
         final_task.failed_files = total_failed
         final_task.current_file_index = total_docs
-        final_task.current_chunk_index = 0
-        final_task.current_chunk_total = 0
+        final_task.current_file_indexing_status = None
+        if total_updated > 0:
+            if last_file_total_segments == 0:
+                last_file = db.session.scalar(
+                    select(DetectionTaskFile)
+                    .where(
+                        DetectionTaskFile.task_id == task_id,
+                        DetectionTaskFile.status == TaskFileStatus.DETECTED,
+                    )
+                    .order_by(DetectionTaskFile.created_at.desc(), DetectionTaskFile.id.desc())
+                    .limit(1)
+                )
+                if last_file and last_file.document_id:
+                    last_file_total_segments = (
+                        db.session.scalar(
+                            select(func.count(DocumentSegment.id)).where(
+                                DocumentSegment.document_id == last_file.document_id,
+                                DocumentSegment.status != SegmentStatus.RE_SEGMENT,
+                            )
+                        )
+                        or 0
+                    )
+            if last_file_total_segments > 0:
+                final_task.current_chunk_index = last_file_total_segments
+                final_task.current_chunk_total = last_file_total_segments
+                final_task.current_file_completed_segments = last_file_total_segments
+                final_task.current_file_total_segments = last_file_total_segments
+            else:
+                final_task.current_chunk_index = 0
+                final_task.current_chunk_total = 0
+                final_task.current_file_completed_segments = 0
+                final_task.current_file_total_segments = 0
+        else:
+            final_task.current_chunk_index = 0
+            final_task.current_chunk_total = 0
+            final_task.current_file_completed_segments = 0
+            final_task.current_file_total_segments = 0
         db.session.commit()
 
     logger.info(

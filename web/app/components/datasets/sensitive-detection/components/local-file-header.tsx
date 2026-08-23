@@ -7,6 +7,7 @@ import style from './style.module.css'
 type LocalFileHeaderProps = {
   onCreateTask: () => void
   isDetecting: boolean
+  hasTask: boolean
   selectedCount: number
   embeddingAvailable: boolean
   showSidebar: boolean
@@ -16,6 +17,7 @@ type LocalFileHeaderProps = {
 const LocalFileHeader: FC<LocalFileHeaderProps> = ({
   onCreateTask,
   isDetecting,
+  hasTask,
   selectedCount,
   embeddingAvailable,
   showSidebar,
@@ -45,11 +47,11 @@ const LocalFileHeader: FC<LocalFileHeaderProps> = ({
             variant="primary"
             onClick={onCreateTask}
             className="shrink-0"
-            disabled={selectedCount === 0 || isDetecting}
+            disabled={selectedCount === 0 || isDetecting || hasTask}
           >
             <span className="mr-2 i-heroicons-plus-solid size-4" />
             {t('sensitiveDetection.createTask', { ns: 'datasetDocuments' })}
-            {selectedCount > 0 && !isDetecting && (
+            {selectedCount > 0 && !isDetecting && !hasTask && (
               <span className="ml-1 rounded-full bg-white/20 px-1.5 py-0.5 text-xs">
                 {selectedCount}
               </span>

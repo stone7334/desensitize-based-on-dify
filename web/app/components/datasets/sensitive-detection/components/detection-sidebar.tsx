@@ -16,21 +16,39 @@ type DetectionSidebarProps = {
   className?: string
 }
 
-const statusDot = (status: string) => {
+const fileStatusIcon = (status: string, t: TFunction) => {
   switch (status) {
-    case 'completed':
     case 'detected':
-      return <span className="size-1.5 rounded-full bg-util-colors-green-green-500" />
+    case 'completed':
+      return (
+        <span
+          className="i-heroicons-check-circle-solid size-4 text-util-colors-green-green-500"
+          title={t('sensitiveDetection.fileDone', { ns: 'datasetDocuments' })}
+        />
+      )
     case 'failed':
-      return <span className="size-1.5 rounded-full bg-util-colors-red-red-500" />
-    case 'running':
-    case 'detecting':
-      return <span className="size-1.5 animate-pulse rounded-full bg-text-accent" />
+      return (
+        <span
+          className="i-ri-close-circle-fill size-4 text-util-colors-red-red-500"
+          title={t('sensitiveDetection.fileFailed', { ns: 'datasetDocuments' })}
+        />
+      )
     case 'uploading':
     case 'indexing':
-      return <span className="size-1.5 rounded-full bg-text-tertiary" />
+    case 'detecting':
+      return (
+        <span
+          className="i-ri-loader-2-line size-4 animate-spin text-text-accent"
+          title={t('sensitiveDetection.fileDetecting', { ns: 'datasetDocuments' })}
+        />
+      )
     default:
-      return <span className="size-1.5 rounded-full bg-text-tertiary" />
+      return (
+        <span
+          className="i-heroicons-clock size-4 text-text-tertiary"
+          title={t('sensitiveDetection.pendingFile', { ns: 'datasetDocuments' })}
+        />
+      )
   }
 }
 
@@ -79,6 +97,27 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
   const progressPercent = totalFiles > 0
     ? Math.round((currentFileIndex / totalFiles) * 100)
     : 0
+
+  const currentFileIndexingStatus = task?.current_file_indexing_status ?? null
+  const currentFileCompletedSegments = task?.current_file_completed_segments ?? 0
+  const currentFileTotalSegments = task?.current_file_total_segments ?? 0
+  const isEmbeddingCompleted = currentFileIndexingStatus == null && currentFileTotalSegments > 0
+  const indexingProgressPercent = isEmbeddingCompleted
+    ? 100
+    : currentFileTotalSegments > 0
+      ? Math.round((currentFileCompletedSegments / currentFileTotalSegments) * 100)
+      : 0
+
+  const indexingStatusLabel = (status: string) => {
+    const map: Record<string, string> = {
+      parsing: t('sensitiveDetection.indexingStatus.parsing', { ns: 'datasetDocuments' }),
+      splitting: t('sensitiveDetection.indexingStatus.splitting', { ns: 'datasetDocuments' }),
+      cleaning: t('sensitiveDetection.indexingStatus.cleaning', { ns: 'datasetDocuments' }),
+      indexing: t('sensitiveDetection.indexingStatus.indexing', { ns: 'datasetDocuments' }),
+      waiting: t('sensitiveDetection.indexingStatus.waiting', { ns: 'datasetDocuments' }),
+    }
+    return map[status] ?? status
+  }
 
   return (
     <div className={`flex h-full min-h-0 w-[320px] shrink-0 flex-col gap-y-3 overflow-y-auto pr-2 ${className || ''}`}>
@@ -129,26 +168,57 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
               </div>
             )}
 
-            {isTaskRunning && currentChunkTotal > 0 && (
-              <div>
-                <div className="flex items-center justify-between text-xs text-text-tertiary">
-                  <span>
-                    {t('sensitiveDetection.progressChunk', { ns: 'datasetDocuments' })}
-                    :
-                    {' '}
-                    {currentChunkIndex}
-                    /
-                    {currentChunkTotal}
-                  </span>
-                </div>
-                <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
-                  <div
-                    className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
-                    style={{ width: `${currentChunkTotal > 0 ? (currentChunkIndex / currentChunkTotal) * 100 : 0}%` }}
-                  />
-                </div>
+            <div>
+              <div className="flex items-center justify-between text-xs text-text-tertiary">
+                <span>
+                  {t('sensitiveDetection.progressEmbedding', { ns: 'datasetDocuments' })}
+                  {' '}
+                  {!isEmbeddingCompleted && currentFileIndexingStatus
+                    ? (
+                        <span className="text-text-accent">
+                          (
+                          {indexingStatusLabel(currentFileIndexingStatus)}
+                          )
+                        </span>
+                      )
+                    : null}
+                  :
+                  {' '}
+                  {isEmbeddingCompleted ? currentFileTotalSegments : currentFileCompletedSegments}
+                  /
+                  {currentFileTotalSegments}
+                </span>
+                <span className="text-text-tertiary">
+                  {indexingProgressPercent}
+                  %
+                </span>
               </div>
-            )}
+              <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/20">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${isEmbeddingCompleted ? 'bg-util-colors-green-green-500' : 'bg-util-colors-orange-orange-500'}`}
+                  style={{ width: `${indexingProgressPercent}%` }}
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs text-text-tertiary">
+                <span>
+                  {t('sensitiveDetection.progressChunk', { ns: 'datasetDocuments' })}
+                  :
+                  {' '}
+                  {currentChunkIndex}
+                  /
+                  {currentChunkTotal}
+                </span>
+              </div>
+              <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
+                <div
+                  className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
+                  style={{ width: `${currentChunkTotal > 0 ? (currentChunkIndex / currentChunkTotal) * 100 : 0}%` }}
+                />
+              </div>
+            </div>
 
             {isTaskRunning && currentFileName && (
               <div className="text-xs text-text-secondary">
@@ -170,7 +240,6 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
                     onClick={onRunTask}
                     disabled={isRunning}
                     loading={isRunning}
-                    className="flex-1"
                   >
                     {t('sensitiveDetection.batchDetect', { ns: 'datasetDocuments' })}
                   </Button>
@@ -180,7 +249,6 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
                     variant="secondary"
                     size="small"
                     onClick={onStopTask}
-                    className="flex-1"
                   >
                     {t('sensitiveDetection.stopTask', { ns: 'datasetDocuments' })}
                   </Button>
@@ -211,21 +279,11 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
                 className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-state-base-hover"
               >
                 <div className="shrink-0">
-                  {statusDot(file.status)}
+                  {fileStatusIcon(file.status, t)}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs text-text-primary" title={file.file_name}>
                     {file.file_name}
-                  </div>
-                  <div className="text-[10px] text-text-tertiary">
-                    {statusLabel(file.status, t)}
-                    {file.document_id && (
-                      <span className="ml-1 text-util-colors-blue-blue-500">
-                        ·
-                        {' '}
-                        {t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
-                      </span>
-                    )}
                   </div>
                 </div>
               </div>
