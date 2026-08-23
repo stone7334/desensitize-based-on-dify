@@ -151,6 +151,7 @@
   "dataSource.website.inactive": "無效",
   "dataSource.website.title": "網站",
   "dataSource.website.with": "跟",
+  "datasetMenus.detectionTaskManagement": "檢測任務管理",
   "datasetMenus.documents": "文件",
   "datasetMenus.emptyTip": " 知識庫尚未關聯，請前往應用程式或外掛完成關聯。",
   "datasetMenus.hitTesting": "檢索測試",

@@ -60,11 +60,8 @@ def _get_local_file_browse_roots() -> list[str]:
         for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
             drive = f"{letter}:/"
             is_dir = os.path.isdir(drive)
-            logger.info("Checking drive %s: isdir=%s", drive, is_dir)
             if is_dir:
                 roots.append(drive)
-
-    logger.info("Raw roots before normalization: %s", roots)
 
     # Deduplicate preserving order, normalize to realpath
     seen: set[str] = set()
@@ -75,7 +72,6 @@ def _get_local_file_browse_roots() -> list[str]:
         except Exception:
             rp = r
         is_dir = os.path.isdir(rp)
-        logger.info("Normalizing root: %s -> %s, isdir=%s", r, rp, is_dir)
         if rp not in seen and is_dir:
             seen.add(rp)
             # On Windows normalize to lowercase for case-insensitive matching later
@@ -83,7 +79,6 @@ def _get_local_file_browse_roots() -> list[str]:
                 rp = rp.lower()
             normalized.append(rp)
 
-    logger.info("Local file browse roots: %s", normalized)
     return normalized
 
 

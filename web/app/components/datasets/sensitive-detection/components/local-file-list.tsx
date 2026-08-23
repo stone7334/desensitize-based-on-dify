@@ -127,36 +127,38 @@ const LocalFileList: FC<LocalFileListProps> = ({
     }
     if (stage === 'failed') {
       return (
-        <span className="bg-warning-bg text-warning inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium">
-          <span className="bg-warning size-1.5 rounded-full" />
+        <span className="inline-flex items-center gap-1 text-xs text-util-colors-red-red-600">
+          <span className="size-1.5 rounded-full bg-util-colors-red-red-500" />
           {t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' })}
         </span>
       )
     }
     if (stage === 'uploading') {
       return (
-        <span className="bg-bg-subtle inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-text-tertiary">
+        <span className="inline-flex items-center gap-1 text-xs text-text-tertiary">
+          <span className="size-1.5 animate-pulse rounded-full bg-text-tertiary" />
           {t('sensitiveDetection.localFile.statusUploading', { ns: 'datasetDocuments' })}
         </span>
       )
     }
     if (stage === 'indexing') {
       return (
-        <span className="bg-bg-subtle inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-text-tertiary">
+        <span className="inline-flex items-center gap-1 text-xs text-text-tertiary">
+          <span className="size-1.5 animate-pulse rounded-full bg-text-tertiary" />
           {t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' })}
         </span>
       )
     }
     if (stage === 'detecting') {
       return (
-        <span className="bg-state-not-start inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-text-accent">
+        <span className="inline-flex items-center gap-1 text-xs text-text-accent">
           <span className="size-1.5 animate-pulse rounded-full bg-text-accent" />
           {t('sensitiveDetection.notReady', { ns: 'datasetDocuments' })}
         </span>
       )
     }
     return (
-      <span className="bg-bg-subtle inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-text-tertiary">
+      <span className="inline-flex items-center gap-1 text-xs text-text-tertiary">
         <span className="size-1.5 rounded-full bg-text-tertiary" />
         {t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' })}
       </span>
@@ -216,20 +218,22 @@ const LocalFileList: FC<LocalFileListProps> = ({
               return (
                 <tr
                   key={file.absolute_path}
-                  className="hover:bg-bg-hover-state-row border-b border-divider-subtle"
+                  className="h-8 cursor-pointer border-b border-divider-subtle hover:bg-background-default-hover"
                 >
-                  <td className="w-12" onClick={e => e.stopPropagation()}>
-                    <Checkbox
-                      checked={isSelected}
-                      onCheckedChange={checked => handleSelectOne(file.absolute_path, !!checked)}
-                      className="mr-2 shrink-0"
-                      aria-label={t('operation.select', { ns: 'common' })}
-                    />
-                    {index + 1}
+                  <td className="text-left align-middle text-xs text-text-tertiary" onClick={e => e.stopPropagation()}>
+                    <div className="flex items-center">
+                      <Checkbox
+                        checked={isSelected}
+                        onCheckedChange={checked => handleSelectOne(file.absolute_path, !!checked)}
+                        className="mr-2 shrink-0"
+                        aria-label={t('operation.select', { ns: 'common' })}
+                      />
+                      {index + 1}
+                    </div>
                   </td>
                   <td>
                     <div
-                      className="flex cursor-pointer items-center gap-2 truncate hover:text-text-accent"
+                      className="mr-6 flex max-w-[460px] items-center"
                       onClick={() => onFileClick?.(file.absolute_path)}
                       title={file.absolute_path}
                     >
@@ -237,7 +241,7 @@ const LocalFileList: FC<LocalFileListProps> = ({
                         type={EXT_TO_FILE_TYPE[file.extension] ?? FileAppearanceTypeEnum.document}
                         size="sm"
                       />
-                      <span className="truncate text-text-primary">
+                      <span className="grow truncate text-sm">
                         {file.name}
                       </span>
                     </div>
@@ -248,7 +252,7 @@ const LocalFileList: FC<LocalFileListProps> = ({
                   <td className="text-xs text-text-tertiary">
                     {formatCharCount(file.char_count)}
                   </td>
-                  <td>
+                  <td className="text-left">
                     {renderStatus(file)}
                   </td>
                   <td className="text-xs text-text-tertiary">
@@ -262,13 +266,17 @@ const LocalFileList: FC<LocalFileListProps> = ({
                       : '-'}
                   </td>
                   <td>
-                    <button
-                      className="hover:text-text-accent-hover text-xs text-text-accent disabled:cursor-not-allowed disabled:opacity-50"
-                      onClick={() => docId && onNavigateDocument(docId)}
-                      disabled={isDetecting || !docId}
-                    >
-                      {t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
-                    </button>
+                    <div className="flex items-center" onClick={e => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        disabled={isDetecting || !docId}
+                        aria-label={t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
+                        className="h-6 w-6 cursor-pointer rounded-md border-none p-1 hover:bg-state-base-hover disabled:cursor-not-allowed disabled:opacity-50"
+                        onClick={() => docId && onNavigateDocument(docId)}
+                      >
+                        <span className="i-ri-more-fill inline-block size-4 align-middle text-components-button-secondary-text" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               )

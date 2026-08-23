@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import style from './style.module.css'
 
 type LocalFileHeaderProps = {
-  onBatchDetect: () => void
+  onCreateTask: () => void
   isDetecting: boolean
   selectedCount: number
   embeddingAvailable: boolean
@@ -14,7 +14,7 @@ type LocalFileHeaderProps = {
 }
 
 const LocalFileHeader: FC<LocalFileHeaderProps> = ({
-  onBatchDetect,
+  onCreateTask,
   isDetecting,
   selectedCount,
   embeddingAvailable,
@@ -43,12 +43,12 @@ const LocalFileHeader: FC<LocalFileHeaderProps> = ({
           )}
           <Button
             variant="primary"
-            onClick={onBatchDetect}
+            onClick={onCreateTask}
             className="shrink-0"
-            disabled={isDetecting || selectedCount === 0}
-            isLoading={isDetecting}
+            disabled={selectedCount === 0 || isDetecting}
           >
-            {t('sensitiveDetection.batchDetect', { ns: 'datasetDocuments' })}
+            <span className="mr-2 i-heroicons-plus-solid size-4" />
+            {t('sensitiveDetection.createTask', { ns: 'datasetDocuments' })}
             {selectedCount > 0 && !isDetecting && (
               <span className="ml-1 rounded-full bg-white/20 px-1.5 py-0.5 text-xs">
                 {selectedCount}

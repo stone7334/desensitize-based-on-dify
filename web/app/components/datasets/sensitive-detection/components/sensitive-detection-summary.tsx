@@ -21,7 +21,7 @@ const SensitiveDetectionSummary: FC<SensitiveDetectionSummaryProps> = ({ summary
     ? Math.round((detected_count / document_count) * 100)
     : 0
 
-  const topTypes = entity_type_distribution.slice(0, 5)
+  const topTypes = (entity_type_distribution ?? []).slice(0, 5)
 
   return (
     <div className="flex flex-wrap gap-3 px-6 pt-3">
@@ -57,7 +57,7 @@ const SensitiveDetectionSummary: FC<SensitiveDetectionSummaryProps> = ({ summary
           {t('sensitiveDetection.entityTypes', { ns: 'datasetDocuments' })}
           {topTypes.length > 0 && (
             <div className="max-w-[120px] truncate text-text-tertiary">
-              {topTypes.map(item => item.entity_type).join(', ')}
+              {topTypes.map(item => item.entity_type || item.type || 'unknown').join(', ')}
             </div>
           )}
         </div>

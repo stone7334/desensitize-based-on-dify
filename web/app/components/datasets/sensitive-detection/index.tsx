@@ -1,21 +1,33 @@
 'use client'
 import type { FC } from 'react'
 import type { LocalFilePerStage, LocalFileStage } from './components/local-file-list'
-import type { LocalBatchDetectStreamEvent, LocalFileInfo } from '@/service/knowledge/sensitive-detection'
+import type { DetectionTask, DetectionTaskFile } from '@/service/knowledge/detection-tasks'
+import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
+import { Button } from '@langgenius/dify-ui/button'
+import { Dialog, DialogContent, DialogTitle } from '@langgenius/dify-ui/dialog'
+import { Input } from '@langgenius/dify-ui/input'
+import { Textarea } from '@langgenius/dify-ui/textarea'
 import { toast } from '@langgenius/dify-ui/toast'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useBoolean } from 'ahooks'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import ErrorBoundary from '@/app/components/base/error-boundary'
 import FloatRightContainer from '@/app/components/base/float-right-container'
 import Loading from '@/app/components/base/loading'
 import { useDatasetDetailContextWithSelector } from '@/context/dataset-detail'
 import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
 import { useRouter } from '@/next/navigation'
 import {
-  batchDetectLocalSaveStream,
+  createDetectionTask,
+  getDetectionTaskProgress,
+  listDetectionTasks,
+  runDetectionTask,
+  stopDetectionTask,
+} from '@/service/knowledge/detection-tasks'
+import {
   browseLocalDirectory,
   fetchSensitiveEntitiesSummary,
-
 } from '@/service/knowledge/sensitive-detection'
 import { useInvalidDocumentList } from '@/service/knowledge/use-document'
 import DetectionSidebar from './components/detection-sidebar'
@@ -28,6 +40,8 @@ import { useLocalFilePageState } from './hooks/use-local-file-page-state'
 type ISensitiveDetectionProps = {
   datasetId: string
 }
+
+const TASK_POLL_INTERVAL = 2000
 
 const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
   const { t } = useTranslation()
@@ -58,7 +72,7 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
 
   const MAPPING_STORAGE_KEY = 'sensitive-detection-path-to-docid'
 
-  const [localPathToDocumentId, setLocalPathToDocumentId] = useState<Record<string, string>>(() => {
+  const [localPathToDocumentId] = useState<Record<string, string>>(() => {
     if (typeof window !== 'undefined') {
       try {
         const raw = localStorage.getItem(MAPPING_STORAGE_KEY)
@@ -80,6 +94,92 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     catch {}
   }, [localPathToDocumentId])
   const [fileStage, setFileStage] = useState<LocalFilePerStage>({})
+
+  // ---- Task state ----
+  const [currentTask, setCurrentTask] = useState<DetectionTask | null>(null)
+  const [taskFiles, setTaskFiles] = useState<DetectionTaskFile[]>([])
+  const [_taskList, setTaskList] = useState<DetectionTask[]>([])
+  const [showCreateTaskDialog, setShowCreateTaskDialog] = useState(false)
+  const [newTaskName, setNewTaskName] = useState('')
+  const [newTaskDesc, setNewTaskDesc] = useState('')
+  const [createTaskLoading, {
+    setTrue: setCreateTaskLoadingTrue,
+    setFalse: setCreateTaskLoadingFalse,
+  }] = useBoolean(false)
+  const taskPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  // Load existing tasks from DB
+  const { refetch: refetchTaskList } = useQuery({
+    queryKey: ['detectionTaskList', datasetId],
+    queryFn: () => listDetectionTasks(datasetId),
+    enabled: false,
+  })
+
+  useEffect(() => {
+    refetchTaskList().then((res) => {
+      const tasks = res.tasks
+      const safeTasks = Array.isArray(tasks) ? tasks : []
+      setTaskList(safeTasks)
+      const runningTask = safeTasks.find(t => t.status === 'running')
+      if (runningTask) {
+        setCurrentTask(runningTask)
+        setShowSidebar(true)
+      }
+    }).catch(() => {})
+  }, [datasetId, refetchTaskList])
+
+  // Poll task progress when running
+  useEffect(() => {
+    if (!currentTask || currentTask.status !== 'running') {
+      if (taskPollRef.current) {
+        clearInterval(taskPollRef.current)
+        taskPollRef.current = null
+      }
+      return
+    }
+
+    taskPollRef.current = setInterval(async () => {
+      try {
+        const progress = await getDetectionTaskProgress(datasetId, currentTask.id)
+        setCurrentTask(progress.task)
+        setTaskFiles(progress.files)
+
+        if (progress.task.status !== 'running') {
+          if (taskPollRef.current) {
+            clearInterval(taskPollRef.current)
+            taskPollRef.current = null
+          }
+          setLocalIsDetecting(false)
+          refetchTaskList()
+          if (progress.task.status === 'completed') {
+            toast.success(t('sensitiveDetection.detectCompleted', {
+              ns: 'datasetDocuments',
+              updated: progress.task.completed_files,
+              failed: progress.task.failed_files,
+            }))
+          }
+          else if (progress.task.status === 'failed') {
+            toast.error(t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' }))
+          }
+        }
+      }
+      catch {
+        if (taskPollRef.current) {
+          clearInterval(taskPollRef.current)
+          taskPollRef.current = null
+        }
+        setLocalIsDetecting(false)
+      }
+    }, TASK_POLL_INTERVAL)
+
+    return () => {
+      if (taskPollRef.current) {
+        clearInterval(taskPollRef.current)
+        taskPollRef.current = null
+      }
+    }
+    // eslint-disable-next-line react/exhaustive-deps
+  }, [currentTask?.status, currentTask?.id, datasetId, refetchTaskList, setLocalIsDetecting, t])
 
   // Resizable left panel
   const RESIZE_STORAGE_KEY = 'sensitive-detection-left-panel-width'
@@ -146,7 +246,7 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     }
   }, [])
 
-  const applyStageBatch = useCallback((paths: string[], stage: LocalFileStage) => {
+  const _applyStageBatch = useCallback((paths: string[], stage: LocalFileStage) => {
     setFileStage((prev) => {
       const next = { ...prev }
       paths.forEach(p => (next[p] = stage))
@@ -154,7 +254,7 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     })
   }, [])
 
-  const applyStageSingle = useCallback((path: string, stage: LocalFileStage) => {
+  const _applyStageSingle = useCallback((path: string, stage: LocalFileStage) => {
     setFileStage(prev => ({ ...prev, [path]: stage }))
   }, [])
 
@@ -196,12 +296,12 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
 
   const invalidDocumentList = useInvalidDocumentList(datasetId)
 
-  const { data: summaryRes, isFetching: isSummaryFetching, refetch: refetchSummary } = useQuery({
+  const { data: summaryRes, isFetching: isSummaryFetching } = useQuery({
     queryKey: ['sensitiveEntitiesSummary', datasetId],
     queryFn: () => fetchSensitiveEntitiesSummary(datasetId),
   })
 
-  const handleUpdate = useCallback(() => {
+  const _handleUpdate = useCallback(() => {
     invalidDocumentList()
   }, [invalidDocumentList])
 
@@ -209,99 +309,142 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     router.push(`/datasets/${datasetId}/documents/${documentId}`)
   }, [datasetId, router])
 
-  // -------------------------- Local mode batch detect ---------------------
-  const currentBatchRef = useRef<{
-    byIndex: Map<number, string>
-    active: boolean
-  }>({ byIndex: new Map(), active: false })
+  // -------------------------- Task create & run ----------------------------
 
-  const handleLocalBatchDetect = useCallback(async () => {
+  const handleOpenCreateTask = useCallback(() => {
     if (selectedPaths.length === 0) {
       toast.error(t('sensitiveDetection.selectDocuments', { ns: 'datasetDocuments' }))
       return
     }
-    setLocalIsDetecting(true)
-    applyStageBatch(selectedPaths, 'pending')
+    setNewTaskName(`检测任务 ${new Date().toLocaleString()}`)
+    setNewTaskDesc('')
+    setCreateTaskLoadingFalse()
+    setShowCreateTaskDialog(true)
+  }, [selectedPaths, t, setCreateTaskLoadingFalse])
 
-    const orderedPaths = [...selectedPaths]
-    const idxToPath = new Map<number, string>()
-    orderedPaths.forEach((p, i) => idxToPath.set(i + 1, p))
-    currentBatchRef.current = { byIndex: idxToPath, active: true }
-
-    try {
-      await batchDetectLocalSaveStream(
-        datasetId,
-        orderedPaths,
-        (event: LocalBatchDetectStreamEvent) => {
-          const { current_doc } = 'current_doc' in event ? event : { current_doc: 0 }
-          const path = idxToPath.get(current_doc)
-
-          if (event.event === 'upload_progress') {
-            if (path)
-              applyStageSingle(path, event.stage === 'uploading' ? 'uploading' : 'indexing')
-          }
-          else if (event.event === 'document_start') {
-            if (path) {
-              applyStageSingle(path, 'detecting')
-              if (event.document_id) {
-                setLocalPathToDocumentId(prev => ({ ...prev, [path]: event.document_id }))
-              }
-            }
-          }
-          else if (event.event === 'document_id_mapping') {
-            setLocalPathToDocumentId(prev => ({ ...prev, [event.path]: event.document_id }))
-          }
-          else if (event.event === 'done') {
-            if (path) {
-              if (event.failed >= 0 && event.failed > event.total) {
-                applyStageSingle(path, 'failed')
-              }
-              else {
-                applyStageSingle(path, 'detected')
-              }
-            }
-          }
-          else if (event.event === 'batch_done') {
-            currentBatchRef.current.active = false
-            toast.success(
-              t('sensitiveDetection.detectCompleted', {
-                ns: 'datasetDocuments',
-                updated: event.total_updated,
-                failed: event.total_failed,
-              }),
-            )
-            handleUpdate()
-            refetchSummary()
-          }
-        },
-      )
+  const handleConfirmCreateTask = useCallback(async () => {
+    if (!newTaskName.trim()) {
+      toast.error(t('sensitiveDetection.taskNameRequired', { ns: 'datasetDocuments' }))
+      return
     }
-    catch (e) {
-      const err = e as unknown as { message?: string }
-      toast.error(err?.message || t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' }))
-      setFileStage((prev) => {
-        const next = { ...prev }
-        orderedPaths.forEach((p) => {
-          if (next[p] === 'pending' || next[p] === 'uploading' || next[p] === 'indexing' || next[p] === 'detecting')
-            next[p] = 'failed'
-        })
-        return next
+    if (selectedPaths.length === 0) {
+      toast.error(t('sensitiveDetection.selectDocuments', { ns: 'datasetDocuments' }))
+      return
+    }
+
+    setCreateTaskLoadingTrue()
+    try {
+      const task = await createDetectionTask(datasetId, {
+        name: newTaskName.trim(),
+        description: newTaskDesc.trim() || undefined,
+        file_paths: selectedPaths,
       })
+
+      setCurrentTask(task)
+      setTaskList((prev) => {
+        const prevArray = Array.isArray(prev) ? prev : []
+        return [task, ...prevArray]
+      })
+      setShowCreateTaskDialog(false)
+      setNewTaskName('')
+      setNewTaskDesc('')
+      setShowSidebar(true)
+      toast.success(t('sensitiveDetection.taskCreated', { ns: 'datasetDocuments' }))
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || t('sensitiveDetection.createTaskFailed', { ns: 'datasetDocuments' }))
     }
     finally {
-      currentBatchRef.current.active = false
+      setCreateTaskLoadingFalse()
+    }
+  }, [datasetId, newTaskName, newTaskDesc, selectedPaths, t, setCreateTaskLoadingTrue, setCreateTaskLoadingFalse])
+
+  const handleRunTask = useCallback(async () => {
+    if (!currentTask) {
+      toast.error(t('sensitiveDetection.noTask', { ns: 'datasetDocuments' }))
+      return
+    }
+
+    setLocalIsDetecting(true)
+
+    // Clear existing file stage for the task files
+    setFileStage({})
+
+    try {
+      const updatedTask = await runDetectionTask(datasetId, currentTask.id)
+      setCurrentTask(updatedTask)
+      setTaskList(prev => Array.isArray(prev) ? prev.map(tk => tk.id === updatedTask.id ? updatedTask : tk) : [])
+      toast.success(t('sensitiveDetection.taskStarted', { ns: 'datasetDocuments' }))
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || t('sensitiveDetection.taskStartFailed', { ns: 'datasetDocuments' }))
       setLocalIsDetecting(false)
     }
-  }, [
-    datasetId,
-    selectedPaths,
-    t,
-    setLocalIsDetecting,
-    applyStageBatch,
-    applyStageSingle,
-    handleUpdate,
-    refetchSummary,
-  ])
+  }, [currentTask, datasetId, t, setLocalIsDetecting])
+
+  const handleStopTask = useCallback(async () => {
+    if (!currentTask)
+      return
+    try {
+      const updatedTask = await stopDetectionTask(datasetId, currentTask.id)
+      setCurrentTask(updatedTask)
+      setTaskList(prev => Array.isArray(prev) ? prev.map(tk => tk.id === updatedTask.id ? updatedTask : tk) : [])
+      if (taskPollRef.current) {
+        clearInterval(taskPollRef.current)
+        taskPollRef.current = null
+      }
+      setLocalIsDetecting(false)
+      toast.success(t('sensitiveDetection.taskStopped', { ns: 'datasetDocuments' }))
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || t('sensitiveDetection.stopTaskFailed', { ns: 'datasetDocuments' }))
+    }
+  }, [currentTask, datasetId, t, setLocalIsDetecting])
+
+  // Legacy direct detect (creates task automatically then runs)
+  const _handleLocalBatchDetect = useCallback(async () => {
+    if (selectedPaths.length === 0) {
+      toast.error(t('sensitiveDetection.selectDocuments', { ns: 'datasetDocuments' }))
+      return
+    }
+
+    // If no current task, create one automatically
+    if (!currentTask) {
+      try {
+        const task = await createDetectionTask(datasetId, {
+          name: `快速检测 ${new Date().toLocaleString()}`,
+          file_paths: selectedPaths,
+        })
+        setCurrentTask(task)
+        setTaskList((prev) => {
+          const prevArray = Array.isArray(prev) ? prev : []
+          return [task, ...prevArray]
+        })
+        setShowSidebar(true)
+
+        // Now run the task
+        setLocalIsDetecting(true)
+        try {
+          const updatedTask = await runDetectionTask(datasetId, task.id)
+          setCurrentTask(updatedTask)
+          setTaskList(prev => Array.isArray(prev) ? prev.map(tk => tk.id === updatedTask.id ? updatedTask : tk) : [])
+        }
+        catch (e: unknown) {
+          toast.error((e as Error)?.message || t('sensitiveDetection.taskStartFailed', { ns: 'datasetDocuments' }))
+          setLocalIsDetecting(false)
+        }
+      }
+      catch (e: unknown) {
+        toast.error((e as Error)?.message || t('sensitiveDetection.createTaskFailed', { ns: 'datasetDocuments' }))
+      }
+      return
+    }
+
+    // If task already exists, just run it
+    if (currentTask.status === 'pending' || currentTask.status === 'failed' || currentTask.status === 'interrupted') {
+      handleRunTask()
+    }
+  }, [selectedPaths, t, currentTask, datasetId, handleRunTask, setLocalIsDetecting])
 
   // -------------------------- Render --------------------------------------
   const renderLocalContent = () => {
@@ -355,7 +498,7 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
           className="group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center transition-[width] duration-100 hover:w-1.5"
           onMouseDown={handleResizeStart}
         >
-          <div className="group-hover:bg-border-accent absolute inset-y-0 left-0 w-px bg-divider-regular transition-colors" />
+          <div className="absolute inset-y-0 left-0 w-px bg-divider-regular transition-colors group-hover:bg-state-accent-hover-alt" />
         </div>
 
         <div className="flex h-full min-h-0 min-w-0 grow flex-col px-3 py-3">
@@ -391,15 +534,20 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
   return (
     <div className="flex h-full flex-col">
       <LocalFileHeader
-        onBatchDetect={handleLocalBatchDetect}
+        onCreateTask={handleOpenCreateTask}
         isDetecting={localIsDetectingFlag}
         selectedCount={selectedPaths.length}
         embeddingAvailable={embeddingAvailable}
         showSidebar={showSidebar}
         onToggleSidebar={() => setShowSidebar(!showSidebar)}
       />
-      {summaryRes && !isSummaryFetching && (
-        <SensitiveDetectionSummary summary={summaryRes} />
+      {summaryRes && !isSummaryFetching && summaryRes.entity_type_distribution !== undefined && (
+        <ErrorBoundary
+          customTitle="摘要渲染错误"
+          customMessage="敏感实体摘要渲染时发生了错误。"
+        >
+          <SensitiveDetectionSummary summary={summaryRes} />
+        </ErrorBoundary>
       )}
       <div className="flex h-0 grow flex-row px-6 pt-4">
         <div className="flex min-h-0 min-w-0 grow flex-col pr-3">
@@ -412,22 +560,89 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
           isMobile={isMobile}
           panelClassName="justify-start!"
         >
-          {summaryRes && !isSummaryFetching
-            ? (
-                <DetectionSidebar
-                  className="mt-3"
-                  summary={summaryRes}
-                />
-              )
-            : (
-                <div className="mt-3 w-[320px] shrink-0 rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4">
-                  <div className="text-sm text-text-tertiary">
-                    {t('sensitiveDetection.noEntities', { ns: 'datasetDocuments' })}
-                  </div>
-                </div>
-              )}
+          <ErrorBoundary
+            showDetails
+            customTitle="侧边栏渲染错误"
+            customMessage="检测任务侧边栏渲染时发生了错误，请查看详情或重试。"
+          >
+            <DetectionSidebar
+              className="mt-3"
+              task={currentTask}
+              files={taskFiles}
+              datasetId={datasetId}
+              onRunTask={handleRunTask}
+              onStopTask={handleStopTask}
+              isRunning={localIsDetectingFlag}
+            />
+          </ErrorBoundary>
         </FloatRightContainer>
       </div>
+
+      {/* Create Task Dialog */}
+      <Dialog
+        open={showCreateTaskDialog}
+        onOpenChange={(open) => {
+          if (!open)
+            setShowCreateTaskDialog(false)
+        }}
+      >
+        <DialogContent className="w-full max-w-[480px]! overflow-hidden! border-none text-left align-middle">
+          <DialogTitle className="title-2xl-semi-bold text-text-primary">
+            {t('sensitiveDetection.createTaskTitle', { ns: 'datasetDocuments' })}
+          </DialogTitle>
+          <div className="mt-6 space-y-4">
+            <div>
+              <div className="mb-1 text-sm text-text-secondary">
+                {t('sensitiveDetection.taskName', { ns: 'datasetDocuments' })}
+                <span className="text-text-destructive"> *</span>
+              </div>
+              <Input
+                value={newTaskName}
+                onChange={e => setNewTaskName(e.target.value)}
+                placeholder={t('sensitiveDetection.taskNamePlaceholder', { ns: 'datasetDocuments' })}
+              />
+            </div>
+            <div>
+              <div className="mb-1 text-sm text-text-secondary">
+                {t('sensitiveDetection.taskDesc', { ns: 'datasetDocuments' })}
+              </div>
+              <Textarea
+                value={newTaskDesc}
+                onValueChange={(value) => {
+                  setNewTaskDesc(value)
+                }}
+                className="resize-none"
+                rows={3}
+                placeholder={t('sensitiveDetection.taskDescPlaceholder', { ns: 'datasetDocuments' })}
+              />
+            </div>
+            <div className="text-xs text-text-tertiary">
+              {t('sensitiveDetection.taskFileCount', { ns: 'datasetDocuments' })}
+              :
+              {' '}
+              <span className="font-medium text-text-primary">{selectedPaths.length}</span>
+              {' '}
+              {t('sensitiveDetection.files', { ns: 'datasetDocuments' })}
+            </div>
+          </div>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => setShowCreateTaskDialog(false)}
+              disabled={createTaskLoading}
+            >
+              {t('operation.cancel', { ns: 'common' })}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={handleConfirmCreateTask}
+              loading={createTaskLoading}
+            >
+              {t('sensitiveDetection.confirmCreateTask', { ns: 'datasetDocuments' })}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

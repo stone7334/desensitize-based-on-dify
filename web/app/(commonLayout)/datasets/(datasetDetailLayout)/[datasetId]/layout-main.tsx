@@ -11,6 +11,8 @@ import {
   RiFocus2Line,
   RiShieldKeyholeFill,
   RiShieldKeyholeLine,
+  RiTaskFill,
+  RiTaskLine,
 } from '@remixicon/react'
 import * as React from 'react'
 import { useEffect, useMemo, useState } from 'react'
@@ -56,10 +58,14 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
   const pathname = usePathname()
   const hideSideBar = pathname.endsWith('documents/create') || pathname.endsWith('documents/create-from-pipeline')
   const isPipelineCanvas = pathname.endsWith('/pipeline')
-  const workflowCanvasMaximize = localStorage.getItem('workflow-canvas-maximize') === 'true'
-  const [hideHeader, setHideHeader] = useState(workflowCanvasMaximize)
+  const [hideHeader, setHideHeader] = useState(() => {
+    if (typeof localStorage === 'undefined')
+      return false
+    return localStorage.getItem('workflow-canvas-maximize') === 'true'
+  })
   const { eventEmitter } = useEventEmitterContextContext()
 
+  // eslint-disable-next-line ts/no-explicit-any
   eventEmitter?.useSubscription((v: any) => {
     if (v?.type === 'workflow-canvas-maximize')
       setHideHeader(v.payload)
@@ -92,6 +98,13 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
         icon: RiShieldKeyholeLine,
         selectedIcon: RiShieldKeyholeFill,
         disabled: isButtonDisabledWithPipeline,
+      },
+      {
+        name: t('datasetMenus.detectionTaskManagement', { ns: 'common' }),
+        href: `/datasets/${datasetId}/detectionTasks`,
+        icon: RiTaskLine,
+        selectedIcon: RiTaskFill,
+        disabled: false,
       },
       {
         name: t('datasetMenus.hitTesting', { ns: 'common' }),

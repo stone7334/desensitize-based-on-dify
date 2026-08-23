@@ -1,76 +1,249 @@
 'use client'
+import type { TFunction } from 'i18next'
 import type { FC } from 'react'
-import type { SensitiveEntitiesSummaryResponse } from '@/service/knowledge/sensitive-detection'
+import type { DetectionTask, DetectionTaskFile } from '@/service/knowledge/detection-tasks'
+import { Button } from '@langgenius/dify-ui/button'
 import { useTranslation } from 'react-i18next'
+import { useRouter } from '@/next/navigation'
 
 type DetectionSidebarProps = {
-  summary: SensitiveEntitiesSummaryResponse
+  task: DetectionTask | null
+  files: DetectionTaskFile[]
+  datasetId: string
+  onRunTask: () => void
+  onStopTask: () => void
+  isRunning: boolean
   className?: string
 }
 
+const statusDot = (status: string) => {
+  switch (status) {
+    case 'completed':
+    case 'detected':
+      return <span className="size-1.5 rounded-full bg-util-colors-green-green-500" />
+    case 'failed':
+      return <span className="size-1.5 rounded-full bg-util-colors-red-red-500" />
+    case 'running':
+    case 'detecting':
+      return <span className="size-1.5 animate-pulse rounded-full bg-text-accent" />
+    case 'uploading':
+    case 'indexing':
+      return <span className="size-1.5 rounded-full bg-text-tertiary" />
+    default:
+      return <span className="size-1.5 rounded-full bg-text-tertiary" />
+  }
+}
+
+const statusLabel = (status: string, t: TFunction) => {
+  const map: Record<string, string> = {
+    pending: t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' }),
+    uploading: t('sensitiveDetection.localFile.statusUploading', { ns: 'datasetDocuments' }),
+    indexing: t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' }),
+    detecting: t('sensitiveDetection.statusDetecting', { ns: 'datasetDocuments' }),
+    detected: t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' }),
+    completed: t('sensitiveDetection.taskStatus.completed', { ns: 'datasetDocuments' }),
+    failed: t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' }),
+    running: t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' }),
+    interrupted: t('sensitiveDetection.taskStatus.interrupted', { ns: 'datasetDocuments' }),
+  }
+  return map[status] ?? status
+}
+
 const DetectionSidebar: FC<DetectionSidebarProps> = ({
-  summary,
+  task,
+  files,
+  datasetId,
+  onRunTask,
+  onStopTask,
+  isRunning,
   className,
 }) => {
   const { t } = useTranslation()
+  const router = useRouter()
 
-  const {
-    hit_count,
-    entity_type_distribution,
-  } = summary
+  const handleViewDetail = () => {
+    router.push(`/datasets/${datasetId}/detectionTasks`)
+  }
 
-  const maxCount = entity_type_distribution.length > 0
-    ? Math.max(...entity_type_distribution.map(e => e.count))
+  const hasTask = !!task
+  const taskName = task?.name ?? ''
+  const taskStatus = task?.status ?? 'pending'
+  const taskDescription = task?.description ?? ''
+  const currentFileName = task?.current_file_name ?? ''
+  const isTaskRunning = taskStatus === 'running'
+  const totalFiles = task?.total_files ?? 0
+  const currentFileIndex = task?.current_file_index ?? 0
+  const currentChunkIndex = task?.current_chunk_index ?? 0
+  const currentChunkTotal = task?.current_chunk_total ?? 0
+  const completedFiles = task?.completed_files ?? 0
+  const progressPercent = totalFiles > 0
+    ? Math.round((currentFileIndex / totalFiles) * 100)
     : 0
 
   return (
     <div className={`flex h-full min-h-0 w-[320px] shrink-0 flex-col gap-y-3 overflow-y-auto pr-2 ${className || ''}`}>
-      <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
-        <div className="mb-3 flex items-center justify-between">
-          <div className="text-sm font-semibold text-text-primary">
-            {t('sensitiveDetection.entityTypeDistribution', { ns: 'datasetDocuments' })}
+      {hasTask && (
+        <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="text-sm font-semibold text-text-primary">
+              {taskName}
+            </div>
+            <div className="flex items-center gap-1">
+              {isTaskRunning && <span className="size-1.5 animate-pulse rounded-full bg-text-accent" />}
+              <span className="system-xs-medium text-text-tertiary">
+                {statusLabel(taskStatus, t)}
+              </span>
+            </div>
           </div>
-          <span className="rounded bg-black/5 px-1.5 py-0.5 system-xs-medium text-text-tertiary">
-            {t('sensitiveDetection.totalEntities', { ns: 'datasetDocuments' })}
-            :
-            {hit_count}
-          </span>
-        </div>
-        {entity_type_distribution.length === 0
-          ? (
-              <div className="text-xs text-text-tertiary">
-                {t('sensitiveDetection.noEntities', { ns: 'datasetDocuments' })}
-              </div>
-            )
-          : (
-              <div className="space-y-2">
-                {entity_type_distribution.map((item) => {
-                  const percentage = hit_count > 0 ? Math.round((item.count / hit_count) * 100) : 0
-                  const barWidth = maxCount > 0 ? (item.count / maxCount) * 100 : 0
-                  return (
-                    <div key={item.entity_type}>
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-text-secondary">{item.entity_type}</span>
-                        <span className="text-text-tertiary">
-                          {item.count}
-                          {' '}
-                          (
-                          {percentage}
-                          %)
-                        </span>
-                      </div>
-                      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/20">
-                        <div
-                          className="h-full rounded-full bg-util-colors-blue-blue-500"
-                          style={{ width: `${barWidth}%` }}
-                        />
-                      </div>
-                    </div>
-                  )
-                })}
+
+          {taskDescription && (
+            <div className="mb-3 line-clamp-2 text-xs text-text-tertiary">
+              {taskDescription}
+            </div>
+          )}
+
+          {/* Progress */}
+          <div className="mb-3 space-y-2">
+            {totalFiles > 0 && (
+              <div>
+                <div className="flex items-center justify-between text-xs text-text-tertiary">
+                  <span>
+                    {t('sensitiveDetection.progressFile', { ns: 'datasetDocuments' })}
+                    :
+                    {' '}
+                    {isTaskRunning
+                      ? `${currentFileIndex + 1}/${totalFiles}`
+                      : `${completedFiles}/${totalFiles}`}
+                  </span>
+                  <span className="text-text-tertiary">
+                    {progressPercent}
+                    %
+                  </span>
+                </div>
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/20">
+                  <div
+                    className="h-full rounded-full bg-util-colors-blue-blue-500 transition-all duration-300"
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
               </div>
             )}
-      </div>
+
+            {isTaskRunning && currentChunkTotal > 0 && (
+              <div>
+                <div className="flex items-center justify-between text-xs text-text-tertiary">
+                  <span>
+                    {t('sensitiveDetection.progressChunk', { ns: 'datasetDocuments' })}
+                    :
+                    {' '}
+                    {currentChunkIndex}
+                    /
+                    {currentChunkTotal}
+                  </span>
+                </div>
+                <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
+                  <div
+                    className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
+                    style={{ width: `${currentChunkTotal > 0 ? (currentChunkIndex / currentChunkTotal) * 100 : 0}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {isTaskRunning && currentFileName && (
+              <div className="text-xs text-text-secondary">
+                {t('sensitiveDetection.currentFile', { ns: 'datasetDocuments' })}
+                :
+                {' '}
+                <span className="truncate text-text-primary">{currentFileName}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Action buttons */}
+          <div className="flex items-center gap-2">
+            {!isTaskRunning
+              ? (
+                  <Button
+                    variant="primary"
+                    size="small"
+                    onClick={onRunTask}
+                    disabled={isRunning}
+                    loading={isRunning}
+                    className="flex-1"
+                  >
+                    {t('sensitiveDetection.batchDetect', { ns: 'datasetDocuments' })}
+                  </Button>
+                )
+              : (
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    onClick={onStopTask}
+                    className="flex-1"
+                  >
+                    {t('sensitiveDetection.stopTask', { ns: 'datasetDocuments' })}
+                  </Button>
+                )}
+            <Button
+              variant="ghost"
+              size="small"
+              onClick={handleViewDetail}
+            >
+              {t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {hasTask && files.length > 0 && (
+        <div className="rounded-xl bg-components-panel-bg p-3">
+          <div className="mb-2 text-xs font-medium text-text-tertiary">
+            {t('sensitiveDetection.taskFiles', { ns: 'datasetDocuments' })}
+            (
+            {files.length}
+            )
+          </div>
+          <div className="max-h-[400px] space-y-1.5 overflow-y-auto pr-1">
+            {files.map(file => (
+              <div
+                key={file.id}
+                className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-state-base-hover"
+              >
+                <div className="shrink-0">
+                  {statusDot(file.status)}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs text-text-primary" title={file.file_name}>
+                    {file.file_name}
+                  </div>
+                  <div className="text-[10px] text-text-tertiary">
+                    {statusLabel(file.status, t)}
+                    {file.document_id && (
+                      <span className="ml-1 text-util-colors-blue-blue-500">
+                        ·
+                        {' '}
+                        {t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!hasTask && (
+        <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4">
+          <div className="text-sm text-text-tertiary">
+            {t('sensitiveDetection.noTask', { ns: 'datasetDocuments' })}
+          </div>
+          <div className="mt-2 text-xs text-text-tertiary">
+            {t('sensitiveDetection.createTaskHint', { ns: 'datasetDocuments' })}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

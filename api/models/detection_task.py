@@ -1,0 +1,189 @@
+"""Detection task models for batch sensitive-information detection.
+
+These tables persist detection task state so that long-running batch
+operations can be tracked across page refreshes and resumed later.
+
+Two tables:
+- ``datasets_detection_tasks``: one row per batch detection task,
+  scoped by ``(tenant_id, dataset_id)``.
+- ``datasets_detection_task_files``: one row per file within a task,
+  tracking per-file progress (upload → index → detect → done).
+
+The Celery task in ``tasks/detection_task.py`` iterates over the task
+files, updates both tables' progress columns, and marks the task as
+``completed`` or ``failed`` on finish.
+
+Note on field ordering: Python dataclasses require that fields without
+defaults precede fields with defaults.  ``MappedAsDataclass`` (used
+via ``TypeBase``) enforces this rule on the ORM-mapped fields, so the
+non-default fields (``tenant_id``, ``dataset_id``, ``name``,
+``created_by``) are listed first and every subsequent column supplies
+either a ``default`` or is marked ``init=False``.
+"""
+
+from datetime import datetime
+
+import sqlalchemy as sa
+from sqlalchemy import DateTime, func
+from sqlalchemy.orm import Mapped, mapped_column
+
+from libs.uuid_utils import uuidv7
+
+from .base import TypeBase
+from .types import LongText, StringUUID
+
+# --- Status constants ---------------------------------------------------
+
+
+class TaskStatus:
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
+
+
+class TaskFileStatus:
+    PENDING = "pending"
+    UPLOADING = "uploading"
+    INDEXING = "indexing"
+    DETECTING = "detecting"
+    DETECTED = "detected"
+    FAILED = "failed"
+
+
+# --- Models --------------------------------------------------------------
+
+
+class DetectionTask(TypeBase):
+    """A batch sensitive-information detection task.
+
+    Created when the user clicks "建立检测任务" on the local-file
+    browse page.  Files are attached via :class:`DetectionTaskFile`.
+    The task is executed asynchronously by a Celery task which
+    updates progress columns (``current_file_index``,
+    ``current_chunk_index``, etc.) so the frontend can poll status.
+    """
+
+    __tablename__ = "datasets_detection_tasks"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="detection_task_pkey"),
+        sa.Index("detection_task_tenant_idx", "tenant_id"),
+        sa.Index("detection_task_dataset_idx", "dataset_id"),
+        sa.Index("detection_task_status_idx", "status"),
+    )
+
+    # Non-default fields first (required by MappedAsDataclass)
+    id: Mapped[str] = mapped_column(
+        StringUUID,
+        primary_key=True,
+        init=False,
+        insert_default=lambda: str(uuidv7()),
+        default_factory=lambda: str(uuidv7()),
+    )
+    tenant_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
+    dataset_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
+    name: Mapped[str] = mapped_column(sa.String(255), nullable=False)
+    created_by: Mapped[str] = mapped_column(StringUUID, nullable=False)
+
+    # Default-initialised fields follow
+    description: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
+    status: Mapped[str] = mapped_column(
+        sa.String(50),
+        nullable=False,
+        server_default=sa.text("'pending'"),
+        default=TaskStatus.PENDING,
+    )
+    mode: Mapped[str] = mapped_column(
+        sa.String(20),
+        nullable=False,
+        server_default=sa.text("'1'"),
+        default="1",
+    )
+    total_files: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    completed_files: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    failed_files: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    current_file_index: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    current_file_name: Mapped[str | None] = mapped_column(
+        sa.String(500), nullable=True, default=None
+    )
+    current_chunk_index: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    current_chunk_total: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp(), init=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+        init=False,
+    )
+
+
+class DetectionTaskFile(TypeBase):
+    """A single file within a :class:`DetectionTask`.
+
+    Tracks per-file status from upload through detection.  When
+    detection completes successfully the ``document_id`` column is
+    populated so the frontend can jump to the document detail page.
+    """
+
+    __tablename__ = "datasets_detection_task_files"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="detection_task_file_pkey"),
+        sa.Index("detection_task_file_task_idx", "task_id"),
+        sa.Index("detection_task_file_tenant_idx", "tenant_id"),
+        sa.Index("detection_task_file_dataset_idx", "dataset_id"),
+        sa.Index("detection_task_file_status_idx", "status"),
+    )
+
+    # Non-default fields first (required by MappedAsDataclass)
+    id: Mapped[str] = mapped_column(
+        StringUUID,
+        primary_key=True,
+        init=False,
+        insert_default=lambda: str(uuidv7()),
+        default_factory=lambda: str(uuidv7()),
+    )
+    task_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
+    tenant_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
+    dataset_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
+    file_path: Mapped[str] = mapped_column(LongText, nullable=False)
+    file_name: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+
+    # Default-initialised fields follow
+    file_size: Mapped[int | None] = mapped_column(sa.Integer, nullable=True, default=None)
+    char_count: Mapped[int | None] = mapped_column(sa.Integer, nullable=True, default=None)
+    status: Mapped[str] = mapped_column(
+        sa.String(50),
+        nullable=False,
+        server_default=sa.text("'pending'"),
+        default=TaskFileStatus.PENDING,
+    )
+    document_id: Mapped[str | None] = mapped_column(StringUUID, nullable=True, default=None)
+    error_message: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
+    uploaded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    detected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp(), init=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+        init=False,
+    )

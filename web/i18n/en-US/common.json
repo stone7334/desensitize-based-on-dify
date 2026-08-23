@@ -151,6 +151,7 @@
   "dataSource.website.inactive": "Inactive",
   "dataSource.website.title": "Website",
   "dataSource.website.with": "With",
+  "datasetMenus.detectionTaskManagement": "Detection Tasks",
   "datasetMenus.documentUploadCheck": "Upload & Detect",
   "datasetMenus.documents": "Documents",
   "datasetMenus.emptyTip": "This Knowledge has not been integrated within any application. Please refer to the document for guidance.",

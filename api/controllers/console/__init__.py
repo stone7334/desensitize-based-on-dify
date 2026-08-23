@@ -121,7 +121,7 @@ from .explore import (
 )
 
 # Import raner controllers
-from .raner import ner
+from .raner import detection_tasks, ner
 from .socketio import workflow as socketio_workflow
 
 # Import tag controllers
@@ -173,6 +173,7 @@ __all__ = [
     "datasets_segments",
     "datasource_auth",
     "datasource_content_preview",
+    "detection_tasks",
     "email_register",
     "endpoint",
     "extension",

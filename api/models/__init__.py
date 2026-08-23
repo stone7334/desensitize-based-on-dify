@@ -45,6 +45,7 @@ from .dataset import (
     TidbAuthBinding,
     Whitelist,
 )
+from .detection_task import DetectionTask, DetectionTaskFile, TaskFileStatus, TaskStatus
 from .enums import (
     AppTriggerStatus,
     AppTriggerType,
@@ -181,6 +182,8 @@ __all__ = [
     "DatasetRetrieverResource",
     "DatasourceOauthParamConfig",
     "DatasourceProvider",
+    "DetectionTask",
+    "DetectionTaskFile",
     "DifySetup",
     "Document",
     "DocumentSegment",
@@ -217,6 +220,8 @@ __all__ = [
     "Site",
     "Tag",
     "TagBinding",
+    "TaskFileStatus",
+    "TaskStatus",
     "Tenant",
     "TenantAccountJoin",
     "TenantAccountRole",
