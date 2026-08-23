@@ -20,6 +20,7 @@ import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
 import { useRouter } from '@/next/navigation'
 import {
   createDetectionTask,
+  getDetectionTask,
   getDetectionTaskProgress,
   listDetectionTasks,
   runDetectionTask,
@@ -116,14 +117,26 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
   })
 
   useEffect(() => {
-    refetchTaskList().then((res) => {
+    refetchTaskList().then(async (res) => {
       const tasks = res.tasks
       const safeTasks = Array.isArray(tasks) ? tasks : []
       setTaskList(safeTasks)
       const runningTask = safeTasks.find(t => t.status === 'running')
-      if (runningTask) {
-        setCurrentTask(runningTask)
+      const pendingTask = safeTasks.find(t => t.status === 'pending')
+      const targetTask = runningTask || pendingTask
+      if (targetTask) {
+        setCurrentTask(targetTask)
         setShowSidebar(true)
+        // Load task files for pending/running tasks
+        try {
+          const detail = await getDetectionTask(datasetId, targetTask.id)
+          if (detail.files) {
+            setTaskFiles(detail.files)
+          }
+        }
+        catch {
+          // Ignore error, files will be loaded during progress polling
+        }
       }
     }).catch(() => {})
   }, [datasetId, refetchTaskList])
@@ -180,6 +193,14 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     }
     // eslint-disable-next-line react/exhaustive-deps
   }, [currentTask?.status, currentTask?.id, datasetId, refetchTaskList, setLocalIsDetecting, t])
+
+  // Auto-open sidebar when files are selected
+  const handleSelectedPathsChange = useCallback((paths: string[]) => {
+    setSelectedPaths(paths)
+    if (paths.length > 0) {
+      setShowSidebar(true)
+    }
+  }, [setSelectedPaths])
 
   // Resizable left panel
   const RESIZE_STORAGE_KEY = 'sensitive-detection-left-panel-width'
@@ -294,6 +315,19 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
   const localFiles: LocalFileInfo[] = useMemo(() => localRes?.files.data ?? [], [localRes])
   const localTotal = localRes?.files.total ?? 0
 
+  const selectedFileDetails = useMemo(() => {
+    if (selectedPaths.length === 0)
+      return []
+    const pathMap = new Map(localFiles.map(f => [f.absolute_path, f]))
+    return selectedPaths.map((path) => {
+      const file = pathMap.get(path)
+      if (file)
+        return { name: file.name, path }
+      const parts = path.replace(/\\/g, '/').split('/')
+      return { name: parts[parts.length - 1] || path, path }
+    })
+  }, [selectedPaths, localFiles])
+
   const invalidDocumentList = useInvalidDocumentList(datasetId)
 
   const { data: summaryRes, isFetching: isSummaryFetching } = useQuery({
@@ -349,6 +383,18 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
       setNewTaskName('')
       setNewTaskDesc('')
       setShowSidebar(true)
+
+      // Load task files immediately after creation
+      try {
+        const detail = await getDetectionTask(datasetId, task.id)
+        if (detail.files) {
+          setTaskFiles(detail.files)
+        }
+      }
+      catch {
+        // Ignore error
+      }
+
       toast.success(t('sensitiveDetection.taskCreated', { ns: 'datasetDocuments' }))
     }
     catch (e: unknown) {
@@ -421,6 +467,17 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
           return [task, ...prevArray]
         })
         setShowSidebar(true)
+
+        // Load task files immediately
+        try {
+          const detail = await getDetectionTask(datasetId, task.id)
+          if (detail.files) {
+            setTaskFiles(detail.files)
+          }
+        }
+        catch {
+          // Ignore error
+        }
 
         // Now run the task
         setLocalIsDetecting(true)
@@ -512,7 +569,7 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
                 <LocalFileList
                   files={localFiles}
                   selectedPaths={selectedPaths}
-                  onSelectedPathsChange={setSelectedPaths}
+                  onSelectedPathsChange={handleSelectedPathsChange}
                   pagination={{
                     total: localTotal,
                     current: localCurrPage,
@@ -574,6 +631,7 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
               onRunTask={handleRunTask}
               onStopTask={handleStopTask}
               isRunning={localIsDetectingFlag}
+              selectedFiles={selectedFileDetails}
             />
           </ErrorBoundary>
         </FloatRightContainer>
@@ -624,6 +682,9 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
               <span className="font-medium text-text-primary">{selectedPaths.length}</span>
               {' '}
               {t('sensitiveDetection.files', { ns: 'datasetDocuments' })}
+            </div>
+            <div className="text-[11px] leading-relaxed text-text-destructive">
+              {t('sensitiveDetection.createTaskWarning', { ns: 'datasetDocuments' })}
             </div>
           </div>
           <div className="mt-6 flex justify-end gap-2">

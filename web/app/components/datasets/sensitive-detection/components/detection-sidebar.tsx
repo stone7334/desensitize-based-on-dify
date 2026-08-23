@@ -6,6 +6,11 @@ import { Button } from '@langgenius/dify-ui/button'
 import { useTranslation } from 'react-i18next'
 import { useRouter } from '@/next/navigation'
 
+type SelectedFileInfo = {
+  name: string
+  path: string
+}
+
 type DetectionSidebarProps = {
   task: DetectionTask | null
   files: DetectionTaskFile[]
@@ -14,6 +19,7 @@ type DetectionSidebarProps = {
   onStopTask: () => void
   isRunning: boolean
   className?: string
+  selectedFiles?: SelectedFileInfo[]
 }
 
 const fileStatusIcon = (status: string, t: TFunction) => {
@@ -75,6 +81,7 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
   onStopTask,
   isRunning,
   className,
+  selectedFiles = [],
 }) => {
   const { t } = useTranslation()
   const router = useRouter()
@@ -265,7 +272,7 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
       )}
 
       {hasTask && files.length > 0 && (
-        <div className="rounded-xl bg-components-panel-bg p-3">
+        <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-3">
           <div className="mb-2 text-xs font-medium text-text-tertiary">
             {t('sensitiveDetection.taskFiles', { ns: 'datasetDocuments' })}
             (
@@ -292,7 +299,40 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
         </div>
       )}
 
-      {!hasTask && (
+      {!hasTask && selectedFiles.length > 0 && (
+        <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <div className="text-xs font-medium text-text-tertiary">
+              {t('sensitiveDetection.selectedFiles', { ns: 'datasetDocuments' })}
+              (
+              {selectedFiles.length}
+              )
+            </div>
+          </div>
+          <div className="max-h-[300px] space-y-1.5 overflow-y-auto pr-1">
+            {selectedFiles.map(file => (
+              <div
+                key={file.path}
+                className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-state-base-hover"
+              >
+                <div className="shrink-0">
+                  <span className="i-heroicons-document-text size-4 text-text-tertiary" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs text-text-primary" title={file.name}>
+                    {file.name}
+                  </div>
+                  <div className="truncate text-[10px] text-text-tertiary" title={file.path}>
+                    {file.path}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!hasTask && selectedFiles.length === 0 && (
         <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4">
           <div className="text-sm text-text-tertiary">
             {t('sensitiveDetection.noTask', { ns: 'datasetDocuments' })}

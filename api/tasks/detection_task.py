@@ -19,6 +19,7 @@ status was set to ``interrupted`` by the stop endpoint and exits
 gracefully if so.
 """
 
+import json
 import logging
 import mimetypes
 import os
@@ -44,9 +45,13 @@ if not _api_dir_in_path:
 # any greenlet runs.
 from celery import shared_task
 from flask import current_app, g
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
+# Pre-import cleanup modules to avoid gevent lazy-import issues
+from core.db.session_factory import session_factory
+from core.rag.index_processor.index_processor_factory import IndexProcessorFactory
 from extensions.ext_database import db
+from extensions.ext_storage import storage
 from internal.memprivacy.memprivacy_infer import (
     _ensure_model_available as _preloaded_ensure_model_available,
 )
@@ -56,13 +61,14 @@ from internal.raner_local.raner_infer import (
 from internal.raner_local.raner_infer import (
     get_all_sensitive_info as _preloaded_get_all_sensitive_info,
 )
-from models.dataset import Dataset, Document, DocumentSegment
+from models.dataset import Dataset, DatasetMetadataBinding, Document, DocumentSegment
 from models.detection_task import (
     DetectionTask,
     DetectionTaskFile,
     TaskFileStatus,
     TaskStatus,
 )
+from models.model import UploadFile
 from services.dataset_service import DocumentService
 from services.file_service import FileService
 
@@ -205,6 +211,135 @@ def _detect_segments_and_update_progress(
     return updated, failed, total, False
 
 
+def _clean_up_old_document_for_file(abs_path: str, dataset_id: str, doc_form: str):
+    """Find and clean old documents for the same local file path.
+
+    Returns the number of old documents cleaned (0 or more).
+    """
+    normalized_path = os.path.normcase(os.path.normpath(abs_path))
+
+    with session_factory.create_session() as session:
+        old_docs = session.scalars(
+            select(Document).where(
+                Document.dataset_id == dataset_id,
+                Document.doc_metadata.isnot(None),
+            )
+        ).all()
+
+        matching_docs = []
+        for doc in old_docs:
+            meta = doc.doc_metadata or {}
+            if meta.get("local_file_path") == normalized_path:
+                matching_docs.append(doc)
+
+    if not matching_docs:
+        return 0
+
+    logger.info("Found %d old documents to clean for file: %s", len(matching_docs), abs_path)
+
+    for old_doc in matching_docs:
+        _clean_up_single_document(old_doc, dataset_id, doc_form)
+
+    return len(matching_docs)
+
+
+def _clean_up_single_document(doc: Document, dataset_id: str, doc_form: str):
+    """Clean all data related to a single document."""
+    document_id = doc.id
+    file_ids = []
+
+    # Collect upload_file_id from data_source_info
+    if doc.data_source_type == "upload_file" and doc.data_source_info:
+        try:
+            info = json.loads(doc.data_source_info)
+            uf_id = info.get("upload_file_id")
+            if uf_id:
+                file_ids.append(uf_id)
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    with session_factory.create_session() as session:
+        # Get segments and their index_node_ids
+        segments = session.scalars(
+            select(DocumentSegment).where(DocumentSegment.document_id == document_id)
+        ).all()
+
+        index_node_ids = [seg.index_node_id for seg in segments if seg.index_node_id]
+        segment_ids = [seg.id for seg in segments]
+
+        # Collect storage keys
+        storage_keys_to_delete = []
+        if file_ids:
+            files = session.scalars(select(UploadFile).where(UploadFile.id.in_(file_ids))).all()
+            storage_keys_to_delete.extend([f.key for f in files if f and f.key])
+
+        # Step 1: Clean vector index
+        if index_node_ids:
+            try:
+                dataset = session.scalar(select(Dataset).where(Dataset.id == dataset_id).limit(1))
+                if dataset:
+                    index_processor = IndexProcessorFactory(doc_form).init_index_processor()
+                    index_processor.clean(
+                        dataset, index_node_ids,
+                        with_keywords=True,
+                        delete_child_chunks=True,
+                        delete_summaries=True,
+                    )
+                    logger.debug("Cleaned vector index for document %s, %d nodes", document_id, len(index_node_ids))
+            except Exception:
+                logger.exception("Failed to clean vector index for document %s", document_id)
+
+    # Step 2: Delete metadata binding
+    try:
+        with session_factory.create_session() as session:
+            session.execute(
+                delete(DatasetMetadataBinding).where(
+                    DatasetMetadataBinding.dataset_id == dataset_id,
+                    DatasetMetadataBinding.document_id == document_id,
+                )
+            )
+            session.commit()
+    except Exception:
+        logger.exception("Failed to delete metadata binding for document %s", document_id)
+
+    # Step 3: Delete DocumentSegment records
+    try:
+        with session_factory.create_session() as session:
+            session.execute(
+                delete(DocumentSegment).where(DocumentSegment.document_id == document_id)
+            )
+            session.commit()
+    except Exception:
+        logger.exception("Failed to delete DocumentSegment for document %s", document_id)
+
+    # Step 4: Delete UploadFile records
+    if file_ids:
+        try:
+            with session_factory.create_session() as session:
+                session.execute(delete(UploadFile).where(UploadFile.id.in_(file_ids)))
+                session.commit()
+        except Exception:
+            logger.exception("Failed to delete UploadFile for document %s", document_id)
+
+    # Step 5: Delete storage files
+    for storage_key in storage_keys_to_delete:
+        try:
+            storage.delete(storage_key)
+        except Exception:
+            logger.exception("Failed to delete storage file, key: %s", storage_key)
+
+    # Step 6: Delete Document record
+    try:
+        with session_factory.create_session() as session:
+            doc_obj = session.scalar(select(Document).where(Document.id == document_id).limit(1))
+            if doc_obj:
+                session.delete(doc_obj)
+                session.commit()
+                logger.info("Cleaned old document %s", document_id)
+    except Exception:
+        logger.exception("Failed to delete document %s", document_id)
+
+
 def _upload_and_submit_indexing(task_file, dataset, account):
     """Upload a local file and create a document, triggering indexing.
 
@@ -215,6 +350,15 @@ def _upload_and_submit_indexing(task_file, dataset, account):
         task_file.file_size = os.path.getsize(abs_path)
     except OSError:
         pass
+
+    # Clean up old documents for the same file path before creating new ones
+    cleaned = _clean_up_old_document_for_file(
+        abs_path=abs_path,
+        dataset_id=dataset.id,
+        doc_form=dataset.doc_form or "paragraph",
+    )
+    if cleaned > 0:
+        logger.info("Cleaned %d old documents for file: %s before re-indexing", cleaned, abs_path)
 
     from configs import dify_config
     size_limit_bytes = int(dify_config.UPLOAD_FILE_SIZE_LIMIT) * 1024 * 1024
