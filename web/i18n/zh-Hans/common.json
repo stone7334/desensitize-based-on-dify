@@ -151,6 +151,7 @@
   "dataSource.website.inactive": "不可用",
   "dataSource.website.title": "网站",
   "dataSource.website.with": "使用",
+  "datasetMenus.dataRelationViewer": "数据关系视图",
   "datasetMenus.detectionTaskManagement": "检测任务管理",
   "datasetMenus.documentUploadCheck": "文档上传检测",
   "datasetMenus.documents": "文档",

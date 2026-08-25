@@ -109,3 +109,190 @@ export function stopDetectionTask(
 ): Promise<DetectionTask> {
   return post<DetectionTask>(`/datasets/${datasetId}/detection-tasks/${taskId}/stop`, { body: {} })
 }
+
+// ----------------------------------------------------------------------------
+// Data Relation Viewer — aggregated read-only endpoints
+// These mirror the controllers added in api/controllers/console/raner/detection_tasks.py
+// ----------------------------------------------------------------------------
+
+export type DatasetSummary = {
+  id: string
+  tenant_id: string
+  name: string | null
+  indexing_technique: string | null
+  embedding_model: string | null
+  embedding_model_provider: string | null
+  collection_binding_id: string | null
+  chunk_structure: unknown
+  doc_form: string | null
+  doc_language: string | null
+  created_at: string | null
+}
+
+export type TableCounts = {
+  detection_tasks: number
+  detection_task_files: number
+  documents: number
+  document_segments: number
+  upload_files: number
+  child_chunks: number
+  dataset_metadata_bindings: number
+}
+
+export type DetectionTaskWithCounts = DetectionTask & {
+  file_counts: {
+    total: number
+    detected: number
+    failed: number
+    pending: number
+  }
+}
+
+export type DataRelationOverviewResponse = {
+  dataset: DatasetSummary
+  counts: TableCounts
+  tasks: DetectionTaskWithCounts[]
+}
+
+export type UploadFileSummary = {
+  id: string
+  tenant_id: string
+  storage_type: string | null
+  key: string
+  name: string
+  size: number
+  extension: string
+  mime_type: string | null
+  created_by: string
+  created_by_role: string | null
+  used: boolean
+  used_by: string | null
+  used_at: string | null
+  hash: string | null
+  source_url: string
+  created_at: string | null
+}
+
+export type DocumentSummary = {
+  id: string
+  tenant_id: string
+  dataset_id: string
+  position: number | null
+  data_source_type: string | null
+  data_source_info: Record<string, unknown> | null
+  dataset_process_rule_id: string | null
+  batch: string
+  name: string
+  created_from: string | null
+  created_by: string
+  processing_started_at: string | null
+  file_id: string | null
+  word_count: number | null
+  parsing_completed_at: string | null
+  cleaning_completed_at: string | null
+  splitting_completed_at: string | null
+  tokens: number | null
+  indexing_latency: number | null
+  completed_at: string | null
+  indexing_status: string | null
+  enabled: boolean
+  archived: boolean
+  doc_type: string | null
+  doc_metadata: unknown
+  doc_form: string | null
+  doc_language: string | null
+  need_summary: boolean
+  error: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export type SegmentSummary = {
+  id: string
+  tenant_id: string
+  dataset_id: string
+  document_id: string
+  position: number
+  content: string
+  word_count: number
+  tokens: number
+  index_node_id: string | null
+  index_node_hash: string | null
+  enabled: boolean
+  keywords: unknown
+  sensitive_entities: unknown
+  sensitive_entities_count: number
+  sensitive_entities_memprivacy: unknown
+  sensitive_entities_memprivacy_count: number
+  sensitive_entities_memprivacy_17b: unknown
+  sensitive_entities_memprivacy_17b_count: number
+  status: string | null
+  created_by: string
+  indexing_at: string | null
+  completed_at: string | null
+  error: string | null
+  hit_count: number
+  created_at: string | null
+  updated_at: string | null
+}
+
+export type FileChainEntry = {
+  task_file: DetectionTaskFile
+  document: DocumentSummary | null
+  upload_file: UploadFileSummary | null
+  segments_preview: SegmentSummary[]
+  segments_count: number
+  child_chunks_count: number
+  metadata_bindings_count: number
+}
+
+export type DataRelationTaskDetailResponse = {
+  task: DetectionTask
+  dataset: DatasetSummary
+  files_chain: FileChainEntry[]
+}
+
+export type DataRelationSegmentsResponse = {
+  document: DocumentSummary
+  segments: SegmentSummary[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export function getDataRelationOverview(
+  datasetId: string,
+): Promise<DataRelationOverviewResponse> {
+  return get<DataRelationOverviewResponse>(`/datasets/${datasetId}/data-relation/overview`)
+}
+
+export function getDataRelationTaskDetail(
+  datasetId: string,
+  taskId: string,
+  params?: { file_id?: string },
+): Promise<DataRelationTaskDetailResponse> {
+  const qs = params?.file_id ? `?file_id=${encodeURIComponent(params.file_id)}` : ''
+  return get<DataRelationTaskDetailResponse>(
+    `/datasets/${datasetId}/data-relation/task/${taskId}${qs}`,
+  )
+}
+
+export function getDataRelationDocumentSegments(
+  datasetId: string,
+  documentId: string,
+  params?: { keyword?: string, only_sensitive?: boolean, limit?: number, offset?: number },
+): Promise<DataRelationSegmentsResponse> {
+  const sp = new URLSearchParams()
+  if (params?.keyword)
+    sp.set('keyword', params.keyword)
+  if (params?.only_sensitive)
+    sp.set('only_sensitive', '1')
+  if (params?.limit != null)
+    sp.set('limit', String(params.limit))
+  if (params?.offset != null)
+    sp.set('offset', String(params.offset))
+  const qs = sp.toString()
+  return get<DataRelationSegmentsResponse>(
+    `/datasets/${datasetId}/data-relation/document/${documentId}/segments${qs ? `?${qs}` : ''}`,
+  )
+}

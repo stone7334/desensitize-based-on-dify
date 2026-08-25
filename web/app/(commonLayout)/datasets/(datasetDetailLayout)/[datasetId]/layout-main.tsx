@@ -9,6 +9,8 @@ import {
   RiFileTextLine,
   RiFocus2Fill,
   RiFocus2Line,
+  RiGitBranchFill,
+  RiGitBranchLine,
   RiShieldKeyholeFill,
   RiShieldKeyholeLine,
   RiTaskFill,
@@ -104,6 +106,13 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
         href: `/datasets/${datasetId}/detectionTasks`,
         icon: RiTaskLine,
         selectedIcon: RiTaskFill,
+        disabled: false,
+      },
+      {
+        name: t('datasetMenus.dataRelationViewer', { ns: 'common' }),
+        href: `/datasets/${datasetId}/dataRelationViewer`,
+        icon: RiGitBranchLine,
+        selectedIcon: RiGitBranchFill,
         disabled: false,
       },
       {

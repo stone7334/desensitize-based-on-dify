@@ -17,19 +17,27 @@ from uuid import UUID
 from flask import request
 from flask_restx import Resource
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from controllers.common.schema import register_schema_model
 from controllers.console import console_ns
 from controllers.console.wraps import account_initialization_required, setup_required
 from extensions.ext_database import db
 from libs.login import current_account_with_tenant, login_required
+from models.dataset import (
+    ChildChunk,
+    Dataset,
+    DatasetMetadataBinding,
+    Document,
+    DocumentSegment,
+)
 from models.detection_task import (
     DetectionTask,
     DetectionTaskFile,
     TaskFileStatus,
     TaskStatus,
 )
+from models.model import UploadFile
 from services.dataset_service import DatasetService
 
 from .ner import (
@@ -597,3 +605,571 @@ class DetectionTaskStopApi(Resource):
         db.session.commit()
 
         return _serialize_task(task), 200
+
+
+# ---------------------------------------------------------------------------
+# Data Relation Viewer — aggregated read-only APIs.
+#
+# These endpoints do NOT touch any business logic, existing route, or
+# write path.  They only run SELECT statements scoped to the current
+# tenant + dataset so the frontend can render a cross-table view of how
+# local files flow through upload → document → segment → child-chunk.
+# ---------------------------------------------------------------------------
+
+
+def _count_rows(stmt) -> int:
+    """Run a SELECT COUNT(*) / scalar count statement safely (returns 0 on error)."""
+    try:
+        result = db.session.scalar(stmt)
+    except Exception:
+        logger.exception("[_count_rows] Failed to count rows")
+        return 0
+    if result is None:
+        return 0
+    try:
+        return int(result)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _serialize_dataset(ds: Dataset) -> dict:
+    """Lightweight Dataset serialiser used by the relation viewer."""
+    return {
+        "id": ds.id,
+        "tenant_id": ds.tenant_id,
+        "name": getattr(ds, "name", None),
+        "indexing_technique": getattr(ds, "indexing_technique", None),
+        "embedding_model": getattr(ds, "embedding_model", None),
+        "embedding_model_provider": getattr(ds, "embedding_model_provider", None),
+        "collection_binding_id": getattr(ds, "collection_binding_id", None),
+        "chunk_structure": getattr(ds, "chunk_structure", None),
+        "doc_form": getattr(ds, "doc_form", None),
+        "doc_language": getattr(ds, "doc_language", None),
+        "created_at": ds.created_at.isoformat() if getattr(ds, "created_at", None) else None,
+    }
+
+
+def _serialize_document(doc: Document) -> dict:
+    """Full-ish Document serialiser for the relation viewer (no deep queries)."""
+    data_source_info_parsed: dict | None = None
+    if doc.data_source_info:
+        try:
+            import json as _json
+
+            if isinstance(doc.data_source_info, str):
+                data_source_info_parsed = _json.loads(doc.data_source_info)
+            else:
+                data_source_info_parsed = doc.data_source_info
+        except Exception:
+            data_source_info_parsed = None
+
+    return {
+        "id": doc.id,
+        "tenant_id": doc.tenant_id,
+        "dataset_id": doc.dataset_id,
+        "position": getattr(doc, "position", None),
+        "data_source_type": getattr(doc, "data_source_type", None),
+        "data_source_info": data_source_info_parsed,
+        "dataset_process_rule_id": getattr(doc, "dataset_process_rule_id", None),
+        "batch": doc.batch,
+        "name": doc.name,
+        "created_from": getattr(doc, "created_from", None),
+        "created_by": doc.created_by,
+        "processing_started_at": doc.processing_started_at.isoformat() if doc.processing_started_at else None,
+        "file_id": getattr(doc, "file_id", None),
+        "word_count": doc.word_count,
+        "parsing_completed_at": doc.parsing_completed_at.isoformat() if doc.parsing_completed_at else None,
+        "cleaning_completed_at": doc.cleaning_completed_at.isoformat() if doc.cleaning_completed_at else None,
+        "splitting_completed_at": doc.splitting_completed_at.isoformat() if doc.splitting_completed_at else None,
+        "tokens": doc.tokens,
+        "indexing_latency": doc.indexing_latency,
+        "completed_at": doc.completed_at.isoformat() if doc.completed_at else None,
+        "indexing_status": getattr(doc, "indexing_status", None),
+        "enabled": doc.enabled,
+        "archived": doc.archived,
+        "doc_type": getattr(doc, "doc_type", None),
+        "doc_metadata": getattr(doc, "doc_metadata", None),
+        "doc_form": getattr(doc, "doc_form", None),
+        "doc_language": getattr(doc, "doc_language", None),
+        "need_summary": doc.need_summary,
+        "error": getattr(doc, "error", None),
+        "created_at": doc.created_at.isoformat() if doc.created_at else None,
+        "updated_at": doc.updated_at.isoformat() if doc.updated_at else None,
+    }
+
+
+def _serialize_upload_file(uf: UploadFile) -> dict:
+    return {
+        "id": uf.id,
+        "tenant_id": uf.tenant_id,
+        "storage_type": getattr(uf, "storage_type", None),
+        "key": uf.key,
+        "name": uf.name,
+        "size": uf.size,
+        "extension": uf.extension,
+        "mime_type": uf.mime_type,
+        "created_by": uf.created_by,
+        "created_by_role": getattr(uf, "created_by_role", None),
+        "used": uf.used,
+        "used_by": uf.used_by,
+        "used_at": uf.used_at.isoformat() if uf.used_at else None,
+        "hash": uf.hash,
+        "source_url": uf.source_url,
+        "created_at": uf.created_at.isoformat() if uf.created_at else None,
+    }
+
+
+def _serialize_segment(seg: DocumentSegment, include_content: bool = True) -> dict:
+    def _entity_count(value) -> int:
+        if not value:
+            return 0
+        if isinstance(value, list):
+            return len(value)
+        if isinstance(value, dict):
+            return 1
+        return 0
+
+    if include_content:
+        _seg_content = seg.content
+    elif len(seg.content) > 120:
+        _seg_content = seg.content[:120] + "…"
+    else:
+        _seg_content = seg.content
+
+    return {
+        "id": seg.id,
+        "tenant_id": seg.tenant_id,
+        "dataset_id": seg.dataset_id,
+        "document_id": seg.document_id,
+        "position": seg.position,
+        "content": _seg_content,
+        "word_count": seg.word_count,
+        "tokens": seg.tokens,
+        "index_node_id": seg.index_node_id,
+        "index_node_hash": seg.index_node_hash,
+        "enabled": seg.enabled,
+        "keywords": getattr(seg, "keywords", None),
+        "sensitive_entities": seg.sensitive_entities,
+        "sensitive_entities_count": _entity_count(seg.sensitive_entities),
+        "sensitive_entities_memprivacy": seg.sensitive_entities_memprivacy,
+        "sensitive_entities_memprivacy_count": _entity_count(seg.sensitive_entities_memprivacy),
+        "sensitive_entities_memprivacy_17b": seg.sensitive_entities_memprivacy_17b,
+        "sensitive_entities_memprivacy_17b_count": _entity_count(seg.sensitive_entities_memprivacy_17b),
+        "status": getattr(seg, "status", None),
+        "created_by": seg.created_by,
+        "indexing_at": seg.indexing_at.isoformat() if seg.indexing_at else None,
+        "completed_at": seg.completed_at.isoformat() if seg.completed_at else None,
+        "error": seg.error,
+        "hit_count": seg.hit_count,
+        "created_at": seg.created_at.isoformat() if seg.created_at else None,
+        "updated_at": seg.updated_at.isoformat() if seg.updated_at else None,
+    }
+
+
+def _serialize_child_chunk(chunk: ChildChunk) -> dict:
+    return {
+        "id": chunk.id,
+        "tenant_id": chunk.tenant_id,
+        "dataset_id": chunk.dataset_id,
+        "document_id": chunk.document_id,
+        "segment_id": chunk.segment_id,
+        "position": chunk.position,
+        "content": chunk.content[:120] + "…" if len(chunk.content) > 120 else chunk.content,
+        "word_count": chunk.word_count,
+        "index_node_id": chunk.index_node_id,
+        "index_node_hash": chunk.index_node_hash,
+        "type": getattr(chunk, "type", None),
+        "created_by": chunk.created_by,
+        "indexing_at": chunk.indexing_at.isoformat() if chunk.indexing_at else None,
+        "completed_at": chunk.completed_at.isoformat() if chunk.completed_at else None,
+        "error": chunk.error,
+        "created_at": chunk.created_at.isoformat() if chunk.created_at else None,
+        "updated_at": chunk.updated_at.isoformat() if chunk.updated_at else None,
+    }
+
+
+def _serialize_metadata_binding(b: DatasetMetadataBinding) -> dict:
+    return {
+        "id": b.id,
+        "tenant_id": b.tenant_id,
+        "dataset_id": b.dataset_id,
+        "metadata_id": b.metadata_id,
+        "document_id": b.document_id,
+        "created_by": b.created_by,
+        "created_at": b.created_at.isoformat() if b.created_at else None,
+    }
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/data-relation/overview")
+class DataRelationOverviewApi(Resource):
+    """Overview payload for the Data Relation Viewer page.
+
+    Returns:
+    - the Dataset configuration
+    - 7 core table row counts
+    - all DetectionTasks for this dataset (with lightweight file counts)
+    """
+
+    @console_ns.doc("data_relation_overview")
+    @console_ns.doc(description="Aggregated overview for the Data Relation Viewer")
+    @console_ns.doc(params={"dataset_id": "Dataset ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID):
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except Exception as e:
+            from werkzeug.exceptions import Forbidden
+
+            raise Forbidden(str(e))
+
+        counts = {
+            "detection_tasks": _count_rows(
+                select(func.count(DetectionTask.id)).where(
+                    DetectionTask.tenant_id == current_tenant_id,
+                    DetectionTask.dataset_id == dataset_id_str,
+                )
+            ),
+            "detection_task_files": _count_rows(
+                select(func.count(DetectionTaskFile.id)).where(
+                    DetectionTaskFile.tenant_id == current_tenant_id,
+                    DetectionTaskFile.dataset_id == dataset_id_str,
+                )
+            ),
+            "documents": _count_rows(
+                select(func.count(Document.id)).where(
+                    Document.tenant_id == current_tenant_id,
+                    Document.dataset_id == dataset_id_str,
+                )
+            ),
+            "document_segments": _count_rows(
+                select(func.count(DocumentSegment.id)).where(
+                    DocumentSegment.tenant_id == current_tenant_id,
+                    DocumentSegment.dataset_id == dataset_id_str,
+                )
+            ),
+            "upload_files": _count_rows(
+                select(func.count(UploadFile.id)).where(UploadFile.tenant_id == current_tenant_id)
+            ),
+            "child_chunks": _count_rows(
+                select(func.count(ChildChunk.id)).where(
+                    ChildChunk.tenant_id == current_tenant_id,
+                    ChildChunk.dataset_id == dataset_id_str,
+                )
+            ),
+            "dataset_metadata_bindings": _count_rows(
+                select(func.count(DatasetMetadataBinding.id)).where(
+                    DatasetMetadataBinding.tenant_id == current_tenant_id,
+                    DatasetMetadataBinding.dataset_id == dataset_id_str,
+                )
+            ),
+        }
+
+        tasks = db.session.scalars(
+            select(DetectionTask)
+            .where(
+                DetectionTask.tenant_id == current_tenant_id,
+                DetectionTask.dataset_id == dataset_id_str,
+            )
+            .order_by(DetectionTask.created_at.desc())
+        ).all()
+
+        task_summaries: list[dict] = []
+        for t in tasks:
+            file_counts = {
+                "total": _count_rows(
+                    select(func.count(DetectionTaskFile.id)).where(DetectionTaskFile.task_id == t.id)
+                ),
+                "detected": _count_rows(
+                    select(func.count(DetectionTaskFile.id)).where(
+                        DetectionTaskFile.task_id == t.id,
+                        DetectionTaskFile.status == TaskFileStatus.DETECTED,
+                    )
+                ),
+                "failed": _count_rows(
+                    select(func.count(DetectionTaskFile.id)).where(
+                        DetectionTaskFile.task_id == t.id,
+                        DetectionTaskFile.status == TaskFileStatus.FAILED,
+                    )
+                ),
+                "pending": _count_rows(
+                    select(func.count(DetectionTaskFile.id)).where(
+                        DetectionTaskFile.task_id == t.id,
+                        DetectionTaskFile.status == TaskFileStatus.PENDING,
+                    )
+                ),
+            }
+            task_summaries.append({**_serialize_task(t), "file_counts": file_counts})
+
+        return {
+            "dataset": _serialize_dataset(dataset),
+            "counts": counts,
+            "tasks": task_summaries,
+        }, 200
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/data-relation/task/<uuid:task_id>")
+class DataRelationTaskDetailApi(Resource):
+    """Aggregated task detail used by the Data Relation Viewer.
+
+    For each DetectionTaskFile within the task, this endpoint returns:
+    - the task file row itself
+    - the corresponding Document (if document_id is populated)
+    - the UploadFile (via data_source_info.upload_file_id, best effort)
+    - TOP 3 DocumentSegments (with sensitive_entities counts) + total count
+    - ChildChunk count
+    - DatasetMetadataBinding count
+
+    Also supports ?file_id=... to focus on a single task file row.
+    """
+
+    @console_ns.doc("data_relation_task_detail")
+    @console_ns.doc(description="Aggregated task detail for the Data Relation Viewer")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "task_id": "Task ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID, task_id: UUID):
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+        task_id_str = str(task_id)
+        file_id_filter = request.args.get("file_id", type=str, default=None)
+
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except Exception as e:
+            from werkzeug.exceptions import Forbidden
+
+            raise Forbidden(str(e))
+
+        task = db.session.scalar(
+            select(DetectionTask).where(
+                DetectionTask.id == task_id_str,
+                DetectionTask.tenant_id == current_tenant_id,
+                DetectionTask.dataset_id == dataset_id_str,
+            )
+        )
+        if not task:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Task not found.")
+
+        file_stmt = select(DetectionTaskFile).where(
+            DetectionTaskFile.task_id == task_id_str,
+            DetectionTaskFile.tenant_id == current_tenant_id,
+            DetectionTaskFile.dataset_id == dataset_id_str,
+        )
+        if file_id_filter:
+            file_stmt = file_stmt.where(DetectionTaskFile.id == file_id_filter)
+        file_stmt = file_stmt.order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
+        task_files = db.session.scalars(file_stmt).all()
+
+        # Collect document_ids / upload_file_ids for batch load
+        document_ids: set[str] = set()
+        for tf in task_files:
+            if tf.document_id:
+                document_ids.add(tf.document_id)
+
+        documents: dict[str, Document] = {}
+        upload_files: dict[str, UploadFile] = {}
+        segments_preview: dict[str, list[dict]] = {}
+        segments_counts: dict[str, int] = {}
+        child_chunk_counts: dict[str, int] = {}
+        metadata_counts: dict[str, int] = {}
+
+        if document_ids:
+            docs = db.session.scalars(
+                select(Document).where(
+                    Document.id.in_(list(document_ids)),
+                    Document.tenant_id == current_tenant_id,
+                    Document.dataset_id == dataset_id_str,
+                )
+            ).all()
+            documents = {d.id: d for d in docs}
+
+            # Collect upload_file_ids from Document.data_source_info
+            upload_ids: set[str] = set()
+            for d in docs:
+                info = d.data_source_info
+                if not info:
+                    continue
+                try:
+                    if isinstance(info, str):
+                        import json as _json
+
+                        info = _json.loads(info)
+                    if isinstance(info, dict) and info.get("upload_file_id"):
+                        upload_ids.add(str(info["upload_file_id"]))
+                        info["_upload_file_id_ref"] = str(info["upload_file_id"])
+                except Exception:
+                    logger.exception(
+                        "[data-relation-task-detail] Failed to parse data_source_info, doc_id=%s",
+                        d.id,
+                    )
+
+            if upload_ids:
+                ufs = db.session.scalars(
+                    select(UploadFile).where(
+                        UploadFile.id.in_(list(upload_ids)),
+                        UploadFile.tenant_id == current_tenant_id,
+                    )
+                ).all()
+                upload_files = {u.id: u for u in ufs}
+
+            for d in docs:
+                segments_preview[d.id] = [
+                    _serialize_segment(s, include_content=False)
+                    for s in db.session.scalars(
+                        select(DocumentSegment)
+                        .where(
+                            DocumentSegment.document_id == d.id,
+                            DocumentSegment.tenant_id == current_tenant_id,
+                            DocumentSegment.dataset_id == dataset_id_str,
+                        )
+                        .order_by(DocumentSegment.position.asc())
+                        .limit(3)
+                    ).all()
+                ]
+                segments_counts[d.id] = _count_rows(
+                    select(func.count(DocumentSegment.id)).where(
+                        DocumentSegment.document_id == d.id,
+                        DocumentSegment.tenant_id == current_tenant_id,
+                        DocumentSegment.dataset_id == dataset_id_str,
+                    )
+                )
+                child_chunk_counts[d.id] = _count_rows(
+                    select(func.count(ChildChunk.id)).where(
+                        ChildChunk.document_id == d.id,
+                        ChildChunk.tenant_id == current_tenant_id,
+                        ChildChunk.dataset_id == dataset_id_str,
+                    )
+                )
+                metadata_counts[d.id] = _count_rows(
+                    select(func.count(DatasetMetadataBinding.id)).where(
+                        DatasetMetadataBinding.document_id == d.id,
+                        DatasetMetadataBinding.tenant_id == current_tenant_id,
+                        DatasetMetadataBinding.dataset_id == dataset_id_str,
+                    )
+                )
+
+        files_chain: list[dict] = []
+        for tf in task_files:
+            doc = documents.get(tf.document_id) if tf.document_id else None
+            upload: UploadFile | None = None
+            if doc:
+                info = doc.data_source_info
+                try:
+                    if isinstance(info, str):
+                        import json as _json
+
+                        info = _json.loads(info)
+                    if isinstance(info, dict) and info.get("upload_file_id"):
+                        upload = upload_files.get(str(info["upload_file_id"]))
+                except Exception:
+                    upload = None
+
+            files_chain.append(
+                {
+                    "task_file": _serialize_task_file(tf),
+                    "document": _serialize_document(doc) if doc else None,
+                    "upload_file": _serialize_upload_file(upload) if upload else None,
+                    "segments_preview": segments_preview.get(doc.id, []) if doc else [],
+                    "segments_count": segments_counts.get(doc.id, 0) if doc else 0,
+                    "child_chunks_count": child_chunk_counts.get(doc.id, 0) if doc else 0,
+                    "metadata_bindings_count": metadata_counts.get(doc.id, 0) if doc else 0,
+                }
+            )
+
+        return {
+            "task": _serialize_task(task),
+            "dataset": _serialize_dataset(dataset),
+            "files_chain": files_chain,
+        }, 200
+
+
+@console_ns.route(
+    "/datasets/<uuid:dataset_id>/data-relation/document/<uuid:document_id>/segments"
+)
+class DataRelationDocumentSegmentsApi(Resource):
+    """Full segment list for a single document (used by Segments tab)."""
+
+    @console_ns.doc("data_relation_document_segments")
+    @console_ns.doc(description="Paginated segment list with sensitive entities")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "document_id": "Document ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID, document_id: UUID):
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+        document_id_str = str(document_id)
+        keyword = request.args.get("keyword", type=str, default=None)
+        only_sensitive = request.args.get("only_sensitive", type=str, default="0") == "1"
+        limit = min(max(request.args.get("limit", type=int, default=100), 1), 200)
+        offset = max(request.args.get("offset", type=int, default=0), 0)
+
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except Exception as e:
+            from werkzeug.exceptions import Forbidden
+
+            raise Forbidden(str(e))
+
+        # Ensure document belongs to this dataset/tenant
+        doc = db.session.scalar(
+            select(Document).where(
+                Document.id == document_id_str,
+                Document.tenant_id == current_tenant_id,
+                Document.dataset_id == dataset_id_str,
+            )
+        )
+        if not doc:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Document not found.")
+
+        stmt = select(DocumentSegment).where(
+            DocumentSegment.document_id == document_id_str,
+            DocumentSegment.tenant_id == current_tenant_id,
+            DocumentSegment.dataset_id == dataset_id_str,
+        )
+        if keyword:
+            stmt = stmt.where(DocumentSegment.content.like(f"%{keyword}%"))
+        if only_sensitive:
+            stmt = stmt.where(
+                (DocumentSegment.sensitive_entities.is_not(None))
+                | (DocumentSegment.sensitive_entities_memprivacy.is_not(None))
+                | (DocumentSegment.sensitive_entities_memprivacy_17b.is_not(None))
+            )
+        count_stmt = select(func.count()).select_from(stmt.subquery())
+        total = _count_rows(count_stmt)
+
+        stmt = stmt.order_by(DocumentSegment.position.asc()).limit(limit).offset(offset)
+        segs = db.session.scalars(stmt).all()
+
+        return {
+            "document": _serialize_document(doc),
+            "segments": [_serialize_segment(s, include_content=True) for s in segs],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }, 200
