@@ -69,7 +69,7 @@
   "detectionTasks.detail.rate.na.ranerFull": "速度: N/A (RaNER 无模型调用)",
   "detectionTasks.detail.rate.queuing": "速度: 排队中…",
   "detectionTasks.detail.startedAt": "开始: {{time}}",
-  "detectionTasks.detail.title": "检测任务 {{taskName}}",
+  "detectionTasks.detail.title": "{{taskName}}",
   "detectionTasks.detail.tokens": "Tokens: {{tokens}}",
   "detectionTasks.fileList.col.charCount": "字符数",
   "detectionTasks.fileList.col.completedAt": "检测结束时间",

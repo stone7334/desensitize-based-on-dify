@@ -69,7 +69,7 @@
   "detectionTasks.detail.rate.na.ranerFull": "Rate: N/A (RaNER, no model calls)",
   "detectionTasks.detail.rate.queuing": "Rate: Queuing…",
   "detectionTasks.detail.startedAt": "Start: {{time}}",
-  "detectionTasks.detail.title": "Detection Task {{taskName}}",
+  "detectionTasks.detail.title": "{{taskName}}",
   "detectionTasks.detail.tokens": "Tokens: {{tokens}}",
   "detectionTasks.fileList.col.charCount": "Chars",
   "detectionTasks.fileList.col.completedAt": "End",
