@@ -69,7 +69,7 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     toggleFolderExpanded,
     isDetecting: localIsDetectingFlag,
     setIsDetecting: setLocalIsDetecting,
-  } = useLocalFilePageState('')
+  } = useLocalFilePageState('', `sensitive-detection-state-${datasetId}`)
 
   const MAPPING_STORAGE_KEY = 'sensitive-detection-path-to-docid'
 
@@ -200,6 +200,17 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     if (paths.length > 0) {
       setShowSidebar(true)
     }
+  }, [setSelectedPaths])
+
+  const handleClearAllSelected = useCallback(() => {
+    setSelectedPaths([])
+  }, [setSelectedPaths])
+
+  const handleRemoveSelectedFile = useCallback((path: string) => {
+    setSelectedPaths((prev) => {
+      const next = prev.filter(p => p !== path)
+      return next
+    })
   }, [setSelectedPaths])
 
   // Resizable left panel
@@ -632,6 +643,8 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
               onStopTask={handleStopTask}
               isRunning={localIsDetectingFlag}
               selectedFiles={selectedFileDetails}
+              onClearAllSelected={handleClearAllSelected}
+              onRemoveSelectedFile={handleRemoveSelectedFile}
             />
           </ErrorBoundary>
         </FloatRightContainer>

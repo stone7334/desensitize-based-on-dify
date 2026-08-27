@@ -116,51 +116,47 @@ const LocalFileList: FC<LocalFileListProps> = ({
   const renderStatus = (file: LocalFileInfo) => {
     const stage = fileStage[file.absolute_path]
     const hasDocId = !!pathToDocumentId[file.absolute_path]
-    // detected / ready
     if (stage === 'detected' || hasDocId || file.available) {
       return (
-        <span className="inline-flex items-center gap-1 text-xs text-util-colors-green-green-600">
-          <span className="size-1.5 rounded-full bg-util-colors-green-green-500" />
-          {t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
+        <span
+          className="inline-flex items-center text-util-colors-green-green-600"
+          title={t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
+        >
+          <span className="i-heroicons-check-circle-solid size-4 text-util-colors-green-green-500" />
         </span>
       )
     }
     if (stage === 'failed') {
       return (
-        <span className="inline-flex items-center gap-1 text-xs text-util-colors-red-red-600">
-          <span className="size-1.5 rounded-full bg-util-colors-red-red-500" />
-          {t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' })}
+        <span
+          className="inline-flex items-center text-util-colors-red-red-500"
+          title={t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' })}
+        >
+          <span className="i-ri-close-circle-fill size-4" />
         </span>
       )
     }
-    if (stage === 'uploading') {
+    if (stage === 'uploading' || stage === 'indexing' || stage === 'detecting') {
+      const label = stage === 'uploading'
+        ? t('sensitiveDetection.localFile.statusUploading', { ns: 'datasetDocuments' })
+        : stage === 'indexing'
+          ? t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' })
+          : t('sensitiveDetection.notReady', { ns: 'datasetDocuments' })
       return (
-        <span className="inline-flex items-center gap-1 text-xs text-text-tertiary">
-          <span className="size-1.5 animate-pulse rounded-full bg-text-tertiary" />
-          {t('sensitiveDetection.localFile.statusUploading', { ns: 'datasetDocuments' })}
-        </span>
-      )
-    }
-    if (stage === 'indexing') {
-      return (
-        <span className="inline-flex items-center gap-1 text-xs text-text-tertiary">
-          <span className="size-1.5 animate-pulse rounded-full bg-text-tertiary" />
-          {t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' })}
-        </span>
-      )
-    }
-    if (stage === 'detecting') {
-      return (
-        <span className="inline-flex items-center gap-1 text-xs text-text-accent">
-          <span className="size-1.5 animate-pulse rounded-full bg-text-accent" />
-          {t('sensitiveDetection.notReady', { ns: 'datasetDocuments' })}
+        <span
+          className="inline-flex items-center text-text-accent"
+          title={label}
+        >
+          <span className="i-ri-loader-2-line size-4 animate-spin" />
         </span>
       )
     }
     return (
-      <span className="inline-flex items-center gap-1 text-xs text-text-tertiary">
-        <span className="size-1.5 rounded-full bg-text-tertiary" />
-        {t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' })}
+      <span
+        className="inline-flex items-center text-text-tertiary"
+        title={t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' })}
+      >
+        <span className="i-heroicons-clock size-4" />
       </span>
     )
   }
@@ -180,7 +176,6 @@ const LocalFileList: FC<LocalFileListProps> = ({
                 <div className="flex items-center" onClick={e => e.stopPropagation()}>
                   <Checkbox
                     className="mr-2 shrink-0"
-                    parent
                     checked={allSelected}
                     onCheckedChange={handleSelectAll}
                     aria-label={t('operation.selectAll', { ns: 'common' })}

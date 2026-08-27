@@ -20,6 +20,8 @@ type DetectionSidebarProps = {
   isRunning: boolean
   className?: string
   selectedFiles?: SelectedFileInfo[]
+  onClearAllSelected?: () => void
+  onRemoveSelectedFile?: (path: string) => void
 }
 
 const fileStatusIcon = (status: string, t: TFunction) => {
@@ -82,6 +84,8 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
   isRunning,
   className,
   selectedFiles = [],
+  onClearAllSelected,
+  onRemoveSelectedFile,
 }) => {
   const { t } = useTranslation()
   const router = useRouter()
@@ -127,7 +131,7 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
   }
 
   return (
-    <div className={`flex h-full min-h-0 w-[320px] shrink-0 flex-col gap-y-3 overflow-y-auto pr-2 ${className || ''}`}>
+    <div className={`flex h-full min-h-0 w-[320px] shrink-0 flex-col gap-y-3 overflow-hidden pr-2 ${className || ''}`}>
       {hasTask && (
         <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
           <div className="mb-3 flex items-center justify-between">
@@ -272,14 +276,14 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
       )}
 
       {hasTask && files.length > 0 && (
-        <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-3">
-          <div className="mb-2 text-xs font-medium text-text-tertiary">
+        <div className="flex min-h-0 flex-1 flex-col rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-3">
+          <div className="mb-2 shrink-0 text-xs font-medium text-text-tertiary">
             {t('sensitiveDetection.taskFiles', { ns: 'datasetDocuments' })}
             (
             {files.length}
             )
           </div>
-          <div className="max-h-[400px] space-y-1.5 overflow-y-auto pr-1">
+          <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
             {files.map(file => (
               <div
                 key={file.id}
@@ -300,20 +304,29 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
       )}
 
       {!hasTask && selectedFiles.length > 0 && (
-        <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-3">
-          <div className="mb-2 flex items-center justify-between">
+        <div className="flex min-h-0 flex-1 flex-col rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-3">
+          <div className="mb-2 flex shrink-0 items-center justify-between">
             <div className="text-xs font-medium text-text-tertiary">
               {t('sensitiveDetection.selectedFiles', { ns: 'datasetDocuments' })}
               (
               {selectedFiles.length}
               )
             </div>
+            {onClearAllSelected && (
+              <button
+                type="button"
+                className="rounded-md bg-util-colors-blue-blue-500 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-util-colors-blue-blue-600"
+                onClick={onClearAllSelected}
+              >
+                {t('operation.clear', { ns: 'common' })}
+              </button>
+            )}
           </div>
-          <div className="max-h-[300px] space-y-1.5 overflow-y-auto pr-1">
+          <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
             {selectedFiles.map(file => (
               <div
                 key={file.path}
-                className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-state-base-hover"
+                className="group flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-state-base-hover"
               >
                 <div className="shrink-0">
                   <span className="i-heroicons-document-text size-4 text-text-tertiary" />
@@ -326,6 +339,16 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
                     {file.path}
                   </div>
                 </div>
+                {onRemoveSelectedFile && (
+                  <button
+                    type="button"
+                    className="shrink-0 rounded p-0.5 text-util-colors-red-red-500 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-util-colors-red-red-500/10"
+                    onClick={() => onRemoveSelectedFile(file.path)}
+                    title={t('operation.remove', { ns: 'common' })}
+                  >
+                    <span className="i-heroicons-minus-circle-solid size-3.5" />
+                  </button>
+                )}
               </div>
             ))}
           </div>

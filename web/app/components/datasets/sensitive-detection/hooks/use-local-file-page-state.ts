@@ -1,22 +1,64 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
-export function useLocalFilePageState(defaultRootPath = '') {
-  const [currentPath, setCurrentPath] = useState<string>(defaultRootPath)
+type PersistedState = {
+  selectedPaths: string[]
+  currentPath: string
+  expandedFolders: string[]
+}
+
+function loadPersistedState(storageKey: string): Partial<PersistedState> {
+  if (typeof window === 'undefined')
+    return {}
+  try {
+    const raw = localStorage.getItem(storageKey)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (typeof parsed === 'object' && parsed !== null)
+        return parsed as Partial<PersistedState>
+    }
+  }
+  catch {}
+  return {}
+}
+
+export function useLocalFilePageState(defaultRootPath = '', storageKey?: string) {
+  const persisted = storageKey ? loadPersistedState(storageKey) : {}
+
+  const [currentPath, setCurrentPath] = useState<string>(
+    persisted.currentPath ?? defaultRootPath,
+  )
 
   const [currPage, setCurrPage] = useState<number>(0) // 0-based
   const [limit, setLimit] = useState<number>(10)
 
-  const [selectedPaths, setSelectedPaths] = useState<string[]>([])
+  const [selectedPaths, setSelectedPaths] = useState<string[]>(
+    persisted.selectedPaths ?? [],
+  )
 
-  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set())
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
+    () => new Set(persisted.expandedFolders ?? []),
+  )
 
   const [isDetecting, setIsDetecting] = useState<boolean>(false)
+
+  useEffect(() => {
+    if (!storageKey)
+      return
+    try {
+      const state: PersistedState = {
+        selectedPaths,
+        currentPath,
+        expandedFolders: Array.from(expandedFolders),
+      }
+      localStorage.setItem(storageKey, JSON.stringify(state))
+    }
+    catch {}
+  }, [selectedPaths, currentPath, expandedFolders, storageKey])
 
   const updateCurrentPath = useCallback((nextPath: string) => {
     setCurrentPath((prev) => {
       if (prev === nextPath)
         return prev
-      setSelectedPaths([])
       setCurrPage(0)
       return nextPath
     })

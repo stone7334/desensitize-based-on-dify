@@ -64,8 +64,16 @@ export type CreateDetectionTaskRequest = {
   mode?: string
 }
 
-export function listDetectionTasks(datasetId: string): Promise<DetectionTaskListResponse> {
-  return get<DetectionTaskListResponse>(`/datasets/${datasetId}/detection-tasks`)
+export function listDetectionTasks(datasetId: string, params?: { name?: string, dateFrom?: string, dateTo?: string }): Promise<DetectionTaskListResponse> {
+  const sp = new URLSearchParams()
+  if (params?.name)
+    sp.set('name', params.name)
+  if (params?.dateFrom)
+    sp.set('date_from', params.dateFrom)
+  if (params?.dateTo)
+    sp.set('date_to', params.dateTo)
+  const qs = sp.toString()
+  return get<DetectionTaskListResponse>(`/datasets/${datasetId}/detection-tasks${qs ? `?${qs}` : ''}`)
 }
 
 export function createDetectionTask(
@@ -87,6 +95,13 @@ export function deleteDetectionTask(
   taskId: string,
 ): Promise<{ success: boolean }> {
   return del<{ success: boolean }>(`/datasets/${datasetId}/detection-tasks/${taskId}`)
+}
+
+export function batchDeleteDetectionTasks(
+  datasetId: string,
+  taskIds: string[],
+): Promise<{ success: boolean, deleted_count: number }> {
+  return post<{ success: boolean, deleted_count: number }>(`/datasets/${datasetId}/detection-tasks/batch-delete`, { body: { task_ids: taskIds } })
 }
 
 export function runDetectionTask(

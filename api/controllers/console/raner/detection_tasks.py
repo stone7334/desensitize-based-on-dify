@@ -12,6 +12,7 @@ sensitive detection, and updates progress columns in both
 
 import logging
 import os
+from datetime import datetime
 from uuid import UUID
 
 from flask import request
@@ -39,6 +40,7 @@ from models.detection_task import (
 )
 from models.model import UploadFile
 from services.dataset_service import DatasetService
+from tasks.detection_task import _clean_up_single_document
 
 from .ner import (
     LOCAL_FILE_ALLOWED_EXTENSIONS,
@@ -173,6 +175,34 @@ def _validate_local_file_paths(paths: list[str]) -> list[tuple[str, str]]:
     return validated
 
 
+def _clean_up_task_documents(task_id: str, dataset_id: str, doc_form: str):
+    """Clean all documents and related data for a detection task.
+
+    For every DetectionTaskFile belonging to the task, find its document_id
+    and delegate full cleanup to _clean_up_single_document.  This removes
+    vector-index nodes, child chunks, metadata bindings, document segments,
+    upload files, physical storage files, and finally the Document row.
+    """
+    task_files = db.session.scalars(
+        select(DetectionTaskFile).where(DetectionTaskFile.task_id == task_id)
+    ).all()
+
+    cleaned_docs = 0
+    for tf in task_files:
+        if tf.document_id:
+            doc = db.session.scalar(
+                select(Document).where(Document.id == tf.document_id).limit(1)
+            )
+            if doc:
+                try:
+                    _clean_up_single_document(doc, dataset_id, doc_form)
+                    cleaned_docs += 1
+                except Exception:
+                    logger.exception("Failed to clean document %s for task %s", doc.id, task_id)
+
+    logger.info("Cleaned %d documents with all child data for task %s", cleaned_docs, task_id)
+
+
 # ---------------------------------------------------------------------------
 # API Endpoints
 # ---------------------------------------------------------------------------
@@ -189,7 +219,13 @@ class DetectionTaskListApi(Resource):
     @login_required
     @account_initialization_required
     def get(self, dataset_id: UUID):
-        """Return all detection tasks scoped to the current dataset."""
+        """Return all detection tasks scoped to the current dataset.
+
+        Optional query parameters for filtering:
+        - name: partial match on task name (case-insensitive)
+        - date_from: ISO date string, only tasks created at or after this datetime
+        - date_to: ISO date string, only tasks created at or before this datetime
+        """
         current_user, current_tenant_id = current_account_with_tenant()
         dataset_id_str = str(dataset_id)
 
@@ -205,13 +241,33 @@ class DetectionTaskListApi(Resource):
 
             raise Forbidden(str(e))
 
+        query = select(DetectionTask).where(
+            DetectionTask.tenant_id == current_tenant_id,
+            DetectionTask.dataset_id == dataset_id_str,
+        )
+
+        name_filter = request.args.get('name', '').strip()
+        if name_filter:
+            query = query.where(DetectionTask.name.ilike(f'%{name_filter}%'))
+
+        date_from = request.args.get('date_from', '').strip()
+        if date_from:
+            try:
+                dt_from = datetime.fromisoformat(date_from)
+                query = query.where(DetectionTask.created_at >= dt_from)
+            except ValueError:
+                pass
+
+        date_to = request.args.get('date_to', '').strip()
+        if date_to:
+            try:
+                dt_to = datetime.fromisoformat(date_to)
+                query = query.where(DetectionTask.created_at <= dt_to)
+            except ValueError:
+                pass
+
         tasks = db.session.scalars(
-            select(DetectionTask)
-            .where(
-                DetectionTask.tenant_id == current_tenant_id,
-                DetectionTask.dataset_id == dataset_id_str,
-            )
-            .order_by(DetectionTask.created_at.desc())
+            query.order_by(DetectionTask.created_at.desc())
         ).all()
 
         return {
@@ -404,6 +460,11 @@ class DetectionTaskDetailApi(Resource):
         if task.status == TaskStatus.RUNNING:
             return {"error": "Cannot delete a running task. Stop the task first."}, 400
 
+        # Step 1: Clean all documents and their child data (segments, vector index, etc.)
+        doc_form = dataset.doc_form or "paragraph"
+        _clean_up_task_documents(task_id_str, dataset_id_str, doc_form)
+
+        # Step 2: Delete task file records and the task itself
         db.session.execute(
             delete(DetectionTaskFile).where(DetectionTaskFile.task_id == task_id_str)
         )
@@ -416,6 +477,91 @@ class DetectionTaskDetailApi(Resource):
             raise
 
         return {"success": True}, 200
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/detection-tasks/batch-delete")
+class DetectionTaskBatchDeleteApi(Resource):
+    """Delete multiple detection tasks and all their child data."""
+
+    @console_ns.doc("batch_delete_detection_tasks")
+    @console_ns.doc(description="Delete multiple detection tasks with all related data")
+    @console_ns.doc(params={"dataset_id": "Dataset ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self, dataset_id: UUID):
+        """Delete multiple tasks and all their child data.
+
+        Expects JSON body: {"task_ids": ["id1", "id2", ...]}
+        """
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except Exception as e:
+            from werkzeug.exceptions import Forbidden
+
+            raise Forbidden(str(e))
+
+        if not current_user.is_dataset_editor:
+            from werkzeug.exceptions import Forbidden
+
+            raise Forbidden()
+
+        body = request.get_json(silent=True)
+        if not body:
+            return {"error": "Missing request body"}, 400
+
+        task_ids = body.get("task_ids", [])
+        if not task_ids or not isinstance(task_ids, list):
+            return {"error": "task_ids must be a non-empty list"}, 400
+
+        # Verify all tasks exist and none are running
+        tasks = db.session.scalars(
+            select(DetectionTask).where(
+                DetectionTask.id.in_(task_ids),
+                DetectionTask.tenant_id == current_tenant_id,
+                DetectionTask.dataset_id == dataset_id_str,
+            )
+        ).all()
+
+        if not tasks:
+            return {"error": "No matching tasks found"}, 404
+
+        running_tasks = [t for t in tasks if t.status == TaskStatus.RUNNING]
+        if running_tasks:
+            running_ids = [t.id for t in running_tasks]
+            return {"error": f"Cannot delete running tasks: {running_ids}. Stop them first."}, 400
+
+        doc_form = dataset.doc_form or "paragraph"
+        deleted_count = 0
+        for task in tasks:
+            try:
+                _clean_up_task_documents(task.id, dataset_id_str, doc_form)
+                db.session.execute(
+                    delete(DetectionTaskFile).where(DetectionTaskFile.task_id == task.id)
+                )
+                db.session.delete(task)
+                deleted_count += 1
+            except Exception:
+                logger.exception("Failed to delete task %s", task.id)
+                db.session.rollback()
+                continue
+
+        try:
+            db.session.commit()
+        except Exception:
+            logger.exception("Failed to commit batch delete")
+            db.session.rollback()
+            raise
+
+        return {"success": True, "deleted_count": deleted_count}, 200
 
 
 @console_ns.route("/datasets/<uuid:dataset_id>/detection-tasks/<uuid:task_id>/run")
