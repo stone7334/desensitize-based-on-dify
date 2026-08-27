@@ -130,6 +130,16 @@ class DetectionTask(TypeBase):
     current_file_total_segments: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
     )
+    total_tokens: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    last_snapshot_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    live_total_tokens: Mapped[int] = mapped_column(
+        sa.BigInteger, nullable=False, server_default=sa.text("0"), default=0
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp(), init=False
     )
@@ -186,6 +196,11 @@ class DetectionTaskFile(TypeBase):
     error_message: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     uploaded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     detected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    total_tokens: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp(), init=False
     )

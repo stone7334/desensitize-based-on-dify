@@ -17,6 +17,9 @@ export type DetectionTaskFile = {
   error_message: string | null
   uploaded_at: string | null
   detected_at: string | null
+  total_tokens: number
+  started_at: string | null
+  completed_at: string | null
   created_at: string | null
   updated_at: string | null
 }
@@ -38,6 +41,12 @@ export type DetectionTask = {
   current_file_indexing_status: string | null
   current_file_completed_segments: number
   current_file_total_segments: number
+  total_tokens: number
+  started_at: string | null
+  completed_at: string | null
+  processing_started_at: string | null
+  last_snapshot_at: string | null
+  live_total_tokens: number
   created_by: string
   created_at: string | null
   updated_at: string | null
@@ -45,6 +54,11 @@ export type DetectionTask = {
 
 export type DetectionTaskDetail = DetectionTask & {
   files?: DetectionTaskFile[]
+  file_pagination?: {
+    total: number
+    page: number
+    limit: number
+  }
 }
 
 export type DetectionTaskProgressResponse = {
@@ -55,6 +69,8 @@ export type DetectionTaskProgressResponse = {
 export type DetectionTaskListResponse = {
   tasks: DetectionTask[]
   total: number
+  page: number
+  limit: number
 }
 
 export type CreateDetectionTaskRequest = {
@@ -64,7 +80,7 @@ export type CreateDetectionTaskRequest = {
   mode?: string
 }
 
-export function listDetectionTasks(datasetId: string, params?: { name?: string, dateFrom?: string, dateTo?: string }): Promise<DetectionTaskListResponse> {
+export function listDetectionTasks(datasetId: string, params?: { name?: string, dateFrom?: string, dateTo?: string, page?: number, limit?: number }): Promise<DetectionTaskListResponse> {
   const sp = new URLSearchParams()
   if (params?.name)
     sp.set('name', params.name)
@@ -72,6 +88,10 @@ export function listDetectionTasks(datasetId: string, params?: { name?: string, 
     sp.set('date_from', params.dateFrom)
   if (params?.dateTo)
     sp.set('date_to', params.dateTo)
+  if (params?.page)
+    sp.set('page', String(params.page))
+  if (params?.limit)
+    sp.set('limit', String(params.limit))
   const qs = sp.toString()
   return get<DetectionTaskListResponse>(`/datasets/${datasetId}/detection-tasks${qs ? `?${qs}` : ''}`)
 }
@@ -86,8 +106,15 @@ export function createDetectionTask(
 export function getDetectionTask(
   datasetId: string,
   taskId: string,
+  params?: { page?: number, limit?: number },
 ): Promise<DetectionTaskDetail> {
-  return get<DetectionTaskDetail>(`/datasets/${datasetId}/detection-tasks/${taskId}`)
+  const sp = new URLSearchParams()
+  if (params?.page)
+    sp.set('page', String(params.page))
+  if (params?.limit)
+    sp.set('limit', String(params.limit))
+  const qs = sp.toString()
+  return get<DetectionTaskDetail>(`/datasets/${datasetId}/detection-tasks/${taskId}${qs ? `?${qs}` : ''}`)
 }
 
 export function deleteDetectionTask(

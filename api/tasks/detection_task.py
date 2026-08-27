@@ -138,7 +138,7 @@ def _detect_segments_and_update_progress(
     Persists per-chunk progress to the task row so the frontend
     can show "chunk M of N" for the current file.
 
-    Returns ``(updated_count, failed_count, total_segments, interrupted)``.
+    Returns ``(updated_count, failed_count, total_segments, interrupted, tokens_used)``.
     """
     from models.enums import SegmentStatus
 
@@ -159,6 +159,7 @@ def _detect_segments_and_update_progress(
 
     updated = 0
     failed = 0
+    total_tokens = 0
 
     for idx, seg in pending:
         task = db.session.scalar(
@@ -166,12 +167,33 @@ def _detect_segments_and_update_progress(
         )
         if task and task.status == TaskStatus.INTERRUPTED:
             logger.info("Task %s interrupted during detection", task_id)
-            return updated, failed, total, True
+            return updated, failed, total, True, total_tokens
 
         logger.info("Detecting segment %d/%d (id=%s, len=%d)", idx, total, seg.id, len(seg.content))
         raw = seg.content
         try:
-            ents = _preloaded_get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id)
+            result = _preloaded_get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id, return_metadata=True)
+            ents, metadata = result
+            call_tokens = 0
+            if metadata and isinstance(metadata, dict):
+                call_tokens = int(metadata.get("total_tokens", 0) or 0)
+                total_tokens += call_tokens
+            # 方案 A：每轮推理后写快照（抗坑1：首推理时同时写 processing_started_at）
+            if call_tokens > 0:
+                now = datetime.utcnow()
+                # processing_started_at 只在第一次真正拿到 tokens 时写入 (抗坑 1)
+                stmt = DetectionTask.__table__.update().where(DetectionTask.id == task_id)
+                values_update = {
+                    "last_snapshot_at": now,
+                    "live_total_tokens": DetectionTask.__table__.c.live_total_tokens + call_tokens,
+                }
+                # 只有当 processing_started_at 为 NULL 时才更新，用 CASE 做条件式 UPDATE
+                from sqlalchemy import case as sa_case
+                values_update["processing_started_at"] = sa_case(
+                    (DetectionTask.__table__.c.processing_started_at.is_(None), now),
+                    else_=DetectionTask.__table__.c.processing_started_at,
+                )
+                db.session.execute(stmt.values(**values_update))
             if mode == "3":
                 seg.sensitive_entities_memprivacy_17b = ents or None
             elif mode == "2":
@@ -190,7 +212,6 @@ def _detect_segments_and_update_progress(
             select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
         )
         if task:
-            # Use update() to avoid overwriting other fields (like embedding progress)
             db.session.execute(
                 DetectionTask.__table__.update()
                 .where(DetectionTask.id == task_id)
@@ -208,7 +229,7 @@ def _detect_segments_and_update_progress(
         db.session.rollback()
         raise
 
-    return updated, failed, total, False
+    return updated, failed, total, False, total_tokens
 
 
 def _clean_up_old_document_for_file(abs_path: str, dataset_id: str, doc_form: str):
@@ -492,6 +513,12 @@ def run_detection_task(self, task_id: str):
                 current_file_total_segments=0,
                 completed_files=0,
                 failed_files=0,
+                total_tokens=0,
+                started_at=datetime.utcnow(),
+                completed_at=None,
+                processing_started_at=None,
+                last_snapshot_at=None,
+                live_total_tokens=0,
             )
         )
         db.session.commit()
@@ -767,10 +794,14 @@ def run_detection_task(self, task_id: str):
             )
             total_segments = completed_segments
 
+            detection_started_at = datetime.utcnow()
             db.session.execute(
                 DetectionTaskFile.__table__.update()
                 .where(DetectionTaskFile.id == task_file.id)
-                .values(status=TaskFileStatus.DETECTING)
+                .values(
+                    status=TaskFileStatus.DETECTING,
+                    started_at=detection_started_at,
+                )
             )
             db.session.execute(
                 DetectionTask.__table__.update()
@@ -788,7 +819,7 @@ def run_detection_task(self, task_id: str):
         # Re-fetch to get latest status (may have just transitioned from INDEXING)
         task_file = db.session.get(DetectionTaskFile, task_file.id)
         if task_file and task_file.status == TaskFileStatus.DETECTING:
-            updated, failed, total_segments, interrupted = _detect_segments_and_update_progress(
+            updated, failed, total_segments, interrupted, tokens_used = _detect_segments_and_update_progress(
                 task_file.document_id, tenant_id, mode, task_id
             )
 
@@ -814,6 +845,8 @@ def run_detection_task(self, task_id: str):
                         status=TaskFileStatus.FAILED,
                         error_message=f"Detection failed for {failed}/{total_segments} segments",
                         detected_at=detected_at,
+                        total_tokens=tokens_used,
+                        completed_at=detected_at,
                     )
                 )
                 db.session.commit()
@@ -825,19 +858,54 @@ def run_detection_task(self, task_id: str):
                     .values(
                         status=TaskFileStatus.DETECTED,
                         detected_at=detected_at,
+                        total_tokens=tokens_used,
+                        completed_at=detected_at,
                     )
                 )
                 db.session.commit()
                 total_updated += 1
                 last_file_total_segments = total_segments
 
+            # Update task total_tokens by summing all file tokens
+            total_file_tokens = db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
+                .where(DetectionTaskFile.task_id == task_id)
+            ) or 0
+
+            # Update task started_at from earliest file started_at
+            earliest_started = db.session.scalar(
+                select(func.min(DetectionTaskFile.started_at))
+                .where(
+                    DetectionTaskFile.task_id == task_id,
+                    DetectionTaskFile.started_at.isnot(None),
+                )
+            )
+
+            # Update task completed_at to latest file completed_at
+            latest_completed = db.session.scalar(
+                select(func.max(DetectionTaskFile.completed_at))
+                .where(
+                    DetectionTaskFile.task_id == task_id,
+                    DetectionTaskFile.completed_at.isnot(None),
+                )
+            )
+
+            update_values = {
+                "completed_files": total_updated,
+                "failed_files": total_failed,
+                "total_tokens": total_file_tokens,
+                # 结束时把 live_total_tokens 和最终聚合值对齐 (兜底)
+                "live_total_tokens": total_file_tokens,
+            }
+            if earliest_started:
+                update_values["started_at"] = earliest_started
+            if latest_completed:
+                update_values["completed_at"] = latest_completed
+
             db.session.execute(
                 DetectionTask.__table__.update()
                 .where(DetectionTask.id == task_id)
-                .values(
-                    completed_files=total_updated,
-                    failed_files=total_failed,
-                )
+                .values(**update_values)
             )
             db.session.commit()
             continue
@@ -846,51 +914,106 @@ def run_detection_task(self, task_id: str):
         select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
     )
     if final_task and final_task.status != TaskStatus.INTERRUPTED:
-        if total_updated > 0:
-            final_task.status = TaskStatus.COMPLETED
-        else:
-            final_task.status = TaskStatus.FAILED
-        final_task.completed_files = total_updated
-        final_task.failed_files = total_failed
-        final_task.current_file_index = total_docs
-        final_task.current_file_indexing_status = None
-        if total_updated > 0:
-            if last_file_total_segments == 0:
-                last_file = db.session.scalar(
-                    select(DetectionTaskFile)
-                    .where(
-                        DetectionTaskFile.task_id == task_id,
-                        DetectionTaskFile.status == TaskFileStatus.DETECTED,
-                    )
-                    .order_by(DetectionTaskFile.created_at.desc(), DetectionTaskFile.id.desc())
-                    .limit(1)
-                )
-                if last_file and last_file.document_id:
-                    last_file_total_segments = (
-                        db.session.scalar(
-                            select(func.count(DocumentSegment.id)).where(
-                                DocumentSegment.document_id == last_file.document_id,
-                                DocumentSegment.status != SegmentStatus.RE_SEGMENT,
-                            )
-                        )
-                        or 0
-                    )
-            if last_file_total_segments > 0:
-                final_task.current_chunk_index = last_file_total_segments
-                final_task.current_chunk_total = last_file_total_segments
-                final_task.current_file_completed_segments = last_file_total_segments
-                final_task.current_file_total_segments = last_file_total_segments
-            else:
-                final_task.current_chunk_index = 0
-                final_task.current_chunk_total = 0
-                final_task.current_file_completed_segments = 0
-                final_task.current_file_total_segments = 0
-        else:
-            final_task.current_chunk_index = 0
-            final_task.current_chunk_total = 0
-            final_task.current_file_completed_segments = 0
-            final_task.current_file_total_segments = 0
+        # Recalculate totals from files
+        total_file_tokens = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
+            .where(DetectionTaskFile.task_id == task_id)
+        ) or 0
+
+        earliest_started = db.session.scalar(
+            select(func.min(DetectionTaskFile.started_at))
+            .where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.started_at.isnot(None),
+            )
+        )
+
+        latest_completed = db.session.scalar(
+            select(func.max(DetectionTaskFile.completed_at))
+            .where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.completed_at.isnot(None),
+            )
+        ) or datetime.utcnow()
+
+        final_status = TaskStatus.COMPLETED if total_updated > 0 else TaskStatus.FAILED
+
+        update_data = {
+            "status": final_status,
+            "completed_files": total_updated,
+            "failed_files": total_failed,
+            "current_file_index": total_docs,
+            "current_file_indexing_status": None,
+            "completed_at": latest_completed,
+            "total_tokens": total_file_tokens,
+        }
+        if earliest_started:
+            update_data["started_at"] = earliest_started
+
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(DetectionTask.id == task_id)
+            .values(**update_data)
+        )
         db.session.commit()
+
+        if total_updated > 0:
+            last_file_total_segments = 0
+            last_file = db.session.scalar(
+                select(DetectionTaskFile)
+                .where(
+                    DetectionTaskFile.task_id == task_id,
+                    DetectionTaskFile.status == TaskFileStatus.DETECTED,
+                )
+                .order_by(DetectionTaskFile.created_at.desc(), DetectionTaskFile.id.desc())
+                .limit(1)
+            )
+            if last_file and last_file.document_id:
+                last_file_total_segments = (
+                    db.session.scalar(
+                        select(func.count(DocumentSegment.id)).where(
+                            DocumentSegment.document_id == last_file.document_id,
+                            DocumentSegment.status != SegmentStatus.RE_SEGMENT,
+                        )
+                    )
+                    or 0
+                )
+            if last_file_total_segments > 0:
+                db.session.execute(
+                    DetectionTask.__table__.update()
+                    .where(DetectionTask.id == task_id)
+                    .values(
+                        current_chunk_index=last_file_total_segments,
+                        current_chunk_total=last_file_total_segments,
+                        current_file_completed_segments=last_file_total_segments,
+                        current_file_total_segments=last_file_total_segments,
+                    )
+                )
+                db.session.commit()
+            else:
+                db.session.execute(
+                    DetectionTask.__table__.update()
+                    .where(DetectionTask.id == task_id)
+                    .values(
+                        current_chunk_index=0,
+                        current_chunk_total=0,
+                        current_file_completed_segments=0,
+                        current_file_total_segments=0,
+                    )
+                )
+                db.session.commit()
+        else:
+            db.session.execute(
+                DetectionTask.__table__.update()
+                .where(DetectionTask.id == task_id)
+                .values(
+                    current_chunk_index=0,
+                    current_chunk_total=0,
+                    current_file_completed_segments=0,
+                    current_file_total_segments=0,
+                )
+            )
+            db.session.commit()
 
     logger.info(
         "Detection task %s finished: %d/%d files processed, %d failed",

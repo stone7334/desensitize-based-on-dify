@@ -265,7 +265,12 @@ def _ensure_model_available(tenant_id: str, mode: str = "2") -> None:
         )
 
 
-def memprivacy_predict(text: str, tenant_id: str, mode: str = "2") -> list[dict]:
+def memprivacy_predict(
+    text: str,
+    tenant_id: str,
+    mode: str = "2",
+    return_metadata: bool = False,
+) -> list[dict] | tuple[list[dict], dict]:
     """Detect sensitive information in ``text`` via MemPrivacy model.
 
     The model variant is selected by ``mode``:
@@ -280,13 +285,16 @@ def memprivacy_predict(text: str, tenant_id: str, mode: str = "2") -> list[dict]
     ``{entity_text, entity_type, start, end, prob, source}``, plus the extra
     ``privacy_level`` field (``"PL1"``–``"PL4"`` or ``None``).
 
+    If ``return_metadata=True``, returns a tuple ``(entities, metadata)``
+    where ``metadata`` contains token usage statistics.
+
     If the model invocation fails or returns an unparseable response, an
-    empty list is returned and the error is logged. This mirrors the
-    failure semantics of ``raner_predict`` (which returns ``[]`` on model
-    errors) so callers need not distinguish the two engines.
+    empty list is returned (or ``([], {})`` when ``return_metadata=True``).
+    This mirrors the failure semantics of ``raner_predict`` (which returns
+    ``[]`` on model errors) so callers need not distinguish the two engines.
     """
     if not text.strip():
-        return []
+        return ([], {}) if return_metadata else []
 
     model_name = _MODEL_NAMES.get(mode, _MODEL_NAMES["2"])
     _logger.info("MemPrivacy predict using mode=%s, model=%s", mode, model_name)
@@ -313,15 +321,13 @@ def memprivacy_predict(text: str, tenant_id: str, mode: str = "2") -> list[dict]
     _logger.debug("MemPrivacy prompt built (mode=%s, model=%s, text_len=%d)", mode, model_name, len(text))
 
     model_parameters = {
-        # Official recommended values (same for 4B and 1.7B):
-        #   temperature=0.1, top_p=0.1, repetition_penalty=1.05, max_tokens=6144
-        # Ollama maps max_tokens to num_predict with a hard 4096 cap,
-        # so we cannot use the recommended 6144.
         "max_tokens": 4096,
         "temperature": 0.1,
         "top_p": 0.1,
         "repetition_penalty": 1.05,
     }
+
+    token_metadata = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
     try:
         response = model_instance.invoke_llm(
@@ -329,18 +335,31 @@ def memprivacy_predict(text: str, tenant_id: str, mode: str = "2") -> list[dict]
             model_parameters=model_parameters,
             stream=False,
         )
+        if hasattr(response, 'usage') and response.usage:
+            usage = response.usage
+            token_metadata = {
+                "prompt_tokens": getattr(usage, 'prompt_tokens', 0) or 0,
+                "completion_tokens": getattr(usage, 'completion_tokens', 0) or 0,
+                "total_tokens": getattr(usage, 'total_tokens', 0) or 0,
+            }
+            _logger.info(
+                "MemPrivacy token usage: prompt=%d, completion=%d, total=%d",
+                token_metadata["prompt_tokens"],
+                token_metadata["completion_tokens"],
+                token_metadata["total_tokens"],
+            )
     except (InvokeAuthorizationError, InvokeError) as e:
         _logger.exception(
             "MemPrivacy model invocation failed (mode=%s, model=%s, error_type=%s)",
             mode, model_name, type(e).__name__,
         )
-        return []
+        return ([], {}) if return_metadata else []
     except Exception as e:
         _logger.exception(
             "MemPrivacy model invocation failed unexpectedly (mode=%s, model=%s, error_type=%s)",
             mode, model_name, type(e).__name__,
         )
-        return []
+        return ([], {}) if return_metadata else []
 
     answer = response.message.get_text_content() if response.message else ""
     _logger.debug("MemPrivacy raw response (mode=%s, model=%s, len=%d): %.200s", mode, model_name, len(answer), answer)
@@ -348,10 +367,8 @@ def memprivacy_predict(text: str, tenant_id: str, mode: str = "2") -> list[dict]
 
     if not answer:
         _logger.warning("MemPrivacy returned empty content (mode=%s, model=%s)", mode, model_name)
-        return []
+        return ([], token_metadata) if return_metadata else []
 
-    # Parse the model output — try strict json.loads first, then fall back
-    # to json_repair (if available) to handle stray text or extra commas.
     try:
         raw_items = json.loads(answer)
     except json.JSONDecodeError:
@@ -364,21 +381,21 @@ def memprivacy_predict(text: str, tenant_id: str, mode: str = "2") -> list[dict]
                     len(answer),
                     answer,
                 )
-                return []
+                return ([], token_metadata) if return_metadata else []
         else:
             _logger.warning(
                 "MemPrivacy returned invalid JSON and json_repair is not available (length=%d): %.200s",
                 len(answer),
                 answer,
             )
-            return []
+            return ([], token_metadata) if return_metadata else []
 
     if not isinstance(raw_items, list):
         _logger.warning(
             "MemPrivacy returned non-array JSON: %s",
             type(raw_items).__name__,
         )
-        return []
+        return ([], token_metadata) if return_metadata else []
 
     entities = _locate_and_normalize(text, raw_items)
 
@@ -389,4 +406,6 @@ def memprivacy_predict(text: str, tenant_id: str, mode: str = "2") -> list[dict]
         len(raw_items) - len(entities),
     )
 
+    if return_metadata:
+        return entities, token_metadata
     return entities

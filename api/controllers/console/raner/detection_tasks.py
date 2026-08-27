@@ -89,12 +89,15 @@ def _serialize_task_file(f: DetectionTaskFile) -> dict:
         "error_message": f.error_message,
         "uploaded_at": f.uploaded_at.isoformat() if f.uploaded_at else None,
         "detected_at": f.detected_at.isoformat() if f.detected_at else None,
+        "total_tokens": f.total_tokens,
+        "started_at": f.started_at.isoformat() if f.started_at else None,
+        "completed_at": f.completed_at.isoformat() if f.completed_at else None,
         "created_at": f.created_at.isoformat() if f.created_at else None,
         "updated_at": f.updated_at.isoformat() if f.updated_at else None,
     }
 
 
-def _serialize_task(task: DetectionTask, include_files: bool = False) -> dict:
+def _serialize_task(task: DetectionTask, include_files: bool = False, files: list | None = None) -> dict:
     """Convert a DetectionTask row to a JSON-serialisable dict."""
     try:
         result = {
@@ -114,6 +117,20 @@ def _serialize_task(task: DetectionTask, include_files: bool = False) -> dict:
             "current_file_indexing_status": task.current_file_indexing_status,
             "current_file_completed_segments": task.current_file_completed_segments,
             "current_file_total_segments": task.current_file_total_segments,
+            "total_tokens": task.total_tokens,
+            "started_at": task.started_at.isoformat() if task.started_at else None,
+            "completed_at": task.completed_at.isoformat() if task.completed_at else None,
+            "processing_started_at": (
+                task.processing_started_at.isoformat()
+                if getattr(task, "processing_started_at", None)
+                else None
+            ),
+            "last_snapshot_at": (
+                task.last_snapshot_at.isoformat()
+                if getattr(task, "last_snapshot_at", None)
+                else None
+            ),
+            "live_total_tokens": getattr(task, "live_total_tokens", 0) or 0,
             "created_by": task.created_by,
             "created_at": task.created_at.isoformat() if task.created_at else None,
             "updated_at": task.updated_at.isoformat() if task.updated_at else None,
@@ -125,11 +142,12 @@ def _serialize_task(task: DetectionTask, include_files: bool = False) -> dict:
 
     if include_files:
         try:
-            files = db.session.scalars(
-                select(DetectionTaskFile)
-                .where(DetectionTaskFile.task_id == task.id)
-                .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
-            ).all()
+            if files is None:
+                files = db.session.scalars(
+                    select(DetectionTaskFile)
+                    .where(DetectionTaskFile.task_id == task.id)
+                    .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
+                ).all()
             result["files"] = [_serialize_task_file(f) for f in files]
         except Exception:
             logger.exception("[_serialize_task] Failed to load files for task %s", task.id)
@@ -266,13 +284,25 @@ class DetectionTaskListApi(Resource):
             except ValueError:
                 pass
 
+        # Pagination
+        page = max(int(request.args.get('page', 1)), 1)
+        limit = min(int(request.args.get('limit', 20)), 100)
+
+        total_count = db.session.scalar(
+            select(func.count()).select_from(query.subquery())
+        ) or 0
+
         tasks = db.session.scalars(
             query.order_by(DetectionTask.created_at.desc())
+            .offset((page - 1) * limit)
+            .limit(limit)
         ).all()
 
         return {
             "tasks": [_serialize_task(t) for t in tasks],
-            "total": len(tasks),
+            "total": total_count,
+            "page": page,
+            "limit": limit,
         }, 200
 
     @console_ns.doc("create_detection_task")
@@ -409,7 +439,43 @@ class DetectionTaskDetailApi(Resource):
 
             raise NotFound("Task not found.")
 
-        return _serialize_task(task, include_files=True), 200
+        # Pagination for files
+        page = max(int(request.args.get("page", 1) or 1), 1)
+        limit = request.args.get("limit")
+        try:
+            limit = int(limit) if limit is not None else None
+        except (TypeError, ValueError):
+            limit = None
+        if limit is not None:
+            limit = max(min(limit, 200), 1)
+
+        files_stmt = (
+            select(DetectionTaskFile)
+            .where(DetectionTaskFile.task_id == task_id_str)
+            .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
+        )
+        if limit is not None:
+            total_files = db.session.scalar(
+                select(func.count()).select_from(DetectionTaskFile).where(DetectionTaskFile.task_id == task_id_str)
+            ) or 0
+            files_page = db.session.scalars(
+                files_stmt.offset((page - 1) * limit).limit(limit)
+            ).all()
+            data = _serialize_task(task, include_files=True, files=files_page)
+            data["file_pagination"] = {
+                "total": total_files,
+                "page": page,
+                "limit": limit,
+            }
+        else:
+            files_all = db.session.scalars(files_stmt).all()
+            data = _serialize_task(task, include_files=True, files=files_all)
+            data["file_pagination"] = {
+                "total": len(files_all),
+                "page": 1,
+                "limit": max(len(files_all), 1),
+            }
+        return data, 200
 
     @console_ns.doc("delete_detection_task")
     @console_ns.doc(description="Delete a detection task and its files")
