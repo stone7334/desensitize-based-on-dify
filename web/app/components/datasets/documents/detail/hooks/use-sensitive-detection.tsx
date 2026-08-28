@@ -6,7 +6,7 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { detectAndSaveStream, detectSensitiveInfo, fetchSensitiveEntities } from '@/service/knowledge/ner'
+import { detectAndSaveStream, detectSensitiveInfo, fetchSensitiveEntities, ModelUnavailableError } from '@/service/knowledge/ner'
 import { useSegmentListKey } from '@/service/knowledge/use-segment'
 import { SensitiveDetectionContext } from './sensitive-detection-context'
 
@@ -208,7 +208,10 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
         toast.success(t('metadata.sensitiveDetection.saveSuccess', { ns: 'dataset' }))
     }
     catch (e: unknown) {
-      toast.error(e instanceof Error ? e.message : t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
+      if (e instanceof ModelUnavailableError)
+        toast.error(t('metadata.sensitiveDetection.modelUnavailable', { ns: 'dataset' }))
+      else
+        toast.error(e instanceof Error ? e.message : t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
     }
     finally {
       setIsSaving(false)

@@ -44,6 +44,7 @@ if not _api_dir_in_path:
 # module initialization) ensures the modules are cached in sys.modules before
 # any greenlet runs.
 from celery import shared_task
+from celery.exceptions import Retry
 from flask import current_app, g
 from sqlalchemy import delete, func, select
 
@@ -52,6 +53,10 @@ from core.db.session_factory import session_factory
 from core.rag.index_processor.index_processor_factory import IndexProcessorFactory
 from extensions.ext_database import db
 from extensions.ext_storage import storage
+from graphon.model_runtime.errors.invoke import (
+    InvokeAuthorizationError,
+    InvokeServerUnavailableError,
+)
 from internal.memprivacy.memprivacy_infer import (
     _ensure_model_available as _preloaded_ensure_model_available,
 )
@@ -73,6 +78,17 @@ from services.dataset_service import DocumentService
 from services.file_service import FileService
 
 logger = logging.getLogger(__name__)
+
+
+class ModelUnavailableError(Exception):
+    """Model backend is unreachable/unauthorized — environment-level fault.
+
+    Raised when the detection model service cannot be reached (connection
+    refused, server unavailable, auth failure).  Unlike per-segment data
+    errors, retrying the remaining segments/files of the task is pointless,
+    so the whole task is aborted.
+    """
+
 
 _LOCAL_FILE_ALLOWED_EXTENSIONS = {"docx", "pdf", "txt", "xlsx", "csv"}
 
@@ -162,13 +178,6 @@ def _detect_segments_and_update_progress(
     total_tokens = 0
 
     for idx, seg in pending:
-        task = db.session.scalar(
-            select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
-        )
-        if task and task.status == TaskStatus.INTERRUPTED:
-            logger.info("Task %s interrupted during detection", task_id)
-            return updated, failed, total, True, total_tokens
-
         logger.info("Detecting segment %d/%d (id=%s, len=%d)", idx, total, seg.id, len(seg.content))
         raw = seg.content
         try:
@@ -201,8 +210,13 @@ def _detect_segments_and_update_progress(
             else:
                 seg.sensitive_entities = ents or None
             updated += 1
+        except (InvokeAuthorizationError, InvokeServerUnavailableError) as e:
+            # Environment-level fault (backend down / auth broken):
+            # abort the whole task via ModelUnavailableError.
+            logger.exception("Model service unavailable (segment %s)", seg.id)
+            raise ModelUnavailableError(str(e)) from e
         except ValueError:
-            logger.exception("Model unavailable during detection (segment %s)", seg.id)
+            logger.exception("Detection failed for segment %s", seg.id)
             failed += 1
         except Exception:
             logger.exception("Sensitive detection failed for segment %s", seg.id)
@@ -469,8 +483,103 @@ def _upload_and_submit_indexing(task_file, dataset, account):
     return doc_id
 
 
+def _mark_task_failed_globally(task_id: str, error: Exception):
+    """Global safety net for unexpected worker crashes.
+
+    Ensures the task and any in-flight file reach a terminal FAILED
+    state instead of being stuck in RUNNING forever (which would make
+    the frontend spin indefinitely).
+    """
+    logger.exception("Detection task %s crashed unexpectedly", task_id)
+    try:
+        db.session.rollback()
+    except Exception:
+        logger.exception("Session rollback failed while failing task %s", task_id)
+
+    try:
+        now = datetime.utcnow()
+        db.session.execute(
+            DetectionTaskFile.__table__.update()
+            .where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.status.in_([
+                    TaskFileStatus.UPLOADING,
+                    TaskFileStatus.INDEXING,
+                    TaskFileStatus.DETECTING,
+                ]),
+            )
+            .values(
+                status=TaskFileStatus.FAILED,
+                error_message=f"Unexpected worker error: {error}",
+                completed_at=now,
+            )
+        )
+        total_file_tokens = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
+            .where(DetectionTaskFile.task_id == task_id)
+        ) or 0
+        completed_count = db.session.scalar(
+            select(func.count(DetectionTaskFile.id)).where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.status == TaskFileStatus.DETECTED,
+            )
+        ) or 0
+        failed_count = db.session.scalar(
+            select(func.count(DetectionTaskFile.id)).where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.status == TaskFileStatus.FAILED,
+            )
+        ) or 0
+        earliest_started = db.session.scalar(
+            select(func.min(DetectionTaskFile.started_at))
+            .where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.started_at.isnot(None),
+            )
+        )
+        update_vals = {
+            "status": TaskStatus.FAILED,
+            "completed_files": completed_count,
+            "failed_files": failed_count,
+            "total_tokens": total_file_tokens,
+            "live_total_tokens": total_file_tokens,
+            "completed_at": now,
+            "current_file_indexing_status": None,
+        }
+        if earliest_started:
+            update_vals["started_at"] = earliest_started
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(
+                DetectionTask.id == task_id,
+                DetectionTask.status != TaskStatus.INTERRUPTED,
+            )
+            .values(**update_vals)
+        )
+        db.session.commit()
+    except Exception:
+        logger.exception("Failed to mark task %s as FAILED after crash", task_id)
+        db.session.rollback()
+
+
 @shared_task(queue="dataset", bind=True, max_retries=None)
 def run_detection_task(self, task_id: str):
+    """Execute a detection task asynchronously with a global safety net.
+
+    Any unexpected exception escaping the implementation is caught here
+    so the task / in-flight files always reach a terminal FAILED state
+    instead of leaving the Celery task (and the UI) stuck in RUNNING.
+    Celery's ``Retry`` control-flow exception is re-raised untouched.
+    """
+    try:
+        _run_detection_task_impl(self, task_id)
+    except Retry:
+        raise
+    except Exception as e:
+        _mark_task_failed_globally(task_id, e)
+
+
+def _run_detection_task_impl(self, task_id: str):
     """Execute a detection task asynchronously using Celery retry.
 
     Instead of blocking on indexing completion, the task exits after
@@ -492,34 +601,85 @@ def run_detection_task(self, task_id: str):
         return
 
     if self.request.retries == 0:
-        # Reset all file statuses to pending to ensure clean start
+        # Reset in-flight / previously-failed files back to PENDING so a
+        # restart retries everything that has not succeeded yet, while
+        # DETECTED rows are left untouched (never re-processed, no extra
+        # token cost) to enable file-level resume on restart.
         db.session.execute(
             DetectionTaskFile.__table__.update()
-            .where(DetectionTaskFile.task_id == task_id)
+            .where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.status.in_([
+                    TaskFileStatus.UPLOADING,
+                    TaskFileStatus.INDEXING,
+                    TaskFileStatus.DETECTING,
+                    TaskFileStatus.FAILED,
+                ]),
+            )
             .values(status=TaskFileStatus.PENDING)
         )
+
+        # Aggregate totals from whatever files already finished (covers
+        # the resume-after-interrupt case).  started_at / completed_at
+        # are derived from the files so they remain accurate across
+        # stop/resume cycles.  processing_started_at is preserved so
+        # tok/s averages skip queuing time consistently.
+        completed_count = db.session.scalar(
+            select(func.count(DetectionTaskFile.id)).where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.status == TaskFileStatus.DETECTED,
+            )
+        ) or 0
+        failed_count = db.session.scalar(
+            select(func.count(DetectionTaskFile.id)).where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.status == TaskFileStatus.FAILED,
+            )
+        ) or 0
+        token_sum = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
+                DetectionTaskFile.task_id == task_id,
+            )
+        ) or 0
+        earliest_started = db.session.scalar(
+            select(func.min(DetectionTaskFile.started_at)).where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.started_at.isnot(None),
+            )
+        )
+        latest_completed = db.session.scalar(
+            select(func.max(DetectionTaskFile.completed_at)).where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.completed_at.isnot(None),
+            )
+        )
+
+        task_update = {
+            "status": TaskStatus.RUNNING,
+            "current_file_index": 0,
+            "current_file_name": None,
+            "current_chunk_index": 0,
+            "current_chunk_total": 0,
+            "current_file_indexing_status": None,
+            "current_file_completed_segments": 0,
+            "current_file_total_segments": 0,
+            "completed_files": completed_count,
+            "failed_files": failed_count,
+            "total_tokens": token_sum,
+            "live_total_tokens": token_sum,
+            "last_snapshot_at": None,
+        }
+        if earliest_started is not None:
+            task_update["started_at"] = earliest_started
+        # Only clear completed_at if no files are done yet; otherwise keep
+        # the latest finished-at so the UI doesn't drop historical timing.
+        if latest_completed is not None:
+            task_update["completed_at"] = None
 
         db.session.execute(
             DetectionTask.__table__.update()
             .where(DetectionTask.id == task_id)
-            .values(
-                status=TaskStatus.RUNNING,
-                current_file_index=0,
-                current_file_name=None,
-                current_chunk_index=0,
-                current_chunk_total=0,
-                current_file_indexing_status=None,
-                current_file_completed_segments=0,
-                current_file_total_segments=0,
-                completed_files=0,
-                failed_files=0,
-                total_tokens=0,
-                started_at=datetime.utcnow(),
-                completed_at=None,
-                processing_started_at=None,
-                last_snapshot_at=None,
-                live_total_tokens=0,
-            )
+            .values(**task_update)
         )
         db.session.commit()
 
@@ -782,7 +942,7 @@ def run_detection_task(self, task_id: str):
                 logger.info("[WORKER] Indexing not done (%s), retry in 3s", status)
                 raise self.retry(countdown=3)
 
-            # Indexing completed - count segments and transition to DETECTING
+            # Indexing completed - count segments, backfill char_count/file_size, transition to DETECTING
             completed_segments = (
                 db.session.scalar(
                     select(func.count(DocumentSegment.id)).where(
@@ -794,11 +954,29 @@ def run_detection_task(self, task_id: str):
             )
             total_segments = completed_segments
 
+            # Backfill char_count and processing-level file_size on the
+            # task file row.  We intentionally compute the total character
+            # length from DocumentSegment.content (which is always
+            # populated and represents exactly what is sent into the LLM)
+            # instead of relying on Document.word_count, because the
+            # latter may stay NULL for some document parsers.
+            segments_char_total = (
+                db.session.scalar(
+                    select(func.coalesce(func.sum(func.length(DocumentSegment.content)), 0)).where(
+                        DocumentSegment.document_id == task_file.document_id,
+                        DocumentSegment.status != SegmentStatus.RE_SEGMENT,
+                    )
+                )
+                or 0
+            )
+            backfill_char_count = segments_char_total if segments_char_total > 0 else None
+
             detection_started_at = datetime.utcnow()
             db.session.execute(
                 DetectionTaskFile.__table__.update()
                 .where(DetectionTaskFile.id == task_file.id)
                 .values(
+                    char_count=backfill_char_count,
                     status=TaskFileStatus.DETECTING,
                     started_at=detection_started_at,
                 )
@@ -819,48 +997,128 @@ def run_detection_task(self, task_id: str):
         # Re-fetch to get latest status (may have just transitioned from INDEXING)
         task_file = db.session.get(DetectionTaskFile, task_file.id)
         if task_file and task_file.status == TaskFileStatus.DETECTING:
-            updated, failed, total_segments, interrupted, tokens_used = _detect_segments_and_update_progress(
-                task_file.document_id, tenant_id, mode, task_id
-            )
-
-            if interrupted:
-                db.session.execute(
-                    DetectionTask.__table__.update()
-                    .where(DetectionTask.id == task_id)
-                    .values(
-                        status=TaskStatus.INTERRUPTED,
-                        completed_files=total_updated,
-                        failed_files=total_failed + failed,
+            try:
+                updated, failed, total_segments, _interrupted, tokens_used = _detect_segments_and_update_progress(
+                    task_file.document_id, tenant_id, mode, task_id
+                )
+            except ModelUnavailableError as e:
+                # Model backend is down/unauthorized: fail the current
+                # file, mark the whole task FAILED and stop.  Remaining
+                # files keep their status so a later re-run can resume.
+                aborted_at = datetime.utcnow()
+                total_file_tokens = db.session.scalar(
+                    select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
+                    .where(DetectionTaskFile.task_id == task_id)
+                ) or 0
+                earliest_started = db.session.scalar(
+                    select(func.min(DetectionTaskFile.started_at))
+                    .where(
+                        DetectionTaskFile.task_id == task_id,
+                        DetectionTaskFile.started_at.isnot(None),
                     )
                 )
-                db.session.commit()
-                return
-
-            detected_at = datetime.utcnow()
-            if failed > 0:
+                total_failed += 1
                 db.session.execute(
                     DetectionTaskFile.__table__.update()
                     .where(DetectionTaskFile.id == task_file.id)
                     .values(
                         status=TaskFileStatus.FAILED,
-                        error_message=f"Detection failed for {failed}/{total_segments} segments",
-                        detected_at=detected_at,
-                        total_tokens=tokens_used,
-                        completed_at=detected_at,
+                        error_message=f"Model service unavailable: {e}",
+                        detected_at=aborted_at,
+                        completed_at=aborted_at,
                     )
+                )
+                task_abort_update = {
+                    "status": TaskStatus.FAILED,
+                    "completed_files": total_updated,
+                    "failed_files": total_failed,
+                    "total_tokens": total_file_tokens,
+                    "live_total_tokens": total_file_tokens,
+                    "completed_at": aborted_at,
+                    "current_file_indexing_status": None,
+                }
+                if earliest_started:
+                    task_abort_update["started_at"] = earliest_started
+                db.session.execute(
+                    DetectionTask.__table__.update()
+                    .where(DetectionTask.id == task_id)
+                    .values(**task_abort_update)
+                )
+                db.session.commit()
+                logger.exception(
+                    "Task %s aborted: model service unavailable. "
+                    "%d files completed, %d failed.",
+                    task_id, total_updated, total_failed,
+                )
+                return
+
+            detected_at = datetime.utcnow()
+            # Final-pass backfill for char_count / file_size.  In the
+            # resume-from-DETECTING path we skip Stage 2 entirely, so
+            # the INDEXING->DETECTING transition never runs.  Compute
+            # values here too (only when still NULL) to guarantee the
+            # fields are populated by the time the file reaches a
+            # terminal state.
+            needs_char = (
+                task_file.char_count is None and task_file.document_id is not None
+            )
+            needs_size = (
+                task_file.file_size is None and task_file.document_id is not None
+            )
+            final_char_count = task_file.char_count
+            final_file_size = task_file.file_size
+            if needs_char or needs_size:
+                if needs_char:
+                    final_char_count = db.session.scalar(
+                        select(func.coalesce(func.sum(func.length(DocumentSegment.content)), 0)).where(
+                            DocumentSegment.document_id == task_file.document_id,
+                            DocumentSegment.status != SegmentStatus.RE_SEGMENT,
+                        )
+                    ) or 0
+                    if final_char_count <= 0:
+                        final_char_count = None
+                if needs_size:
+                    # Document has no file_size column; fall back to the
+                    # local file's actual size on disk.
+                    try:
+                        final_file_size = os.path.getsize(task_file.file_path)
+                    except OSError:
+                        final_file_size = None
+
+            if failed > 0:
+                update_vals = {
+                    "status": TaskFileStatus.FAILED,
+                    "error_message": f"Detection failed for {failed}/{total_segments} segments",
+                    "detected_at": detected_at,
+                    "total_tokens": tokens_used,
+                    "completed_at": detected_at,
+                }
+                if final_char_count is not None:
+                    update_vals["char_count"] = final_char_count
+                if final_file_size is not None:
+                    update_vals["file_size"] = final_file_size
+                db.session.execute(
+                    DetectionTaskFile.__table__.update()
+                    .where(DetectionTaskFile.id == task_file.id)
+                    .values(**update_vals)
                 )
                 db.session.commit()
                 total_failed += 1
             else:
+                update_vals = {
+                    "status": TaskFileStatus.DETECTED,
+                    "detected_at": detected_at,
+                    "total_tokens": tokens_used,
+                    "completed_at": detected_at,
+                }
+                if final_char_count is not None:
+                    update_vals["char_count"] = final_char_count
+                if final_file_size is not None:
+                    update_vals["file_size"] = final_file_size
                 db.session.execute(
                     DetectionTaskFile.__table__.update()
                     .where(DetectionTaskFile.id == task_file.id)
-                    .values(
-                        status=TaskFileStatus.DETECTED,
-                        detected_at=detected_at,
-                        total_tokens=tokens_used,
-                        completed_at=detected_at,
-                    )
+                    .values(**update_vals)
                 )
                 db.session.commit()
                 total_updated += 1

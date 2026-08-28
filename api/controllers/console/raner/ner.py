@@ -20,6 +20,10 @@ from controllers.console.error import ModelNotConfiguredError
 from controllers.console.wraps import account_initialization_required, setup_required
 from core.rag.index_processor.constant.index_type import IndexStructureType
 from extensions.ext_database import db
+from graphon.model_runtime.errors.invoke import (
+    InvokeAuthorizationError,
+    InvokeServerUnavailableError,
+)
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import Document, DocumentSegment
 from models.enums import SegmentStatus
@@ -247,6 +251,11 @@ class NerApi(Resource):
                 all_ents = get_all_sensitive_info(text, mode=mode, tenant_id=current_tenant_id)
             except ValueError as e:
                 raise ModelNotConfiguredError(str(e))
+            except (InvokeAuthorizationError, InvokeServerUnavailableError):
+                # Environment-level fault: surface as a 500 instead of
+                # silently returning an empty result.
+                logger.exception("Model service unavailable during NER extraction")
+                raise
             except Exception:
                 logger.exception("Combined NER extraction failed")
                 all_ents = []
@@ -258,6 +267,9 @@ class NerApi(Resource):
                 all_ents = get_all_sensitive_info(text, mode=mode, tenant_id=current_tenant_id)
             except ValueError as e:
                 raise ModelNotConfiguredError(str(e))
+            except (InvokeAuthorizationError, InvokeServerUnavailableError):
+                logger.exception("Model service unavailable during NER extraction")
+                raise
             except Exception:
                 logger.exception("Combined NER extraction failed")
                 all_ents = []
@@ -269,6 +281,9 @@ class NerApi(Resource):
                 all_ents = get_all_sensitive_info(text, mode=mode, tenant_id=current_tenant_id)
             except ValueError as e:
                 raise ModelNotConfiguredError(str(e))
+            except (InvokeAuthorizationError, InvokeServerUnavailableError):
+                logger.exception("Model service unavailable during MemPrivacy detection")
+                raise
             except Exception:
                 logger.exception("MemPrivacy detection failed")
                 all_ents = []
@@ -480,8 +495,27 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
                 seg.sensitive_entities = ents or None
             updated += 1
             ent_count = len(ents) if ents else 0
+        except (InvokeAuthorizationError, InvokeServerUnavailableError) as e:
+            # Environment-level fault (model backend down / auth broken):
+            # emit a dedicated event and abort detection.  Callers that
+            # batch multiple documents watch for this event and stop
+            # processing the remaining ones.  Persist segments detected
+            # so far before returning (the end-of-loop commit is skipped).
+            logger.exception("Model service unavailable (segment %s, mode %s)", seg.id, mode)
+            try:
+                db.session.commit()
+            except Exception:
+                logger.exception("Commit failed before model-unavailable abort")
+                db.session.rollback()
+            abort_payload = {
+                "event": "model_unavailable",
+                "segment_id": str(seg.id),
+                "message": str(e),
+            }
+            yield f"data: {json.dumps(abort_payload)}\n\n"
+            return
         except ValueError:
-            logger.exception("Model unavailable during streaming detection (segment %s, mode %s)", seg.id, mode)
+            logger.exception("Detection failed for streaming segment (segment %s, mode %s)", seg.id, mode)
             failed += 1
             ent_count = 0
         except Exception:
@@ -1044,12 +1078,21 @@ class BatchSensitiveDetectSaveStreamApi(Resource):
                 yield f"data: {json.dumps(doc_start_evt)}\n\n"
 
                 # Run per-document detection using the existing generator
+                batch_aborted = False
                 for event_line in _stream_detect_and_persist(doc_id, current_tenant_id):
                     # Parse the inner event to enrich with doc-level progress
                     try:
                         inner_json = event_line.strip()
                         inner_json = inner_json.removeprefix("data: ")
                         evt = json.loads(inner_json)
+                        if evt.get("event") == "model_unavailable":
+                            # Model backend down: abort the whole batch.
+                            evt["document_id"] = doc_id
+                            evt["current_doc"] = doc_idx + 1
+                            evt["total_documents"] = total_docs
+                            yield f"data: {json.dumps(evt)}\n\n"
+                            batch_aborted = True
+                            break
                         # Enrich progress events with document-level counters
                         if evt.get("event") == "progress":
                             evt["document_id"] = doc_id
@@ -1066,6 +1109,17 @@ class BatchSensitiveDetectSaveStreamApi(Resource):
                         yield f"data: {json.dumps(evt)}\n\n"
                     except Exception:
                         yield event_line
+                if batch_aborted:
+                    batch_done_evt = {
+                        'event': 'batch_done',
+                        'total_documents': total_docs,
+                        'total_updated': total_updated,
+                        'total_failed': total_failed,
+                        'aborted': True,
+                        'error': 'Model service unavailable',
+                    }
+                    yield f"data: {json.dumps(batch_done_evt)}\n\n"
+                    return
 
             batch_done_evt = {
                 'event': 'batch_done',
@@ -1561,6 +1615,7 @@ class BatchLocalFileDetectStreamApi(Resource):
                 doc_id: str | None = None
                 file_updated = 0
                 file_failed = 1
+                batch_aborted = False
 
                 try:
                     # ---- Stage A: read bytes + size limit
@@ -1672,6 +1727,14 @@ class BatchLocalFileDetectStreamApi(Resource):
                             inner_json = event_line.strip()
                             inner_json = inner_json.removeprefix("data: ")
                             evt = json.loads(inner_json)
+                            if evt.get("event") == "model_unavailable":
+                                # Model backend down: abort the whole batch.
+                                evt["document_id"] = doc_id
+                                evt["current_doc"] = doc_idx + 1
+                                evt["total_documents"] = total_docs
+                                yield f"data: {json.dumps(evt)}\n\n"
+                                batch_aborted = True
+                                break
                             if evt.get("event") == "progress":
                                 evt["document_id"] = doc_id
                                 evt["current_doc"] = doc_idx + 1
@@ -1706,6 +1769,18 @@ class BatchLocalFileDetectStreamApi(Resource):
                         'failed': file_failed,
                     }
                     yield f"data: {json.dumps(doc_done_evt)}\n\n"
+
+                if batch_aborted:
+                    batch_done_evt = {
+                        'event': 'batch_done',
+                        'total_documents': total_docs,
+                        'total_updated': total_updated,
+                        'total_failed': total_failed,
+                        'aborted': True,
+                        'error': 'Model service unavailable',
+                    }
+                    yield f"data: {json.dumps(batch_done_evt)}\n\n"
+                    return
 
             batch_done_evt = {
                 'event': 'batch_done',

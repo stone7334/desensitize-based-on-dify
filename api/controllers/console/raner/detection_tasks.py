@@ -683,28 +683,82 @@ class DetectionTaskRunApi(Resource):
         if task.status == TaskStatus.RUNNING:
             return {"error": "Task is already running."}, 400
 
+        from sqlalchemy import func
+
         from models.detection_task import DetectionTaskFile, TaskFileStatus
 
-        # Reset all file statuses to pending to ensure clean start
+        # Reset in-flight / previously-failed files back to PENDING so a
+        # restart retries everything that has not succeeded yet, while
+        # DETECTED (already done) rows are preserved so stopping/resuming
+        # skips finished files.
         db.session.execute(
             DetectionTaskFile.__table__.update()
-            .where(DetectionTaskFile.task_id == task_id_str)
+            .where(
+                DetectionTaskFile.task_id == task_id_str,
+                DetectionTaskFile.status.in_([
+                    TaskFileStatus.UPLOADING,
+                    TaskFileStatus.INDEXING,
+                    TaskFileStatus.DETECTING,
+                    TaskFileStatus.FAILED,
+                ]),
+            )
             .values(status=TaskFileStatus.PENDING)
         )
+
+        # Re-aggregate task-level counters from existing files so UI
+        # totals (completed_files, total_tokens, started_at) remain
+        # consistent across stop/resume cycles.
+        completed_count = db.session.scalar(
+            select(func.count(DetectionTaskFile.id)).where(
+                DetectionTaskFile.task_id == task_id_str,
+                DetectionTaskFile.status == TaskFileStatus.DETECTED,
+            )
+        ) or 0
+        failed_count = db.session.scalar(
+            select(func.count(DetectionTaskFile.id)).where(
+                DetectionTaskFile.task_id == task_id_str,
+                DetectionTaskFile.status == TaskFileStatus.FAILED,
+            )
+        ) or 0
+        token_sum = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
+                DetectionTaskFile.task_id == task_id_str,
+            )
+        ) or 0
+        earliest_started = db.session.scalar(
+            select(func.min(DetectionTaskFile.started_at)).where(
+                DetectionTaskFile.task_id == task_id_str,
+                DetectionTaskFile.started_at.isnot(None),
+            )
+        )
+
+        task_update = {
+            "status": TaskStatus.RUNNING,
+            "current_file_index": 0,
+            "current_chunk_index": 0,
+            "current_chunk_total": 0,
+            "current_file_name": None,
+            "current_file_indexing_status": None,
+            "current_file_completed_segments": 0,
+            "current_file_total_segments": 0,
+            "completed_files": completed_count,
+            "failed_files": failed_count,
+            "total_tokens": token_sum,
+            "live_total_tokens": token_sum,
+            "last_snapshot_at": None,
+            # Wipe completed_at only when resuming a previously fully-
+            # finished task; otherwise leave it null because it will be
+            # re-derived at the end of the worker.
+            "completed_at": None,
+        }
+        if earliest_started is not None:
+            task_update["started_at"] = earliest_started
 
         task.status = TaskStatus.RUNNING
         db.session.execute(
             DetectionTask.__table__.update()
             .where(DetectionTask.id == task_id_str)
-            .values(
-                status=TaskStatus.RUNNING,
-                current_file_index=0,
-                current_chunk_index=0,
-                current_file_name=None,
-                current_file_indexing_status=None,
-                current_file_completed_segments=0,
-                current_file_total_segments=0,
-            )
+            .values(**task_update)
         )
         db.session.commit()
 

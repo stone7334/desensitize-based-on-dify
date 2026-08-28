@@ -155,6 +155,18 @@ export type StreamProgressEvent
   = | { event: 'start', total: number, mode: string }
     | { event: 'progress', current: number, total: number, segment_id: string, entities: number }
     | { event: 'done', updated: number, failed: number, total: number }
+    | { event: 'model_unavailable', segment_id: string, message: string }
+
+/**
+ * Raised when the backend reports the model backend is unreachable
+ * (e.g. Ollama down). Detection aborted; UI shows a dedicated message.
+ */
+export class ModelUnavailableError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ModelUnavailableError'
+  }
+}
 
 /**
  * Stream sensitive-entity detection progress via Server-Sent Events.
@@ -206,8 +218,11 @@ export async function detectAndSaveStream(
   const decoder = new TextDecoder()
   let buffer = ''
   let doneEvent: Extract<StreamProgressEvent, { event: 'done' }> | null = null
+  let abortError: ModelUnavailableError | null = null
 
   while (true) {
+    if (abortError)
+      break
     const { done, value } = await reader.read()
     if (done)
       break
@@ -228,6 +243,12 @@ export async function detectAndSaveStream(
           continue
         try {
           const evt = JSON.parse(jsonStr) as StreamProgressEvent
+          if (evt.event === 'model_unavailable') {
+            // Model backend down: the stream is about to end. Surface a
+            // typed error so callers can show a dedicated message.
+            abortError = new ModelUnavailableError(evt.message || 'Model service unavailable')
+            break
+          }
           onProgress(evt)
           if (evt.event === 'done')
             doneEvent = evt
@@ -240,6 +261,8 @@ export async function detectAndSaveStream(
     }
   }
 
+  if (abortError)
+    throw abortError
   if (!doneEvent)
     throw new Error('Stream ended without done event')
   return doneEvent

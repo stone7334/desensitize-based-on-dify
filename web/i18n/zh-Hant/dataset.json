@@ -144,6 +144,7 @@
   "metadata.sensitiveDetection.detecting": "檢測中...",
   "metadata.sensitiveDetection.error": "敏感資訊檢測失敗",
   "metadata.sensitiveDetection.jumpTo": "定位",
+  "metadata.sensitiveDetection.modelUnavailable": "模型服務不可用，檢測已中止。請確認模型服務（Ollama）已啟動後重試",
   "metadata.sensitiveDetection.noResultHint": "暫無檢測結果，請先點擊上方按鈕進行檢測，或檢測並保存後自動載入已標註內容。",
   "metadata.sensitiveDetection.progressDetecting": "共 {{total}} 段，檢測到第 {{current}} 段",
   "metadata.sensitiveDetection.progressSaving": "共 {{total}} 段，檢測到第 {{current}} 段",

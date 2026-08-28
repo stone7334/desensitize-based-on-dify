@@ -2,6 +2,7 @@ import Cookies from 'js-cookie'
 import { API_PREFIX, CSRF_COOKIE_NAME, CSRF_HEADER_NAME } from '@/config'
 // eslint-disable-next-line no-restricted-imports -- consistent with all other knowledge service modules; gradual migration to consoleClient is tracked separately
 import { get } from '../base'
+import { ModelUnavailableError } from './ner'
 
 export type BatchDetectStreamEvent
   = | { event: 'batch_start', total_documents: number, mode: string }
@@ -10,7 +11,8 @@ export type BatchDetectStreamEvent
     | { event: 'upload_progress', current_doc: number, total_documents: number, stage: 'uploading' | 'indexing' }
     | { event: 'progress', current: number, total: number, segment_id: string, entities: number, document_id: string, current_doc: number, total_documents: number }
     | { event: 'done', updated: number, failed: number, total: number, document_id: string, current_doc: number, total_documents: number }
-    | { event: 'batch_done', total_documents: number, total_updated: number, total_failed: number }
+    | { event: 'model_unavailable', segment_id: string, message: string, document_id?: string, current_doc?: number, total_documents?: number }
+    | { event: 'batch_done', total_documents: number, total_updated: number, total_failed: number, aborted?: boolean, error?: string }
 
 export type BatchDetectDoneEvent = Extract<BatchDetectStreamEvent, { event: 'batch_done' }>
 
@@ -146,11 +148,18 @@ export async function batchDetectLocalSaveStream(
           continue
         try {
           const evt = JSON.parse(jsonStr) as LocalBatchDetectStreamEvent
+          if (evt.event === 'model_unavailable') {
+            // Abort immediately: model backend is down, remaining events
+            // would only repeat the failure.
+            throw new ModelUnavailableError(evt.message || 'Model service unavailable')
+          }
           onProgress(evt)
           if (evt.event === 'batch_done')
             doneEvent = evt
         }
-        catch {
+        catch (e) {
+          if (e instanceof ModelUnavailableError)
+            throw e
           // ignore malformed lines
         }
       }
@@ -227,11 +236,18 @@ export async function batchDetectSaveStream(
           continue
         try {
           const evt = JSON.parse(jsonStr) as BatchDetectStreamEvent
+          if (evt.event === 'model_unavailable') {
+            // Abort immediately: model backend is down, remaining events
+            // would only repeat the failure.
+            throw new ModelUnavailableError(evt.message || 'Model service unavailable')
+          }
           onProgress(evt)
           if (evt.event === 'batch_done')
             doneEvent = evt
         }
-        catch {
+        catch (e) {
+          if (e instanceof ModelUnavailableError)
+            throw e
           // ignore malformed lines
         }
       }

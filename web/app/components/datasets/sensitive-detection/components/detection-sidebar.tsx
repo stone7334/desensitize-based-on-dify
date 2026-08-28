@@ -91,7 +91,10 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
   const router = useRouter()
 
   const handleViewDetail = () => {
-    router.push(`/datasets/${datasetId}/detectionTasks`)
+    // Carry the current task id so the detection task management page
+    // pre-selects this task instead of falling back to the first one.
+    const query = task ? `?taskId=${task.id}` : ''
+    router.push(`/datasets/${datasetId}/detectionTasks${query}`)
   }
 
   const hasTask = !!task

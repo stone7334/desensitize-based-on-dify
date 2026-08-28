@@ -51,7 +51,10 @@ except ImportError:
 
 from graphon.model_runtime.entities.message_entities import UserPromptMessage
 from graphon.model_runtime.entities.model_entities import ModelType
-from graphon.model_runtime.errors.invoke import InvokeAuthorizationError, InvokeError
+from graphon.model_runtime.errors.invoke import (
+    InvokeAuthorizationError,
+    InvokeError,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -341,25 +344,36 @@ def memprivacy_predict(
                 "prompt_tokens": getattr(usage, 'prompt_tokens', 0) or 0,
                 "completion_tokens": getattr(usage, 'completion_tokens', 0) or 0,
                 "total_tokens": getattr(usage, 'total_tokens', 0) or 0,
+                "latency": getattr(usage, 'latency', None),
+                "time_to_first_token": getattr(usage, 'time_to_first_token', None),
+                "time_to_generate": getattr(usage, 'time_to_generate', None),
             }
             _logger.info(
-                "MemPrivacy token usage: prompt=%d, completion=%d, total=%d",
+                "MemPrivacy token usage: prompt=%d, completion=%d, total=%d, "
+                "latency=%r, time_to_first_token=%r, time_to_generate=%r",
                 token_metadata["prompt_tokens"],
                 token_metadata["completion_tokens"],
                 token_metadata["total_tokens"],
+                token_metadata["latency"],
+                token_metadata["time_to_first_token"],
+                token_metadata["time_to_generate"],
             )
     except (InvokeAuthorizationError, InvokeError) as e:
         _logger.exception(
             "MemPrivacy model invocation failed (mode=%s, model=%s, error_type=%s)",
             mode, model_name, type(e).__name__,
         )
-        return ([], {}) if return_metadata else []
+        # Do not swallow invocation errors: the detection loop decides
+        # whether this is environment-level (server unavailable -> abort
+        # the whole task) or a per-segment failure (fail the file,
+        # continue with the next one).
+        raise
     except Exception as e:
         _logger.exception(
             "MemPrivacy model invocation failed unexpectedly (mode=%s, model=%s, error_type=%s)",
             mode, model_name, type(e).__name__,
         )
-        return ([], {}) if return_metadata else []
+        raise
 
     answer = response.message.get_text_content() if response.message else ""
     _logger.debug("MemPrivacy raw response (mode=%s, model=%s, len=%d): %.200s", mode, model_name, len(answer), answer)
@@ -367,7 +381,7 @@ def memprivacy_predict(
 
     if not answer:
         _logger.warning("MemPrivacy returned empty content (mode=%s, model=%s)", mode, model_name)
-        return ([], token_metadata) if return_metadata else []
+        raise ValueError("MemPrivacy returned empty content")
 
     try:
         raw_items = json.loads(answer)
@@ -381,21 +395,21 @@ def memprivacy_predict(
                     len(answer),
                     answer,
                 )
-                return ([], token_metadata) if return_metadata else []
+                raise ValueError("MemPrivacy returned unparseable JSON")
         else:
             _logger.warning(
                 "MemPrivacy returned invalid JSON and json_repair is not available (length=%d): %.200s",
                 len(answer),
                 answer,
             )
-            return ([], token_metadata) if return_metadata else []
+            raise ValueError("MemPrivacy returned invalid JSON")
 
     if not isinstance(raw_items, list):
         _logger.warning(
             "MemPrivacy returned non-array JSON: %s",
             type(raw_items).__name__,
         )
-        return ([], token_metadata) if return_metadata else []
+        raise ValueError("MemPrivacy returned non-array JSON")
 
     entities = _locate_and_normalize(text, raw_items)
 

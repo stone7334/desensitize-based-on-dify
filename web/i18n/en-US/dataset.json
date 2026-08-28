@@ -193,6 +193,7 @@
   "metadata.sensitiveDetection.detecting": "Detecting...",
   "metadata.sensitiveDetection.error": "Sensitive information detection failed",
   "metadata.sensitiveDetection.jumpTo": "Locate",
+  "metadata.sensitiveDetection.modelUnavailable": "Model service unavailable, detection aborted. Please make sure the model service (Ollama) is running and try again",
   "metadata.sensitiveDetection.noResultHint": "No detection results yet. Click the buttons above to start detection, or Detect & Save to automatically load previously annotated content.",
   "metadata.sensitiveDetection.progressDetecting": "Total {{total}} segments, processing segment {{current}}",
   "metadata.sensitiveDetection.progressSaving": "Total {{total}} segments, processing segment {{current}}",

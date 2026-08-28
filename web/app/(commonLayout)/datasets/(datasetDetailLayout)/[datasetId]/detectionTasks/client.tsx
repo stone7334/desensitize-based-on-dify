@@ -15,7 +15,6 @@ import { usePathname, useRouter } from '@/next/navigation'
 
 import {
   batchDeleteDetectionTasks,
-  deleteDetectionTask,
   getDetectionTask,
   getDetectionTaskProgress,
   listDetectionTasks,
@@ -254,11 +253,15 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     enabled: !!selectedTaskId,
   })
 
-  // Auto-select first task if none selected
+  // Auto-select: prefer the ?taskId= query passed when navigating from
+  // the detection sidebar (查看详情), otherwise fall back to the first
+  // task in the list.
   useEffect(() => {
     if (!selectedTaskId && taskList.length > 0) {
+      const urlTaskId = new URLSearchParams(window.location.search).get('taskId')
+      const target = urlTaskId && taskList.some(t => t.id === urlTaskId) ? urlTaskId : taskList[0].id
       // eslint-disable-next-line react/set-state-in-effect
-      setSelectedTaskId(taskList[0].id)
+      setSelectedTaskId(target)
     }
   }, [taskList, selectedTaskId])
 
@@ -378,24 +381,6 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       toast.error((e as Error)?.message || t('sensitiveDetection.stopTaskFailed', { ns: 'datasetDocuments' }))
     }
   }, [taskDetail, datasetId, t])
-
-  const handleDeleteTask = useCallback(async () => {
-    if (!taskDetail)
-      return
-    // eslint-disable-next-line no-alert
-    if (!window.confirm(t('sensitiveDetection.confirmDeleteTask', { ns: 'datasetDocuments' })))
-      return
-    try {
-      await deleteDetectionTask(datasetId, taskDetail.id)
-      if (selectedTaskId === taskDetail.id)
-        setSelectedTaskId(null)
-      refetchTaskList()
-      toast.success(t('sensitiveDetection.taskDeleted', { ns: 'datasetDocuments' }))
-    }
-    catch (e: unknown) {
-      toast.error((e as Error)?.message || t('sensitiveDetection.deleteTaskFailed', { ns: 'datasetDocuments' }))
-    }
-  }, [taskDetail, datasetId, selectedTaskId, t, refetchTaskList])
 
   const handleViewDocument = useCallback((documentId: string) => {
     router.push(`/datasets/${datasetId}/documents/${documentId}`)
@@ -600,9 +585,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                   {t('operation.cancel', { ns: 'common' })}
                 </Button>
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   size="small"
                   onClick={handleBatchDelete}
+                  disabled={true}
                 >
                   {t('operation.delete', { ns: 'common' })}
                   (
@@ -944,14 +930,6 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                             {t('sensitiveDetection.batchDetect', { ns: 'datasetDocuments' })}
                           </Button>
                         )}
-                    <Button
-                      variant="destructive"
-                      size="small"
-                      onClick={handleDeleteTask}
-                      disabled={taskDetail.status === 'running'}
-                    >
-                      {t('operation.delete', { ns: 'common' })}
-                    </Button>
                   </div>
                 </div>
 
