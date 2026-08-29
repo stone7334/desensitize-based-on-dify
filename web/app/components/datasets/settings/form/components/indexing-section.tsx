@@ -10,10 +10,13 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import EconomicalRetrievalMethodConfig from '@/app/components/datasets/common/economical-retrieval-method-config'
 import RetrievalMethodConfig from '@/app/components/datasets/common/retrieval-method-config'
+import { ACCOUNT_SETTING_TAB } from '@/app/components/header/account-setting/constants'
 import ModelSelector from '@/app/components/header/account-setting/model-provider-page/model-selector'
 import { IS_CE_EDITION } from '@/config'
 import { useDocLink } from '@/context/i18n'
+import { useModalContext } from '@/context/modal-context'
 import { ChunkingMode } from '@/models/datasets'
+import { useRouter } from '@/next/navigation'
 import { fetchCodeDictionary, savePiIDetectionMode } from '@/service/knowledge/ner'
 import { IndexingType } from '../../../create/step-two'
 import ChunkStructure from '../../chunk-structure'
@@ -57,6 +60,8 @@ const IndexingSection = ({
 }: IndexingSectionProps) => {
   const { t } = useTranslation()
   const docLink = useDocLink()
+  const { setShowAccountSettingModal } = useModalContext()
+  const router = useRouter()
   const [ranerModelPath, setRanerModelPath] = useState('')
   const [piiDetectionMode, setPiiDetectionMode] = useState('1')
   const [piiSaving, setPiiSaving] = useState(false)
@@ -157,6 +162,30 @@ const IndexingSection = ({
                 </div>
                 <span className="pl-[22px] text-xs text-text-tertiary">
                   {t('form.piiDetectionMode.memprivacyDesc', { ns: 'datasetSettings' })}
+                  {t('form.piiDetectionMode.detailTipBefore', { ns: 'datasetSettings' })}
+                  <button
+                    type="button"
+                    className="cursor-pointer border-none bg-transparent p-0 text-left text-xs text-text-accent focus-visible:ring-1 focus-visible:ring-components-input-border-active focus-visible:outline-hidden"
+                    onClick={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setShowAccountSettingModal({ payload: ACCOUNT_SETTING_TAB.PROVIDER })
+                    }}
+                  >
+                    {t('form.piiDetectionMode.providerSettingsLink', { ns: 'datasetSettings' })}
+                  </button>
+                  {t('form.piiDetectionMode.referenceLinkBefore', { ns: 'datasetSettings' })}
+                  <button
+                    type="button"
+                    className="cursor-pointer border-none bg-transparent p-0 text-left text-xs text-text-accent focus-visible:ring-1 focus-visible:ring-components-input-border-active focus-visible:outline-hidden"
+                    onClick={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      router.push('/model-reference')
+                    }}
+                  >
+                    {t('form.piiDetectionMode.referenceLink', { ns: 'datasetSettings' })}
+                  </button>
                 </span>
               </label>
               <label className="flex w-full cursor-pointer flex-col gap-0.5">
@@ -166,6 +195,30 @@ const IndexingSection = ({
                 </div>
                 <span className="pl-[22px] text-xs text-text-tertiary">
                   {t('form.piiDetectionMode.memprivacy17bDesc', { ns: 'datasetSettings' })}
+                  {t('form.piiDetectionMode.detailTipBefore', { ns: 'datasetSettings' })}
+                  <button
+                    type="button"
+                    className="cursor-pointer border-none bg-transparent p-0 text-left text-xs text-text-accent focus-visible:ring-1 focus-visible:ring-components-input-border-active focus-visible:outline-hidden"
+                    onClick={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setShowAccountSettingModal({ payload: ACCOUNT_SETTING_TAB.PROVIDER })
+                    }}
+                  >
+                    {t('form.piiDetectionMode.providerSettingsLink', { ns: 'datasetSettings' })}
+                  </button>
+                  {t('form.piiDetectionMode.referenceLinkBefore', { ns: 'datasetSettings' })}
+                  <button
+                    type="button"
+                    className="cursor-pointer border-none bg-transparent p-0 text-left text-xs text-text-accent focus-visible:ring-1 focus-visible:ring-components-input-border-active focus-visible:outline-hidden"
+                    onClick={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      router.push('/model-reference')
+                    }}
+                  >
+                    {t('form.piiDetectionMode.referenceLink', { ns: 'datasetSettings' })}
+                  </button>
                 </span>
               </label>
             </RadioGroup>
