@@ -133,12 +133,27 @@ class DetectionTask(TypeBase):
     total_tokens: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
     )
+    # Aggregated output-token / per-call-latency totals across all completed
+    # files. Used to compute the task-level "generation rate"
+    # (completion_tokens / llm_latency, tok/s) which is the conservative lower
+    # bound of true eval_rate (latency includes prefill + network).
+    total_completion_tokens: Mapped[int | None] = mapped_column(sa.Integer, nullable=True, default=None)
+    total_llm_latency: Mapped[float | None] = mapped_column(sa.Float, nullable=True, default=None)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     processing_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     last_snapshot_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     live_total_tokens: Mapped[int] = mapped_column(
         sa.BigInteger, nullable=False, server_default=sa.text("0"), default=0
+    )
+    # Live (per-call) completion token / latency snapshots updated after every
+    # segment inference call. Used by the frontend sliding window to compute
+    # an instant generation rate for running tasks.
+    live_completion_tokens: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    live_llm_latency: Mapped[float] = mapped_column(
+        sa.Float, nullable=False, server_default=sa.text("0"), default=0
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp(), init=False
@@ -199,6 +214,17 @@ class DetectionTaskFile(TypeBase):
     total_tokens: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
     )
+    # Accumulated completion (output) tokens across all segment LLM calls in
+    # this file. Sourced from ``usage.completion_tokens`` (= Ollama's
+    # ``eval_count``) which litellm does pass through.
+    completion_tokens: Mapped[int | None] = mapped_column(sa.Integer, nullable=True, default=None)
+    # Sum of per-call ``usage.latency`` (seconds, client-measured wall clock
+    # of each ``invoke_llm`` round-trip). NOTE: this is NOT Ollama's
+    # ``eval_duration`` -- litellm discards Ollama's native phase timings, so
+    # ``usage.time_to_generate`` is always None in the non-stream path. We
+    # settle for the full per-call wall clock as a conservative lower bound
+    # for the generation-rate metric.
+    llm_latency: Mapped[float | None] = mapped_column(sa.Float, nullable=True, default=None)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(

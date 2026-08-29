@@ -73,16 +73,11 @@ const TaskRate: FC<{
       </span>
     )
   }
-  // non-running: show final average rate using processing_started_at to exclude queuing
-  if (taskDetail.total_tokens > 0 && taskDetail.processing_started_at && taskDetail.completed_at) {
-    const elapsed = Math.max(
-      1,
-      Math.round(
-        (new Date(taskDetail.completed_at).getTime()
-          - new Date(taskDetail.processing_started_at).getTime()) / 1000,
-      ),
-    )
-    const avg = Math.round(taskDetail.total_tokens / elapsed)
+  // non-running: show final generation rate = completion_tokens / sum per-call latency
+  // (conservative lower bound on true eval_rate; latency includes prefill + network).
+  if (taskDetail.total_completion_tokens && taskDetail.total_llm_latency
+    && taskDetail.total_llm_latency > 0) {
+    const avg = Math.round(taskDetail.total_completion_tokens / taskDetail.total_llm_latency)
     return (
       <span>
         {t('detectionTasks.detail.rate.average', {
@@ -319,11 +314,11 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         setTaskDetail(progress.task)
         setTaskFiles(progress.files)
 
-        // 方案 A：滑动窗口计算瞬时 tok/s（只在拿到真实 tokens 快照时）
+        // 方案 A：滑动窗口计算瞬时生成速率 (completion_tokens ÷ 单次调用墙钟, tok/s)
         const snapshotAt = progress.task.last_snapshot_at
           ? new Date(progress.task.last_snapshot_at).getTime()
           : Date.now()
-        rateWindowRef.current.push({ at: snapshotAt, tokens: progress.task.live_total_tokens || 0 })
+        rateWindowRef.current.push({ at: snapshotAt, tokens: progress.task.live_completion_tokens || 0 })
         const cutoff = Date.now() - 15_000
         rateWindowRef.current = rateWindowRef.current.filter(s => s.at >= cutoff)
         if (rateWindowRef.current.length >= 2) {
@@ -331,7 +326,6 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
           const last = rateWindowRef.current[rateWindowRef.current.length - 1]
           const dt = Math.max(1, Math.round((last.at - first.at) / 1000))
           const dk = Math.max(0, last.tokens - first.tokens)
-          // 没拿到 processing_started_at 前不算
           if (progress.task.processing_started_at)
             setInstantRate(Math.round(dk / dt))
         }
@@ -701,7 +695,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                             : startedAt && task.status === 'running'
                               ? Math.max(0, Math.round((Date.now() - startedAt.getTime()) / 1000))
                               : null
-                          // 左栏任务列表：处理速度列（平均 tok/s）
+                          // 左栏任务列表：生成速率列（completion_tokens / sum per-call latency)
                           let taskRateText: string = '-'
                           const isRaner = String(task.mode) === '1'
                           if (isRaner) {
@@ -713,12 +707,16 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                               ? t('detectionTasks.rate.running', { ns: 'dataset' })
                               : t('detectionTasks.rate.queuing', { ns: 'dataset' })
                           }
+                          else if (task.total_completion_tokens != null && task.total_llm_latency != null && task.total_llm_latency > 0) {
+                            taskRateText = Math.round(task.total_completion_tokens / task.total_llm_latency).toLocaleString()
+                          }
                           else if (task.total_tokens > 0 && processingStartedAt && completedAt) {
+                            // 历史数据缺生成速率聚合，降级用旧口径（加 '*' 标记）
                             const e = Math.max(1, Math.round((completedAt.getTime() - processingStartedAt.getTime()) / 1000))
-                            taskRateText = Math.round(task.total_tokens / e).toLocaleString()
+                            taskRateText = `${Math.round(task.total_tokens / e).toLocaleString()}*`
                           }
                           else if (task.total_tokens > 0 && startedAt && completedAt) {
-                            // 历史数据缺 processing_started_at，降级用 started_at 估算
+                            // 历史数据缺 processing_started_at + 生成速率聚合，双重降级
                             const e = Math.max(1, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000))
                             taskRateText = `${Math.round(task.total_tokens / e).toLocaleString()}*`
                           }
@@ -1041,7 +1039,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           </div>
                         )
                       : (
-                          <table className="w-full max-w-full min-w-[1260px] border-collapse border-0 text-sm">
+                          <table className="w-full max-w-full min-w-[1360px] border-collapse border-0 text-sm">
                             <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
                               <tr>
                                 <td className="w-10">#</td>
@@ -1071,6 +1069,9 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                 </td>
                                 <td className="w-24">
                                   {t('detectionTasks.fileList.col.rate', { ns: 'dataset' })}
+                                </td>
+                                <td className="w-24" title={t('detectionTasks.fileList.col.generationRateHint', { ns: 'dataset' })}>
+                                  {t('detectionTasks.fileList.col.generationRate', { ns: 'dataset' })}
                                 </td>
                                 <td className="w-28">
                                   {t('sensitiveDetection.columnError', { ns: 'datasetDocuments' })}
@@ -1108,7 +1109,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                 return (
                                   <tr
                                     key={file.id}
-                                    className="h-8 cursor-pointer border-b border-divider-subtle hover:bg-background-default-hover"
+                                    className="h-8 border-b border-divider-subtle hover:bg-background-default-hover"
                                   >
                                     <td className="text-left align-middle text-xs text-text-tertiary">
                                       <div className="flex items-center" onClick={e => e.stopPropagation()}>
@@ -1117,7 +1118,15 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                     </td>
                                     <td>
                                       <div className="mr-6 flex max-w-[460px] items-center">
-                                        <span className="grow truncate text-sm" title={file.file_name}>
+                                        <span
+                                          className="grow cursor-pointer truncate text-sm text-text-primary hover:text-text-accent hover:underline"
+                                          title={file.file_name}
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            if (file.document_id)
+                                              handleViewDocument(file.document_id)
+                                          }}
+                                        >
                                           {file.file_name}
                                         </span>
                                       </div>
@@ -1161,6 +1170,11 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                     </td>
                                     <td className="w-24 px-3 py-2 text-xs text-text-secondary">
                                       {fileRateText}
+                                    </td>
+                                    <td className="w-24 px-3 py-2 text-xs text-text-secondary" title={t('detectionTasks.fileList.col.generationRateHint', { ns: 'dataset' })}>
+                                      {file.generation_rate != null
+                                        ? `${file.generation_rate} tok/s`
+                                        : '-'}
                                     </td>
                                     <td className="w-28 truncate px-3 py-2 text-xs text-text-destructive" title={file.error_message ?? ''}>
                                       {file.error_message || '-'}

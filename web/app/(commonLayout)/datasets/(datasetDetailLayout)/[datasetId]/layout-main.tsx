@@ -11,6 +11,8 @@ import {
   RiFocus2Line,
   RiGitBranchFill,
   RiGitBranchLine,
+  RiScales3Fill,
+  RiScales3Line,
   RiShieldKeyholeFill,
   RiShieldKeyholeLine,
   RiTaskFill,
@@ -109,6 +111,13 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
         disabled: false,
       },
       {
+        name: t('datasetMenus.modelComparison', { ns: 'common' }),
+        href: `/datasets/${datasetId}/modelComparison`,
+        icon: RiScales3Line,
+        selectedIcon: RiScales3Fill,
+        disabled: false,
+      },
+      {
         name: t('datasetMenus.dataRelationViewer', { ns: 'common' }),
         href: `/datasets/${datasetId}/dataRelationViewer`,
         icon: RiGitBranchLine,
@@ -132,7 +141,8 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
     ]
 
     if (datasetRes?.provider !== 'external') {
-      baseNavigation.unshift({
+      // Pipeline intentionally placed at the end of the menu
+      baseNavigation.push({
         name: t('datasetMenus.pipeline', { ns: 'common' }),
         href: `/datasets/${datasetId}/pipeline`,
         icon: PipelineLine as RemixiconComponentType,

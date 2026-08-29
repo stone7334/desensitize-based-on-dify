@@ -154,7 +154,10 @@ def _detect_segments_and_update_progress(
     Persists per-chunk progress to the task row so the frontend
     can show "chunk M of N" for the current file.
 
-    Returns ``(updated_count, failed_count, total_segments, interrupted, tokens_used)``.
+    Returns ``(updated_count, failed_count, total_segments, interrupted,
+    tokens_used, completion_tokens, llm_latency)`` where the last two are the
+    accumulated per-call output tokens and wall-clock latency used to compute
+    the per-file generation rate.
     """
     from models.enums import SegmentStatus
 
@@ -176,6 +179,11 @@ def _detect_segments_and_update_progress(
     updated = 0
     failed = 0
     total_tokens = 0
+    # Per-call output tokens and wall-clock latency, accumulated for the
+    # per-file "generation rate" metric (completion_tokens / llm_latency).
+    # See DetectionTaskFile columns for why latency (not eval_duration) is used.
+    completion_tokens = 0
+    llm_latency = 0.0
 
     for idx, seg in pending:
         logger.info("Detecting segment %d/%d (id=%s, len=%d)", idx, total, seg.id, len(seg.content))
@@ -187,6 +195,8 @@ def _detect_segments_and_update_progress(
             if metadata and isinstance(metadata, dict):
                 call_tokens = int(metadata.get("total_tokens", 0) or 0)
                 total_tokens += call_tokens
+                completion_tokens += int(metadata.get("completion_tokens", 0) or 0)
+                llm_latency += float(metadata.get("latency", 0) or 0)
             # 方案 A：每轮推理后写快照（抗坑1：首推理时同时写 processing_started_at）
             if call_tokens > 0:
                 now = datetime.utcnow()
@@ -195,6 +205,14 @@ def _detect_segments_and_update_progress(
                 values_update = {
                     "last_snapshot_at": now,
                     "live_total_tokens": DetectionTask.__table__.c.live_total_tokens + call_tokens,
+                    "live_completion_tokens": (
+                        DetectionTask.__table__.c.live_completion_tokens
+                        + int(metadata.get("completion_tokens", 0) or 0)
+                    ),
+                    "live_llm_latency": (
+                        DetectionTask.__table__.c.live_llm_latency
+                        + float(metadata.get("latency", 0) or 0)
+                    ),
                 }
                 # 只有当 processing_started_at 为 NULL 时才更新，用 CASE 做条件式 UPDATE
                 from sqlalchemy import case as sa_case
@@ -243,7 +261,7 @@ def _detect_segments_and_update_progress(
         db.session.rollback()
         raise
 
-    return updated, failed, total, False, total_tokens
+    return updated, failed, total, False, total_tokens, completion_tokens, llm_latency
 
 
 def _clean_up_old_document_for_file(abs_path: str, dataset_id: str, doc_form: str):
@@ -518,6 +536,14 @@ def _mark_task_failed_globally(task_id: str, error: Exception):
             select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
             .where(DetectionTaskFile.task_id == task_id)
         ) or 0
+        total_file_completion_abort = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0))
+            .where(DetectionTaskFile.task_id == task_id)
+        ) or 0
+        total_file_llm_latency_abort = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0))
+            .where(DetectionTaskFile.task_id == task_id)
+        ) or 0.0
         completed_count = db.session.scalar(
             select(func.count(DetectionTaskFile.id)).where(
                 DetectionTaskFile.task_id == task_id,
@@ -543,6 +569,10 @@ def _mark_task_failed_globally(task_id: str, error: Exception):
             "failed_files": failed_count,
             "total_tokens": total_file_tokens,
             "live_total_tokens": total_file_tokens,
+            "total_completion_tokens": total_file_completion_abort or None,
+            "total_llm_latency": total_file_llm_latency_abort or None,
+            "live_completion_tokens": total_file_completion_abort,
+            "live_llm_latency": total_file_llm_latency_abort,
             "completed_at": now,
             "current_file_indexing_status": None,
         }
@@ -641,6 +671,16 @@ def _run_detection_task_impl(self, task_id: str):
                 DetectionTaskFile.task_id == task_id,
             )
         ) or 0
+        token_completion_sum = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
+                DetectionTaskFile.task_id == task_id,
+            )
+        ) or 0
+        token_llm_latency_sum = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
+                DetectionTaskFile.task_id == task_id,
+            )
+        ) or 0.0
         earliest_started = db.session.scalar(
             select(func.min(DetectionTaskFile.started_at)).where(
                 DetectionTaskFile.task_id == task_id,
@@ -667,6 +707,10 @@ def _run_detection_task_impl(self, task_id: str):
             "failed_files": failed_count,
             "total_tokens": token_sum,
             "live_total_tokens": token_sum,
+            "total_completion_tokens": token_completion_sum or None,
+            "total_llm_latency": token_llm_latency_sum or None,
+            "live_completion_tokens": token_completion_sum,
+            "live_llm_latency": token_llm_latency_sum,
             "last_snapshot_at": None,
         }
         if earliest_started is not None:
@@ -998,8 +1042,11 @@ def _run_detection_task_impl(self, task_id: str):
         task_file = db.session.get(DetectionTaskFile, task_file.id)
         if task_file and task_file.status == TaskFileStatus.DETECTING:
             try:
-                updated, failed, total_segments, _interrupted, tokens_used = _detect_segments_and_update_progress(
-                    task_file.document_id, tenant_id, mode, task_id
+                (
+                    updated, failed, total_segments, _interrupted,
+                    tokens_used, file_completion_tokens, file_llm_latency,
+                ) = _detect_segments_and_update_progress(
+                    task_file.document_id, tenant_id, mode, task_id,
                 )
             except ModelUnavailableError as e:
                 # Model backend is down/unauthorized: fail the current
@@ -1010,6 +1057,14 @@ def _run_detection_task_impl(self, task_id: str):
                     select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
                     .where(DetectionTaskFile.task_id == task_id)
                 ) or 0
+                total_file_completion_abort2 = db.session.scalar(
+                    select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0))
+                    .where(DetectionTaskFile.task_id == task_id)
+                ) or 0
+                total_file_llm_latency_abort2 = db.session.scalar(
+                    select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0))
+                    .where(DetectionTaskFile.task_id == task_id)
+                ) or 0.0
                 earliest_started = db.session.scalar(
                     select(func.min(DetectionTaskFile.started_at))
                     .where(
@@ -1034,6 +1089,10 @@ def _run_detection_task_impl(self, task_id: str):
                     "failed_files": total_failed,
                     "total_tokens": total_file_tokens,
                     "live_total_tokens": total_file_tokens,
+                    "total_completion_tokens": total_file_completion_abort2 or None,
+                    "total_llm_latency": total_file_llm_latency_abort2 or None,
+                    "live_completion_tokens": total_file_completion_abort2,
+                    "live_llm_latency": total_file_llm_latency_abort2,
                     "completed_at": aborted_at,
                     "current_file_indexing_status": None,
                 }
@@ -1091,6 +1150,8 @@ def _run_detection_task_impl(self, task_id: str):
                     "error_message": f"Detection failed for {failed}/{total_segments} segments",
                     "detected_at": detected_at,
                     "total_tokens": tokens_used,
+                    "completion_tokens": file_completion_tokens,
+                    "llm_latency": file_llm_latency,
                     "completed_at": detected_at,
                 }
                 if final_char_count is not None:
@@ -1109,6 +1170,8 @@ def _run_detection_task_impl(self, task_id: str):
                     "status": TaskFileStatus.DETECTED,
                     "detected_at": detected_at,
                     "total_tokens": tokens_used,
+                    "completion_tokens": file_completion_tokens,
+                    "llm_latency": file_llm_latency,
                     "completed_at": detected_at,
                 }
                 if final_char_count is not None:
@@ -1129,6 +1192,17 @@ def _run_detection_task_impl(self, task_id: str):
                 select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
                 .where(DetectionTaskFile.task_id == task_id)
             ) or 0
+
+            # Aggregate generation-rate metrics across all completed files
+            # (conservative lower bound on true eval_rate; see file columns).
+            total_file_completion = db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0))
+                .where(DetectionTaskFile.task_id == task_id)
+            ) or 0
+            total_file_llm_latency = db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0))
+                .where(DetectionTaskFile.task_id == task_id)
+            ) or 0.0
 
             # Update task started_at from earliest file started_at
             earliest_started = db.session.scalar(
@@ -1154,6 +1228,11 @@ def _run_detection_task_impl(self, task_id: str):
                 "total_tokens": total_file_tokens,
                 # 结束时把 live_total_tokens 和最终聚合值对齐 (兜底)
                 "live_total_tokens": total_file_tokens,
+                "total_completion_tokens": total_file_completion or None,
+                "total_llm_latency": total_file_llm_latency or None,
+                # 把 live 指标也对齐为最终聚合值，便于后续重启/恢复
+                "live_completion_tokens": total_file_completion,
+                "live_llm_latency": total_file_llm_latency,
             }
             if earliest_started:
                 update_values["started_at"] = earliest_started
@@ -1177,6 +1256,15 @@ def _run_detection_task_impl(self, task_id: str):
             select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
             .where(DetectionTaskFile.task_id == task_id)
         ) or 0
+
+        total_file_completion = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0))
+            .where(DetectionTaskFile.task_id == task_id)
+        ) or 0
+        total_file_llm_latency = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0))
+            .where(DetectionTaskFile.task_id == task_id)
+        ) or 0.0
 
         earliest_started = db.session.scalar(
             select(func.min(DetectionTaskFile.started_at))
@@ -1204,6 +1292,10 @@ def _run_detection_task_impl(self, task_id: str):
             "current_file_indexing_status": None,
             "completed_at": latest_completed,
             "total_tokens": total_file_tokens,
+            "total_completion_tokens": total_file_completion or None,
+            "total_llm_latency": total_file_llm_latency or None,
+            "live_completion_tokens": total_file_completion,
+            "live_llm_latency": total_file_llm_latency,
         }
         if earliest_started:
             update_data["started_at"] = earliest_started

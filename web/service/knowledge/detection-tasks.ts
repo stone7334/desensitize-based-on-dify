@@ -18,6 +18,9 @@ export type DetectionTaskFile = {
   uploaded_at: string | null
   detected_at: string | null
   total_tokens: number
+  completion_tokens: number | null
+  llm_latency: number | null
+  generation_rate: number | null
   started_at: string | null
   completed_at: string | null
   created_at: string | null
@@ -42,11 +45,15 @@ export type DetectionTask = {
   current_file_completed_segments: number
   current_file_total_segments: number
   total_tokens: number
+  total_completion_tokens: number | null
+  total_llm_latency: number | null
   started_at: string | null
   completed_at: string | null
   processing_started_at: string | null
   last_snapshot_at: string | null
   live_total_tokens: number
+  live_completion_tokens: number
+  live_llm_latency: number
   created_by: string
   created_at: string | null
   updated_at: string | null

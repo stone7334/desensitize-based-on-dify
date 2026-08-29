@@ -90,6 +90,17 @@ def _serialize_task_file(f: DetectionTaskFile) -> dict:
         "uploaded_at": f.uploaded_at.isoformat() if f.uploaded_at else None,
         "detected_at": f.detected_at.isoformat() if f.detected_at else None,
         "total_tokens": f.total_tokens,
+        "completion_tokens": f.completion_tokens,
+        "llm_latency": f.llm_latency,
+        # Per-file generation rate (tok/s) = output tokens / sum of per-call
+        # latency. Conservative lower bound on true eval_rate (latency includes
+        # prefill + network, not just decode). None when either input is NULL
+        # or zero (historical / RaNER-regex / non-LLM files).
+        "generation_rate": (
+            round(f.completion_tokens / f.llm_latency, 2)
+            if f.completion_tokens and f.llm_latency
+            else None
+        ),
         "started_at": f.started_at.isoformat() if f.started_at else None,
         "completed_at": f.completed_at.isoformat() if f.completed_at else None,
         "created_at": f.created_at.isoformat() if f.created_at else None,
@@ -118,6 +129,8 @@ def _serialize_task(task: DetectionTask, include_files: bool = False, files: lis
             "current_file_completed_segments": task.current_file_completed_segments,
             "current_file_total_segments": task.current_file_total_segments,
             "total_tokens": task.total_tokens,
+            "total_completion_tokens": getattr(task, "total_completion_tokens", None),
+            "total_llm_latency": getattr(task, "total_llm_latency", None),
             "started_at": task.started_at.isoformat() if task.started_at else None,
             "completed_at": task.completed_at.isoformat() if task.completed_at else None,
             "processing_started_at": (
@@ -131,6 +144,8 @@ def _serialize_task(task: DetectionTask, include_files: bool = False, files: lis
                 else None
             ),
             "live_total_tokens": getattr(task, "live_total_tokens", 0) or 0,
+            "live_completion_tokens": getattr(task, "live_completion_tokens", 0) or 0,
+            "live_llm_latency": getattr(task, "live_llm_latency", 0.0) or 0.0,
             "created_by": task.created_by,
             "created_at": task.created_at.isoformat() if task.created_at else None,
             "updated_at": task.updated_at.isoformat() if task.updated_at else None,
@@ -725,6 +740,16 @@ class DetectionTaskRunApi(Resource):
                 DetectionTaskFile.task_id == task_id_str,
             )
         ) or 0
+        token_completion_sum = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
+                DetectionTaskFile.task_id == task_id_str,
+            )
+        ) or 0
+        token_llm_latency_sum = db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
+                DetectionTaskFile.task_id == task_id_str,
+            )
+        ) or 0.0
         earliest_started = db.session.scalar(
             select(func.min(DetectionTaskFile.started_at)).where(
                 DetectionTaskFile.task_id == task_id_str,
@@ -745,6 +770,10 @@ class DetectionTaskRunApi(Resource):
             "failed_files": failed_count,
             "total_tokens": token_sum,
             "live_total_tokens": token_sum,
+            "total_completion_tokens": token_completion_sum or None,
+            "total_llm_latency": token_llm_latency_sum or None,
+            "live_completion_tokens": token_completion_sum,
+            "live_llm_latency": token_llm_latency_sum,
             "last_snapshot_at": None,
             # Wipe completed_at only when resuming a previously fully-
             # finished task; otherwise leave it null because it will be
