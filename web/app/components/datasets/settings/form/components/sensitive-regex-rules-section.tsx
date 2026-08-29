@@ -15,7 +15,6 @@ import { Switch } from '@langgenius/dify-ui/switch'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import Divider from '@/app/components/base/divider'
 import Spinner from '@/app/components/base/spinner'
 import {
   createSensitiveRegexRule,
@@ -151,7 +150,6 @@ const SensitiveRegexRulesSection = () => {
 
   return (
     <>
-      <Divider type="horizontal" className="my-1 h-px bg-divider-subtle" />
       <div className={rowClass}>
         <div className="flex w-[180px] shrink-0 flex-col">
           <div className="flex h-7 items-center pt-1 system-sm-semibold text-text-secondary">
@@ -192,7 +190,7 @@ const SensitiveRegexRulesSection = () => {
               : (
                   <div className="overflow-x-auto rounded-lg border border-components-panel-border">
                     <table className="w-full table-auto text-left text-sm">
-                      <thead className="bg-components-panel-bg">
+                      <thead className="bg-components-input-bg-normal">
                         <tr>
                           <th className="w-10 px-3 py-1 text-xs font-semibold text-text-primary">
                             {t('form.sensitiveRegexRules.priority', { ns: 'datasetSettings' })}

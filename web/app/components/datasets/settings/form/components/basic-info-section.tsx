@@ -54,61 +54,68 @@ const BasicInfoSection = ({
 
   return (
     <>
-      {/* Dataset name and icon */}
-      <div className={rowClass}>
-        <div className={labelClass}>
-          <div className="system-sm-semibold text-text-secondary">{t('form.nameAndIcon', { ns: 'datasetSettings' })}</div>
-        </div>
-        <div className="flex grow items-center gap-x-2">
-          <AppIcon
-            size="small"
-            onClick={handleOpenAppIconPicker}
-            className="cursor-pointer"
-            iconType={iconInfo.icon_type as AppIconType}
-            icon={iconInfo.icon}
-            background={iconInfo.icon_background}
-            imageUrl={iconInfo.icon_url}
-            showEditIcon
-          />
-          <Input
-            disabled={!currentDataset?.embedding_available}
-            value={name}
-            onChange={e => setName(e.target.value)}
-          />
-        </div>
+      {/* Basic Info Group Card */}
+      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+        <i className="i-ri-information-line size-4 shrink-0 text-text-secondary" />
+        {t('form.basicInfoParams.title', { ns: 'datasetSettings' })}
       </div>
+      <div className="-mt-1 rounded-xl border-[0.5px] border-divider-regular bg-components-panel-bg-blur p-4 shadow-xs">
+        {/* Dataset name and icon */}
+        <div className={rowClass}>
+          <div className={labelClass}>
+            <div className="system-sm-regular text-text-secondary">{t('form.nameAndIcon', { ns: 'datasetSettings' })}</div>
+          </div>
+          <div className="flex grow items-center gap-x-2">
+            <AppIcon
+              size="small"
+              onClick={handleOpenAppIconPicker}
+              className="cursor-pointer"
+              iconType={iconInfo.icon_type as AppIconType}
+              icon={iconInfo.icon}
+              background={iconInfo.icon_background}
+              imageUrl={iconInfo.icon_url}
+              showEditIcon
+            />
+            <Input
+              disabled={!currentDataset?.embedding_available}
+              value={name}
+              onChange={e => setName(e.target.value)}
+            />
+          </div>
+        </div>
 
-      {/* Dataset description */}
-      <div className={rowClass}>
-        <div className={labelClass}>
-          <div className="system-sm-semibold text-text-secondary">{t('form.desc', { ns: 'datasetSettings' })}</div>
+        {/* Dataset description */}
+        <div className={`${rowClass} mt-4`}>
+          <div className={labelClass}>
+            <div className="system-sm-regular text-text-secondary">{t('form.desc', { ns: 'datasetSettings' })}</div>
+          </div>
+          <div className="grow">
+            <Textarea
+              aria-label={t('form.desc', { ns: 'datasetSettings' })}
+              disabled={!currentDataset?.embedding_available}
+              className="resize-none"
+              placeholder={t('form.descPlaceholder', { ns: 'datasetSettings' }) || ''}
+              value={description}
+              onValueChange={value => setDescription(value)}
+            />
+          </div>
         </div>
-        <div className="grow">
-          <Textarea
-            aria-label={t('form.desc', { ns: 'datasetSettings' })}
-            disabled={!currentDataset?.embedding_available}
-            className="resize-none"
-            placeholder={t('form.descPlaceholder', { ns: 'datasetSettings' }) || ''}
-            value={description}
-            onValueChange={value => setDescription(value)}
-          />
-        </div>
-      </div>
 
-      {/* Permissions */}
-      <div className={rowClass}>
-        <div className={labelClass}>
-          <div className="system-sm-semibold text-text-secondary">{t('form.permissions', { ns: 'datasetSettings' })}</div>
-        </div>
-        <div className="grow">
-          <PermissionSelector
-            disabled={!currentDataset?.embedding_available || isCurrentWorkspaceDatasetOperator}
-            permission={permission}
-            value={selectedMemberIDs}
-            onChange={v => setPermission(v)}
-            onMemberSelect={setSelectedMemberIDs}
-            memberList={memberList}
-          />
+        {/* Permissions */}
+        <div className={`${rowClass} mt-4`}>
+          <div className={labelClass}>
+            <div className="system-sm-regular text-text-secondary">{t('form.permissions', { ns: 'datasetSettings' })}</div>
+          </div>
+          <div className="grow">
+            <PermissionSelector
+              disabled={!currentDataset?.embedding_available || isCurrentWorkspaceDatasetOperator}
+              permission={permission}
+              value={selectedMemberIDs}
+              onChange={v => setPermission(v)}
+              onMemberSelect={setSelectedMemberIDs}
+              memberList={memberList}
+            />
+          </div>
         </div>
       </div>
 

@@ -8,7 +8,6 @@ import { RadioGroup } from '@langgenius/dify-ui/radio-group'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import Divider from '@/app/components/base/divider'
 import EconomicalRetrievalMethodConfig from '@/app/components/datasets/common/economical-retrieval-method-config'
 import RetrievalMethodConfig from '@/app/components/datasets/common/retrieval-method-config'
 import ModelSelector from '@/app/components/header/account-setting/model-provider-page/model-selector'
@@ -117,193 +116,245 @@ const IndexingSection = ({
 
   return (
     <>
-      {/* Chunk Structure */}
+      {/* Model Parameters Group Card */}
+      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+        <i className="i-ri-shield-check-line size-4 shrink-0 text-text-secondary" />
+        {t('form.modelParams.title', { ns: 'datasetSettings' })}
+      </div>
+      <div className="-mt-1 rounded-xl border-[0.5px] border-divider-regular bg-components-panel-bg-blur p-4 shadow-xs">
+        {/* PII Detection Mode */}
+        <div className={rowClass}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.piiDetectionMode.title', { ns: 'datasetSettings' })}
+            </div>
+            <div className="mt-2">
+              <button
+                type="button"
+                onClick={handleSavePiiMode}
+                disabled={piiSaving}
+                className="rounded-md bg-primary-600 px-3 py-1 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+              >
+                {t('form.piiDetectionMode.save', { ns: 'datasetSettings' })}
+              </button>
+            </div>
+          </div>
+          <div className="grow">
+            <RadioGroup value={piiDetectionMode} onValueChange={setPiiDetectionMode} className="flex w-full flex-col gap-y-3">
+              <label className="flex w-full cursor-pointer flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Radio value="1" />
+                  <span className="text-sm">{t('form.piiDetectionMode.raner', { ns: 'datasetSettings' })}</span>
+                </div>
+                <span className="pl-[22px] text-xs text-text-tertiary">
+                  {t('form.piiDetectionMode.ranerDesc', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+              <label className="flex w-full cursor-pointer flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Radio value="2" />
+                  <span className="text-sm">{t('form.piiDetectionMode.memprivacy', { ns: 'datasetSettings' })}</span>
+                </div>
+                <span className="pl-[22px] text-xs text-text-tertiary">
+                  {t('form.piiDetectionMode.memprivacyDesc', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+              <label className="flex w-full cursor-pointer flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Radio value="3" />
+                  <span className="text-sm">{t('form.piiDetectionMode.memprivacy17b', { ns: 'datasetSettings' })}</span>
+                </div>
+                <span className="pl-[22px] text-xs text-text-tertiary">
+                  {t('form.piiDetectionMode.memprivacy17bDesc', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+            </RadioGroup>
+          </div>
+        </div>
+
+        {/* Discriminative Pre-trained Language Model (RaNER NER) */}
+        <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.ranerModel.title', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="grow">
+            <Input
+              value={ranerModelPath}
+              disabled
+              readOnly
+              placeholder={t('form.ranerModel.placeholder', { ns: 'datasetSettings' })}
+              className="w-full font-mono text-xs"
+            />
+          </div>
+        </div>
+
+        {/* Sensitive Regex Rules (inside the PII model params card) */}
+        <div className="mt-4">
+          <SensitiveRegexRulesSection />
+        </div>
+      </div>
+
+      {/* Vector Model Parameters Group Card (only for Qualified mode) */}
+      {indexMethod === IndexingType.QUALIFIED && (
+        <>
+          <div className="mt-4 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+            <i className="i-ri-braces-line size-4 shrink-0 text-text-secondary" />
+            {t('form.vectorParams.title', { ns: 'datasetSettings' })}
+          </div>
+          <div className="-mt-1 rounded-xl border-[0.5px] border-divider-regular bg-components-panel-bg-blur p-4 shadow-xs">
+            {/* Embedding Model */}
+            <div className={rowClass}>
+              <div className={labelClass}>
+                <div className="system-sm-regular text-text-secondary">
+                  {t('form.embeddingModel', { ns: 'datasetSettings' })}
+                </div>
+              </div>
+              <div className="grow">
+                <ModelSelector
+                  defaultModel={embeddingModel}
+                  modelList={embeddingModelList}
+                  onSelect={setEmbeddingModel}
+                />
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Chunk Settings Group Card */}
       {!!currentDataset?.doc_form && (
         <>
-          <Divider type="horizontal" className="my-1 h-px bg-divider-subtle" />
-          <div className={rowClass}>
-            <div className="flex w-[180px] shrink-0 flex-col">
-              <div className="flex h-8 items-center system-sm-semibold text-text-secondary">
-                {t('form.chunkStructure.title', { ns: 'datasetSettings' })}
-              </div>
-              <div className="body-xs-regular text-text-tertiary">
-                <a
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  href={docLink('/use-dify/knowledge/create-knowledge/chunking-and-cleaning-text')}
-                  className="text-text-accent"
-                >
-                  {t('form.chunkStructure.learnMore', { ns: 'datasetSettings' })}
-                </a>
-                {t('form.chunkStructure.description', { ns: 'datasetSettings' })}
-              </div>
-            </div>
-            <div className="grow">
-              <ChunkStructure chunkStructure={currentDataset?.doc_form} />
-            </div>
+          <div className="mt-4 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+            <i className="i-ri-paragraph size-4 shrink-0 text-text-secondary" />
+            {t('form.chunkParams.title', { ns: 'datasetSettings' })}
           </div>
-        </>
-      )}
-
-      {!!(isShowIndexMethod || indexMethod === 'high_quality') && (
-        <Divider type="horizontal" className="my-1 h-px bg-divider-subtle" />
-      )}
-
-      {/* Index Method */}
-      {!!isShowIndexMethod && (
-        <div className={rowClass}>
-          <div className={labelClass}>
-            <div className="system-sm-semibold text-text-secondary">{t('form.indexMethod', { ns: 'datasetSettings' })}</div>
-          </div>
-          <div className="grow">
-            <IndexMethod
-              value={indexMethod!}
-              disabled={!currentDataset?.embedding_available}
-              onChange={setIndexMethod}
-              currentValue={currentDataset.indexing_technique}
-              keywordNumber={keywordNumber}
-              onKeywordNumberChange={setKeywordNumber}
-            />
-            {showUpgradeWarning && (
-              <div className="relative mt-2 flex h-10 items-center gap-x-0.5 overflow-hidden rounded-xl border-[0.5px] border-components-panel-border bg-components-panel-bg-blur px-2 shadow-xs shadow-shadow-shadow-3">
-                <div className="absolute top-0 left-0 flex size-full items-center bg-toast-warning-bg opacity-40" />
-                <div className="p-1">
-                  <i className="i-ri-alert-fill size-4 text-text-warning-secondary" />
-                </div>
-                <span className="system-xs-medium text-text-primary">
-                  {t('form.upgradeHighQualityTip', { ns: 'datasetSettings' })}
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* PII Detection Mode */}
-      <div className={rowClass}>
-        <div className="flex w-[180px] shrink-0 flex-col">
-          <div className="flex h-7 items-center pt-1 system-sm-semibold text-text-secondary">
-            {t('form.piiDetectionMode.title', { ns: 'datasetSettings' })}
-          </div>
-          <div className="mt-2">
-            <button
-              type="button"
-              onClick={handleSavePiiMode}
-              disabled={piiSaving}
-              className="rounded-md bg-primary-600 px-3 py-1 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
-            >
-              {t('form.piiDetectionMode.save', { ns: 'datasetSettings' })}
-            </button>
-          </div>
-        </div>
-        <div className="grow">
-          <RadioGroup value={piiDetectionMode} onValueChange={setPiiDetectionMode}>
-            <label className="flex cursor-pointer items-center gap-1.5">
-              <Radio value="1" />
-              <span className="text-sm">{t('form.piiDetectionMode.raner', { ns: 'datasetSettings' })}</span>
-            </label>
-            <label className="flex cursor-pointer items-center gap-1.5">
-              <Radio value="2" />
-              <span className="text-sm">{t('form.piiDetectionMode.memprivacy', { ns: 'datasetSettings' })}</span>
-            </label>
-            <label className="flex cursor-pointer items-center gap-1.5">
-              <Radio value="3" />
-              <span className="text-sm">{t('form.piiDetectionMode.memprivacy17b', { ns: 'datasetSettings' })}</span>
-            </label>
-          </RadioGroup>
-        </div>
-      </div>
-
-      {/* Embedding Model */}
-      {indexMethod === IndexingType.QUALIFIED && (
-        <div className={rowClass}>
-          <div className={labelClass}>
-            <div className="system-sm-semibold text-text-secondary">
-              {t('form.embeddingModel', { ns: 'datasetSettings' })}
-            </div>
-          </div>
-          <div className="grow">
-            <ModelSelector
-              defaultModel={embeddingModel}
-              modelList={embeddingModelList}
-              onSelect={setEmbeddingModel}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Discriminative Pre-trained Language Model (RaNER NER) */}
-      <div className={rowClass}>
-        <div className="flex w-[180px] shrink-0 flex-col">
-          <div className="flex h-7 items-center pt-1 system-sm-semibold text-text-secondary">
-            {t('form.ranerModel.title', { ns: 'datasetSettings' })}
-          </div>
-        </div>
-        <div className="grow">
-          <Input
-            value={ranerModelPath}
-            disabled
-            readOnly
-            placeholder={t('form.ranerModel.placeholder', { ns: 'datasetSettings' })}
-            className="w-full font-mono text-xs"
-          />
-        </div>
-      </div>
-
-      {/* Sensitive Regex Rules */}
-      <SensitiveRegexRulesSection />
-
-      {/* Summary Index Setting */}
-      {showSummaryIndexSetting && (
-        <>
-          <Divider type="horizontal" className="my-1 h-px bg-divider-subtle" />
-          <SummaryIndexSetting
-            entry="dataset-settings"
-            summaryIndexSetting={summaryIndexSetting}
-            onSummaryIndexSettingChange={handleSummaryIndexSettingChange}
-          />
-        </>
-      )}
-
-      {/* Retrieval Method Config */}
-      {indexMethod && currentDataset?.provider !== 'external' && (
-        <>
-          <Divider type="horizontal" className="my-1 h-px bg-divider-subtle" />
-          <div className={rowClass}>
-            <div className={labelClass}>
+          <div className="-mt-1 rounded-xl border-[0.5px] border-divider-regular bg-components-panel-bg-blur p-4 shadow-xs">
+            <div className={rowClass}>
               <div className="flex w-[180px] shrink-0 flex-col">
-                <div className="flex h-7 items-center pt-1 system-sm-semibold text-text-secondary">
-                  {t('form.retrievalSetting.title', { ns: 'datasetSettings' })}
+                <div className="flex h-8 items-center system-sm-regular text-text-secondary">
+                  {t('form.chunkStructure.title', { ns: 'datasetSettings' })}
                 </div>
                 <div className="body-xs-regular text-text-tertiary">
                   <a
                     target="_blank"
                     rel="noopener noreferrer"
-                    href={docLink('/use-dify/knowledge/create-knowledge/setting-indexing-methods')}
+                    href={docLink('/use-dify/knowledge/create-knowledge/chunking-and-cleaning-text')}
                     className="text-text-accent"
                   >
-                    {t('form.retrievalSetting.learnMore', { ns: 'datasetSettings' })}
+                    {t('form.chunkStructure.learnMore', { ns: 'datasetSettings' })}
                   </a>
-                  {t('form.retrievalSetting.description', { ns: 'datasetSettings' })}
+                  {t('form.chunkStructure.description', { ns: 'datasetSettings' })}
                 </div>
               </div>
+              <div className="grow">
+                <ChunkStructure chunkStructure={currentDataset?.doc_form} />
+              </div>
             </div>
-            <div className="grow">
-              {indexMethod === IndexingType.QUALIFIED
-                ? (
-                    <RetrievalMethodConfig
-                      value={retrievalConfig}
-                      onChange={setRetrievalConfig}
-                      showMultiModalTip={showMultiModalTip}
-                    />
-                  )
-                : (
-                    <EconomicalRetrievalMethodConfig
-                      value={retrievalConfig}
-                      onChange={setRetrievalConfig}
-                    />
-                  )}
+          </div>
+        </>
+      )}
+
+      {/* Index Settings Group Card */}
+      {!!isShowIndexMethod && (
+        <>
+          <div className="mt-4 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+            <i className="i-ri-book-2-line size-4 shrink-0 text-text-secondary" />
+            {t('form.indexParams.title', { ns: 'datasetSettings' })}
+          </div>
+          <div className="-mt-1 rounded-xl border-[0.5px] border-divider-regular bg-components-panel-bg-blur p-4 shadow-xs">
+            <div className={rowClass}>
+              <div className={labelClass}>
+                <div className="system-sm-regular text-text-secondary">{t('form.indexMethod', { ns: 'datasetSettings' })}</div>
+              </div>
+              <div className="grow">
+                <IndexMethod
+                  value={indexMethod!}
+                  disabled={!currentDataset?.embedding_available}
+                  onChange={setIndexMethod}
+                  currentValue={currentDataset.indexing_technique}
+                  keywordNumber={keywordNumber}
+                  onKeywordNumberChange={setKeywordNumber}
+                />
+                {showUpgradeWarning && (
+                  <div className="relative mt-2 flex h-10 items-center gap-x-0.5 overflow-hidden rounded-xl border-[0.5px] border-components-panel-border bg-components-panel-bg-blur px-2 shadow-xs shadow-shadow-shadow-3">
+                    <div className="absolute top-0 left-0 flex size-full items-center bg-toast-warning-bg opacity-40" />
+                    <div className="p-1">
+                      <i className="i-ri-alert-fill size-4 text-text-warning-secondary" />
+                    </div>
+                    <span className="system-xs-medium text-text-primary">
+                      {t('form.upgradeHighQualityTip', { ns: 'datasetSettings' })}
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
+          </div>
+        </>
+      )}
+
+      {/* Retrieval Method Config Group Card */}
+      {indexMethod && currentDataset?.provider !== 'external' && (
+        <>
+          <div className="mt-4 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+            <i className="i-ri-search-eye-line size-4 shrink-0 text-text-secondary" />
+            {t('form.retrievalParams.title', { ns: 'datasetSettings' })}
+          </div>
+          <div className="-mt-1 rounded-xl border-[0.5px] border-divider-regular bg-components-panel-bg-blur p-4 shadow-xs">
+            <div className={rowClass}>
+              <div className={labelClass}>
+                <div className="flex w-[180px] shrink-0 flex-col">
+                  <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+                    {t('form.retrievalSetting.title', { ns: 'datasetSettings' })}
+                  </div>
+                  <div className="body-xs-regular text-text-tertiary">
+                    <a
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      href={docLink('/use-dify/knowledge/create-knowledge/setting-indexing-methods')}
+                      className="text-text-accent"
+                    >
+                      {t('form.retrievalSetting.learnMore', { ns: 'datasetSettings' })}
+                    </a>
+                    {t('form.retrievalSetting.description', { ns: 'datasetSettings' })}
+                  </div>
+                </div>
+              </div>
+              <div className="grow">
+                {indexMethod === IndexingType.QUALIFIED
+                  ? (
+                      <RetrievalMethodConfig
+                        value={retrievalConfig}
+                        onChange={setRetrievalConfig}
+                        showMultiModalTip={showMultiModalTip}
+                      />
+                    )
+                  : (
+                      <EconomicalRetrievalMethodConfig
+                        value={retrievalConfig}
+                        onChange={setRetrievalConfig}
+                      />
+                    )}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Other Params Group Card (Summary Auto Generation) */}
+      {showSummaryIndexSetting && (
+        <>
+          <div className="mt-4 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+            <i className="i-ri-settings-3-line size-4 shrink-0 text-text-secondary" />
+            {t('form.otherParams.title', { ns: 'datasetSettings' })}
+          </div>
+          <div className="-mt-1 rounded-xl border-[0.5px] border-divider-regular bg-components-panel-bg-blur p-4 shadow-xs">
+            <SummaryIndexSetting
+              entry="dataset-settings"
+              summaryIndexSetting={summaryIndexSetting}
+              onSummaryIndexSettingChange={handleSummaryIndexSettingChange}
+            />
           </div>
         </>
       )}
