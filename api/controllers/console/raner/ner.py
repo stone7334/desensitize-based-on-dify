@@ -3,6 +3,7 @@ import logging
 import mimetypes
 import operator
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID
@@ -24,7 +25,7 @@ from graphon.model_runtime.errors.invoke import (
     InvokeAuthorizationError,
     InvokeServerUnavailableError,
 )
-from internal.memprivacy.memprivacy_infer import apply_segment_token_usage
+from internal.memprivacy.memprivacy_infer import apply_segment_token_usage, record_failed_segment_usage
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import Document, DocumentSegment
 from models.enums import SegmentStatus
@@ -382,6 +383,7 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
         raw = seg.content
         if not raw.strip():
             continue
+        started = time.perf_counter()
         try:
             ents, metadata = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id, return_metadata=True)
             # Route results to the column matching the active mode so the
@@ -394,11 +396,13 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
                 seg.sensitive_entities = ents or None
             apply_segment_token_usage(seg, mode, metadata)
             updated += 1
-        except ValueError:
+        except ValueError as e:
             logger.exception("Model unavailable during detection (segment %s, mode %s)", seg.id, mode)
+            record_failed_segment_usage(seg, mode, e, time.perf_counter() - started)
             failed += 1
-        except Exception:
+        except Exception as e:
             logger.exception("Sensitive detection failed for segment %s", seg.id)
+            record_failed_segment_usage(seg, mode, e, time.perf_counter() - started)
             failed += 1
 
     try:
@@ -504,6 +508,7 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
     failed = 0
     for idx, seg in pending:
         raw = seg.content
+        started = time.perf_counter()
         try:
             ents, metadata = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id, return_metadata=True)
             if mode == "3":
@@ -534,12 +539,14 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
             }
             yield f"data: {json.dumps(abort_payload)}\n\n"
             return
-        except ValueError:
+        except ValueError as e:
             logger.exception("Detection failed for streaming segment (segment %s, mode %s)", seg.id, mode)
+            record_failed_segment_usage(seg, mode, e, time.perf_counter() - started)
             failed += 1
             ent_count = 0
-        except Exception:
+        except Exception as e:
             logger.exception("Sensitive detection failed for segment %s", seg.id)
+            record_failed_segment_usage(seg, mode, e, time.perf_counter() - started)
             failed += 1
             ent_count = 0
 

@@ -125,11 +125,12 @@ const SegmentCard: FC<ISegmentCardProps> = ({
     return `${total} ${t('segment.characters', { ns: 'datasetDocuments', count: word_count })}`
   }, [word_count, t])
 
-  // Latest LLM token-usage record across PII modes ("2"/"3"); only shown
-  // when that call hit the context window (truncated flag from backend).
+  // Latest LLM token-usage record across PII modes ("2"/"3"); shown when
+  // that call hit the context window (truncated flag) or failed outright
+  // (failed flag from backend).
   const truncatedTokenUsage = useMemo(() => {
     const records = Object.values(detection_token_usage || {}).filter(
-      record => record?.truncated,
+      record => record?.truncated || record?.failed,
     ) as SegmentDetectionTokenUsage[]
     if (!records.length)
       return null
@@ -141,10 +142,15 @@ const SegmentCard: FC<ISegmentCardProps> = ({
     if (!truncatedTokenUsage)
       return ''
     const { prompt_tokens, completion_tokens, total_tokens, context_size, latency, detected_at } = truncatedTokenUsage
+    // Failed calls report the window echoed back by the model error; success
+    // records carry the API credential context length.
+    const limitLabel = truncatedTokenUsage.failed
+      ? t('segment.tokenLimitError', { ns: 'datasetDocuments' })
+      : t('segment.tokenLimit', { ns: 'datasetDocuments' })
     const parts = [
       `${t('segment.tokenPrompt', { ns: 'datasetDocuments' })} ${formatNumber(prompt_tokens)}`,
       `${t('segment.tokenOutput', { ns: 'datasetDocuments' })} ${formatNumber(completion_tokens)}`,
-      `${t('segment.tokenTotal', { ns: 'datasetDocuments' })} ${formatNumber(total_tokens)} / ${t('segment.tokenLimit', { ns: 'datasetDocuments' })} ${context_size != null ? formatNumber(context_size) : '-'}`,
+      `${t('segment.tokenTotal', { ns: 'datasetDocuments' })} ${formatNumber(total_tokens)} / ${limitLabel} ${context_size != null ? formatNumber(context_size) : '-'}`,
       `${Number(latency || 0).toFixed(1)}s`,
       formatTime({ date: detected_at, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) }),
     ]

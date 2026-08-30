@@ -566,6 +566,8 @@ export type SegmentDetectionTokenUsage = {
   context_size: number | null
   latency: number
   truncated: boolean
+  failed?: boolean
+  error?: string
   detected_at: string
 }
 

@@ -345,6 +345,11 @@ def memprivacy_predict(
         "top_p": 0.1,
         "repetition_penalty": 1.05,
     }
+    # The Ollama plugin treats the credential ``context_size`` as metadata only
+    # and never forwards it, so pass it explicitly as ``num_ctx`` (model
+    # parameters map 1:1 into the Ollama request ``options``).
+    if context_size is not None:
+        model_parameters["num_ctx"] = context_size
 
     token_metadata = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "context_size": context_size}
 
@@ -490,6 +495,56 @@ def apply_segment_token_usage(seg: Any, mode: str, metadata: dict | None) -> Non
         "context_size": context_size,
         "latency": float(metadata.get("latency", 0) or 0),
         "truncated": bool(context_size and total_tokens >= context_size - _TRUNCATION_MARGIN_TOKENS),
+        "detected_at": datetime.utcnow().isoformat(),
+    }
+    seg.detection_token_usage = usage_map
+
+
+def _parse_int_from_error(pattern: str, message: str) -> int | None:
+    match = re.search(pattern, message)
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except (TypeError, ValueError):
+        return None
+
+
+def record_failed_segment_usage(seg, mode, error, latency: float = 0.0) -> None:
+    """Persist a failure record for a segment whose detection raised.
+
+    Mirrors :func:`apply_segment_token_usage` so the UI can show the yellow
+    token-usage badge for failed chunks too. When the backend error is
+    Ollama's exceed-context 400 response, ``n_prompt_tokens`` / ``n_ctx`` are
+    parsed out of the message; otherwise zeros/None are stored.
+
+    Args:
+        seg: ORM segment object with a ``detection_token_usage`` attribute.
+        mode: PII mode key (``"1"`` / ``"2"`` / ``"3"``).
+        error: the caught exception (its text is persisted, truncated).
+        latency: seconds spent on the failed attempt.
+    """
+    message = str(error or "")
+    # The error text embeds nested JSON at varying escape depths (e.g.
+    # ``n_prompt_tokens\\\":5446``); flatten it before matching.
+    flat = message.replace("\\", "").replace('"', "")
+    prompt_tokens = _parse_int_from_error(r'n_prompt_tokens\s*:\s*(\d+)', flat)
+    if prompt_tokens is None:
+        prompt_tokens = _parse_int_from_error(r'request \((\d+) tokens\)', message)
+    context_size = _parse_int_from_error(r'n_ctx\s*:\s*(\d+)', flat)
+    if context_size is None:
+        context_size = _parse_int_from_error(r'context size \((\d+) tokens\)', message)
+    total_tokens = prompt_tokens or 0
+    usage_map = dict(getattr(seg, "detection_token_usage", None) or {})
+    usage_map[str(mode)] = {
+        "prompt_tokens": total_tokens,
+        "completion_tokens": 0,
+        "total_tokens": total_tokens,
+        "context_size": context_size,
+        "latency": float(latency or 0),
+        "truncated": True,
+        "failed": True,
+        "error": message[:200],
         "detected_at": datetime.utcnow().isoformat(),
     }
     seg.detection_token_usage = usage_map
