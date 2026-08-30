@@ -5,7 +5,7 @@ import type { SegmentImportStatus } from '@/types/dataset'
 import { cn } from '@langgenius/dify-ui/cn'
 import { toast } from '@langgenius/dify-ui/toast'
 import * as React from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
 import FloatRightContainer from '@/app/components/base/float-right-container'
@@ -27,6 +27,7 @@ import { DocumentContext } from './context'
 import { DocumentTitle } from './document-title'
 import Embedding from './embedding'
 import { SensitiveDetectionProvider } from './hooks/use-sensitive-detection'
+import OriginalFilePreviewPanel from './original-file-preview-panel'
 import { SegmentAdd } from './segment-add'
 import style from './style.module.css'
 
@@ -50,6 +51,7 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
   const dataset = useDatasetDetailContextWithSelector(s => s.dataset)
   const embeddingAvailable = !!dataset?.embedding_available
   const [showMetadata, setShowMetadata] = useState(!isMobile)
+  const [showOriginalPreview, setShowOriginalPreview] = useState(false)
   const [newSegmentModalVisible, setNewSegmentModalVisible] = useState(false)
   const [batchModalVisible, setBatchModalVisible] = useState(false)
   const [importStatus, setImportStatus] = useState<SegmentImportStatus>()
@@ -150,6 +152,94 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
     return chunkMode === ChunkingMode.parentChild && parentMode === 'full-doc'
   }, [documentDetail?.doc_form, parentMode])
 
+  const previewKind = useMemo<'pdf' | 'docx' | null>(() => {
+    const name = documentDetail?.name || ''
+    if (/\.pdf$/i.test(name))
+      return 'pdf'
+    if (/\.docx$/i.test(name))
+      return 'docx'
+    return null
+  }, [documentDetail?.name])
+
+  // Resizable original file preview panel (docked right side, mutually exclusive with the metadata panel)
+  // localStorage key kept as-is so previously saved widths still apply
+  const PREVIEW_PANEL_STORAGE_KEY = 'document-detail-pdf-panel-width'
+  const DEFAULT_PREVIEW_PANEL_WIDTH = 560
+  const MIN_PREVIEW_PANEL_WIDTH = 300
+  const MIN_MIDDLE_WIDTH = 300
+
+  const previewLayoutRef = useRef<HTMLDivElement>(null)
+  const [previewPanelWidth, setPreviewPanelWidth] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem(PREVIEW_PANEL_STORAGE_KEY)
+      if (saved) {
+        const parsed = Number.parseInt(saved, 10)
+        if (Number.isFinite(parsed) && parsed >= MIN_PREVIEW_PANEL_WIDTH)
+          return parsed
+      }
+    }
+    return DEFAULT_PREVIEW_PANEL_WIDTH
+  })
+  const isDraggingRef = useRef(false)
+  const [isResizing, setIsResizing] = useState(false)
+  const startXRef = useRef(0)
+  const startWidthRef = useRef(0)
+  const previewPanelWidthRef = useRef(previewPanelWidth)
+
+  useEffect(() => {
+    previewPanelWidthRef.current = previewPanelWidth
+  }, [previewPanelWidth])
+
+  const handlePreviewResizeStart = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    isDraggingRef.current = true
+    setIsResizing(true)
+    startXRef.current = e.clientX
+    startWidthRef.current = previewPanelWidthRef.current
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+  }, [])
+
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!isDraggingRef.current || !previewLayoutRef.current)
+        return
+      const containerWidth = previewLayoutRef.current.offsetWidth
+      const delta = e.clientX - startXRef.current
+      let newWidth = startWidthRef.current - delta
+      const maxPanel = containerWidth - MIN_MIDDLE_WIDTH
+      newWidth = Math.max(MIN_PREVIEW_PANEL_WIDTH, Math.min(newWidth, maxPanel))
+      setPreviewPanelWidth(newWidth)
+    }
+
+    const handleMouseUp = () => {
+      if (!isDraggingRef.current)
+        return
+      isDraggingRef.current = false
+      setIsResizing(false)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      localStorage.setItem(PREVIEW_PANEL_STORAGE_KEY, String(previewPanelWidthRef.current))
+    }
+
+    document.addEventListener('mousemove', handleMouseMove)
+    document.addEventListener('mouseup', handleMouseUp)
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove)
+      document.removeEventListener('mouseup', handleMouseUp)
+    }
+  }, [])
+
+  const toggleMetadata = useCallback(() => {
+    setShowOriginalPreview(false)
+    setShowMetadata(prev => !prev)
+  }, [])
+
+  const toggleOriginalPreview = useCallback(() => {
+    setShowMetadata(false)
+    setShowOriginalPreview(prev => !prev)
+  }, [])
+
   const contextValue = useMemo(() => ({
     datasetId,
     documentId,
@@ -182,6 +272,7 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
   const metadataToggleLabel = `${showMetadata
     ? t('operation.close', { ns: 'common' })
     : t('operation.view', { ns: 'common' })} ${t('metadata.title', { ns: 'datasetDocuments' })}`
+  const previewToggleLabel = t('detail.originalPreview.toggle', { ns: 'datasetDocuments' })
 
   return (
     <DocumentContext.Provider value={contextValue}>
@@ -238,6 +329,32 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
                 onUpdate={handleOperate}
                 className="w-[200px]!"
               />
+              {documentDetail && previewKind && (
+                <button
+                  type="button"
+                  aria-label={previewToggleLabel}
+                  aria-pressed={showOriginalPreview}
+                  title={previewToggleLabel}
+                  className={style.layoutRightIcon}
+                  onClick={toggleOriginalPreview}
+                >
+                  {
+                    previewKind === 'docx'
+                      ? (
+                          <span
+                            aria-hidden="true"
+                            className={`${showOriginalPreview ? 'i-ri-file-word-fill' : 'i-ri-file-word-line'} size-4 text-components-button-secondary-text`}
+                          />
+                        )
+                      : (
+                          <span
+                            aria-hidden="true"
+                            className={`${showOriginalPreview ? 'i-ri-file-pdf-fill' : 'i-ri-file-pdf-line'} size-4 text-components-button-secondary-text`}
+                          />
+                        )
+                  }
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="document-detail-metadata-toggle"
@@ -245,7 +362,7 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
                 aria-pressed={showMetadata}
                 title={metadataToggleLabel}
                 className={style.layoutRightIcon}
-                onClick={() => setShowMetadata(!showMetadata)}
+                onClick={toggleMetadata}
               >
                 {
                   showMetadata
@@ -255,7 +372,7 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
               </button>
             </div>
           </div>
-          <div className="flex flex-1 flex-row" style={{ height: 'calc(100% - 4rem)' }}>
+          <div ref={previewLayoutRef} className="flex flex-1 flex-row" style={{ height: 'calc(100% - 4rem)' }}>
             {isDetailLoading
               ? <Loading type="app" />
               : (
@@ -279,6 +396,29 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
                         )}
                   </div>
                 )}
+            {showOriginalPreview && !isMobile && (
+              <>
+                <div
+                  className="group relative z-10 flex h-full w-1.5 shrink-0 cursor-col-resize items-center justify-center"
+                  onMouseDown={handlePreviewResizeStart}
+                >
+                  <div
+                    className={cn(
+                      'absolute inset-y-0 left-1/2 w-[4px] -translate-x-1/2 rounded-full transition-colors duration-150',
+                      isResizing ? 'bg-components-input-border-active' : 'bg-divider-regular group-hover:bg-components-input-border-active',
+                    )}
+                  />
+                </div>
+                <div className="h-full shrink-0 py-3 pr-4 pl-3" style={{ width: `${previewPanelWidth}px` }}>
+                  <OriginalFilePreviewPanel
+                    datasetId={datasetId}
+                    documentId={documentId}
+                    fileName={documentDetail?.name || ''}
+                    onClose={() => setShowOriginalPreview(false)}
+                  />
+                </div>
+              </>
+            )}
             <FloatRightContainer showClose isOpen={showMetadata} onClose={() => setShowMetadata(false)} isMobile={isMobile} panelClassName="justify-start!">
               <Metadata
                 className="mt-3 mr-2"
@@ -287,6 +427,18 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
                 docDetail={docDetail}
               />
             </FloatRightContainer>
+            {isMobile && (
+              <FloatRightContainer showClose isOpen={showOriginalPreview} onClose={() => setShowOriginalPreview(false)} isMobile={isMobile} title={t('detail.originalPreview.title', { ns: 'datasetDocuments' })}>
+                <div className="h-[80vh]">
+                  <OriginalFilePreviewPanel
+                    datasetId={datasetId}
+                    documentId={documentId}
+                    fileName={documentDetail?.name || ''}
+                    onClose={() => setShowOriginalPreview(false)}
+                  />
+                </div>
+              </FloatRightContainer>
+            )}
           </div>
           <BatchModal
             isShow={batchModalVisible}

@@ -86,6 +86,7 @@
     "cron-parser": "catalog:",
     "dayjs": "catalog:",
     "decimal.js": "catalog:",
+    "docx-preview": "0.4.0",
     "dompurify": "catalog:",
     "echarts": "catalog:",
     "echarts-for-react": "catalog:",
