@@ -558,6 +558,17 @@ export type SensitiveEntity = {
   source?: string
 }
 
+/** Per-segment LLM token usage of PII detection, keyed by PII mode ("2"/"3"). */
+export type SegmentDetectionTokenUsage = {
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  context_size: number | null
+  latency: number
+  truncated: boolean
+  detected_at: string
+}
+
 export type SegmentDetailModel = {
   id: string
   position: number
@@ -568,6 +579,7 @@ export type SegmentDetailModel = {
   tokens: number
   keywords: string[]
   sensitive_entities?: SensitiveEntity[]
+  detection_token_usage?: Record<string, SegmentDetectionTokenUsage> | null
   index_node_id: string
   index_node_hash: string
   hit_count: number

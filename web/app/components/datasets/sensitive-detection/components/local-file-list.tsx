@@ -5,6 +5,7 @@ import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { CheckboxGroup } from '@langgenius/dify-ui/checkbox-group'
 import { cn } from '@langgenius/dify-ui/cn'
 import { Pagination } from '@langgenius/dify-ui/pagination'
+import { StatusDot } from '@langgenius/dify-ui/status-dot'
 import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
@@ -119,20 +120,26 @@ const LocalFileList: FC<LocalFileListProps> = ({
     if (stage === 'detected' || hasDocId || file.available) {
       return (
         <span
-          className="inline-flex items-center text-util-colors-green-green-600"
+          className="inline-flex items-center"
           title={t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
         >
-          <span className="i-heroicons-check-circle-solid size-4 text-util-colors-green-green-500" />
+          <StatusDot status="success" className="mr-2" />
+          <span className="text-sm text-util-colors-green-green-600">
+            {t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
+          </span>
         </span>
       )
     }
     if (stage === 'failed') {
       return (
         <span
-          className="inline-flex items-center text-util-colors-red-red-500"
+          className="inline-flex items-center"
           title={t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' })}
         >
-          <span className="i-ri-close-circle-fill size-4" />
+          <StatusDot status="error" className="mr-2" />
+          <span className="text-sm text-util-colors-red-red-600">
+            {t('sensitiveDetection.localFile.statusFailed', { ns: 'datasetDocuments' })}
+          </span>
         </span>
       )
     }
@@ -144,19 +151,25 @@ const LocalFileList: FC<LocalFileListProps> = ({
           : t('sensitiveDetection.notReady', { ns: 'datasetDocuments' })
       return (
         <span
-          className="inline-flex items-center text-text-accent"
+          className="inline-flex items-center"
           title={label}
         >
-          <span className="i-ri-loader-2-line size-4 animate-spin" />
+          <span className="i-ri-loader-2-line size-4 animate-spin text-text-accent" />
+          <span className="ml-2 text-sm text-text-accent">
+            {t('sensitiveDetection.localFile.statusInProgress', { ns: 'datasetDocuments' })}
+          </span>
         </span>
       )
     }
     return (
       <span
-        className="inline-flex items-center text-text-tertiary"
+        className="inline-flex items-center"
         title={t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' })}
       >
-        <span className="i-heroicons-clock size-4" />
+        <StatusDot status="disabled" className="mr-2" />
+        <span className="text-sm text-text-tertiary">
+          {t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' })}
+        </span>
       </span>
     )
   }

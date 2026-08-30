@@ -60,6 +60,9 @@ from graphon.model_runtime.errors.invoke import (
 from internal.memprivacy.memprivacy_infer import (
     _ensure_model_available as _preloaded_ensure_model_available,
 )
+from internal.memprivacy.memprivacy_infer import (
+    apply_segment_token_usage as _preloaded_apply_segment_token_usage,
+)
 from internal.raner_local.raner_infer import (
     _ensure_raner_available as _preloaded_ensure_raner_available,
 )
@@ -197,6 +200,11 @@ def _detect_segments_and_update_progress(
                 total_tokens += call_tokens
                 completion_tokens += int(metadata.get("completion_tokens", 0) or 0)
                 llm_latency += float(metadata.get("latency", 0) or 0)
+            # Persist per-segment token usage (mode-keyed JSON with the
+            # credential context_size snapshot and a precomputed truncated
+            # flag). No-op for RaNER metadata (zeroed tokens), so mode "1"
+            # leaves the column NULL. See ``apply_segment_token_usage``.
+            _preloaded_apply_segment_token_usage(seg, mode, metadata)
             # 方案 A：每轮推理后写快照（抗坑1：首推理时同时写 processing_started_at）
             if call_tokens > 0:
                 now = datetime.utcnow()

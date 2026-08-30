@@ -53,7 +53,7 @@ const fileStatusIcon = (status: string, t: TFunction) => {
     default:
       return (
         <span
-          className="i-heroicons-clock size-4 text-text-tertiary"
+          className="i-ri-file-search-line size-4 text-text-tertiary"
           title={t('sensitiveDetection.pendingFile', { ns: 'datasetDocuments' })}
         />
       )

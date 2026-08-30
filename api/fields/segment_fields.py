@@ -35,6 +35,9 @@ segment_fields = {
     "sensitive_entities": fields.List(fields.Raw),
     "sensitive_entities_memprivacy": fields.List(fields.Raw),
     "sensitive_entities_memprivacy_17b": fields.List(fields.Raw),
+    # Mode-keyed LLM token usage per segment (see DocumentSegment docstring);
+    # NULL for segments not detected via an LLM engine.
+    "detection_token_usage": fields.Raw,
     "index_node_id": fields.String,
     "index_node_hash": fields.String,
     "hit_count": fields.Integer,

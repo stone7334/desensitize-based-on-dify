@@ -283,8 +283,9 @@ function EntityToken({ token }: { token: NerToken }) {
 
   const baseStyle: CSSProperties = {
     display: 'inline-block',
-    padding: '4px 10px',
-    borderRadius: '6px',
+    padding: '0px 6px',
+    lineHeight: '20px',
+    borderRadius: '4px',
     letterSpacing: '0.3px',
     cursor: 'default',
     fontWeight: 500,
@@ -323,7 +324,7 @@ export default function NerHighlightText({ text, entities, className = '', style
       : [{ text }]
 
   return (
-    <div className={className} style={style}>
+    <div className={className} style={{ lineHeight: '26px', ...style }}>
       {tokens.map((token: NerToken, index: number) => {
         if (token.type) {
           return <EntityToken key={`${index}-${token.type}-${token.text}`} token={token} />

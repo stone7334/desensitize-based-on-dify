@@ -24,6 +24,7 @@ from graphon.model_runtime.errors.invoke import (
     InvokeAuthorizationError,
     InvokeServerUnavailableError,
 )
+from internal.memprivacy.memprivacy_infer import apply_segment_token_usage
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import Document, DocumentSegment
 from models.enums import SegmentStatus
@@ -366,6 +367,15 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
         .values({col: None})
     )
 
+    # Strip the active mode's token-usage record the same way, so segments
+    # skipped by the loop below (empty content, failures) don't keep a stale
+    # usage entry from a previous run. Only fetched rows are cleaned — the
+    # same rows the loop may write; other modes' records are preserved.
+    for seg in segments:
+        usage_map = seg.detection_token_usage
+        if usage_map and mode in usage_map:
+            seg.detection_token_usage = {k: v for k, v in usage_map.items() if k != mode}
+
     updated = 0
     failed = 0
     for seg in segments:
@@ -373,7 +383,7 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
         if not raw.strip():
             continue
         try:
-            ents = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id)
+            ents, metadata = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id, return_metadata=True)
             # Route results to the column matching the active mode so the
             # other engine's persisted data is left intact.
             if mode == "3":
@@ -382,6 +392,7 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
                 seg.sensitive_entities_memprivacy = ents or None
             else:
                 seg.sensitive_entities = ents or None
+            apply_segment_token_usage(seg, mode, metadata)
             updated += 1
         except ValueError:
             logger.exception("Model unavailable during detection (segment %s, mode %s)", seg.id, mode)
@@ -479,6 +490,14 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
     _, _, get_all_sensitive_info = _get_raner_funcs()
     mode = get_current_pii_mode()
 
+    # Strip the active mode's token-usage record so segments skipped by the
+    # loop below (empty content, failures) don't keep a stale entry; other
+    # modes' records are preserved. See ``_detect_and_persist_segments``.
+    for seg in segments:
+        usage_map = seg.detection_token_usage
+        if usage_map and mode in usage_map:
+            seg.detection_token_usage = {k: v for k, v in usage_map.items() if k != mode}
+
     yield f"data: {json.dumps({'event': 'start', 'total': total, 'mode': mode})}\n\n"
 
     updated = 0
@@ -486,13 +505,14 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
     for idx, seg in pending:
         raw = seg.content
         try:
-            ents = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id)
+            ents, metadata = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id, return_metadata=True)
             if mode == "3":
                 seg.sensitive_entities_memprivacy_17b = ents or None
             elif mode == "2":
                 seg.sensitive_entities_memprivacy = ents or None
             else:
                 seg.sensitive_entities = ents or None
+            apply_segment_token_usage(seg, mode, metadata)
             updated += 1
             ent_count = len(ents) if ents else 0
         except (InvokeAuthorizationError, InvokeServerUnavailableError) as e:

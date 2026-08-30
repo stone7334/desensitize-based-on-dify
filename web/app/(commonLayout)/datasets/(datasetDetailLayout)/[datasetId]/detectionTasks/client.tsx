@@ -463,90 +463,116 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       case 'completed':
         return (
           <span
-            className="inline-flex items-center text-util-colors-green-green-600"
+            className="inline-flex items-center whitespace-nowrap"
             title={t('sensitiveDetection.taskStatus.completed', { ns: 'datasetDocuments' })}
           >
             <span className="i-heroicons-check-circle-solid size-4 text-util-colors-green-green-500" />
+            <span className="ml-2 text-xs text-util-colors-green-green-600">
+              {t('sensitiveDetection.taskStatus.completed', { ns: 'datasetDocuments' })}
+            </span>
           </span>
         )
       case 'failed':
         return (
           <span
-            className="inline-flex items-center text-util-colors-red-red-500"
+            className="inline-flex items-center whitespace-nowrap"
             title={t('sensitiveDetection.taskStatus.failed', { ns: 'datasetDocuments' })}
           >
-            <span className="i-ri-close-circle-fill size-4" />
+            <span className="i-ri-close-circle-fill size-4 text-util-colors-red-red-500" />
+            <span className="ml-2 text-xs text-util-colors-red-red-600">
+              {t('sensitiveDetection.taskStatus.failed', { ns: 'datasetDocuments' })}
+            </span>
           </span>
         )
       case 'running':
         return (
           <span
-            className="inline-flex items-center text-text-accent"
+            className="inline-flex items-center whitespace-nowrap"
             title={t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' })}
           >
-            <span className="i-ri-loader-2-line size-4 animate-spin" />
+            <span className="i-ri-loader-2-line size-4 animate-spin text-text-accent" />
+            <span className="ml-2 text-xs text-text-accent">
+              {t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' })}
+            </span>
           </span>
         )
       case 'pending':
+        return (
+          <span
+            className="inline-flex items-center whitespace-nowrap"
+            title={t('sensitiveDetection.taskStatus.pending', { ns: 'datasetDocuments' })}
+          >
+            <span className="i-heroicons-clock-solid size-4 text-text-accent" />
+            <span className="ml-2 text-xs text-text-accent">
+              {t('sensitiveDetection.taskStatus.pending', { ns: 'datasetDocuments' })}
+            </span>
+          </span>
+        )
       case 'interrupted':
       default:
         return (
           <span
-            className="inline-flex items-center text-text-tertiary"
+            className="inline-flex items-center whitespace-nowrap"
             title={t(`sensitiveDetection.taskStatus.${status === 'interrupted' ? 'interrupted' : 'pending'}`, { ns: 'datasetDocuments' })}
           >
-            <span className="i-heroicons-clock size-4" />
+            <span className="i-ri-file-search-line size-4 text-text-tertiary" />
+            <span className="ml-2 text-xs text-text-tertiary">
+              {t(`sensitiveDetection.taskStatus.${status === 'interrupted' ? 'interrupted' : 'pending'}`, { ns: 'datasetDocuments' })}
+            </span>
           </span>
         )
     }
   }
 
   const fileStatusIcon = (status: string) => {
-    switch (status) {
-      case 'detected':
-      case 'completed':
-        return (
-          <span
-            className="i-heroicons-check-circle-solid size-4 text-util-colors-green-green-500"
-            title={t('sensitiveDetection.fileDone', { ns: 'datasetDocuments' })}
-          />
-        )
-      case 'failed':
-        return (
-          <span
-            className="i-ri-close-circle-fill size-4 text-util-colors-red-red-500"
-            title={t('sensitiveDetection.fileFailed', { ns: 'datasetDocuments' })}
-          />
-        )
-      case 'uploading':
-      case 'indexing':
-      case 'detecting':
-        return (
-          <span
-            className="i-ri-loader-2-line size-4 animate-spin text-text-accent"
-            title={t('sensitiveDetection.fileDetecting', { ns: 'datasetDocuments' })}
-          />
-        )
-      default:
-        return (
-          <span
-            className="i-heroicons-clock size-4 text-text-tertiary"
-            title={t('sensitiveDetection.pendingFile', { ns: 'datasetDocuments' })}
-          />
-        )
+    // 徽标：图标 + 中文，样式与左侧任务列表状态列一致
+    const badgeMap: Record<string, { icon: string, text: string, label: string }> = {
+      detected: {
+        icon: 'i-heroicons-check-circle-solid text-util-colors-green-green-500',
+        text: 'text-util-colors-green-green-600',
+        label: t('sensitiveDetection.fileDone', { ns: 'datasetDocuments' }),
+      },
+      completed: {
+        icon: 'i-heroicons-check-circle-solid text-util-colors-green-green-500',
+        text: 'text-util-colors-green-green-600',
+        label: t('sensitiveDetection.fileDone', { ns: 'datasetDocuments' }),
+      },
+      failed: {
+        icon: 'i-ri-close-circle-fill text-util-colors-red-red-500',
+        text: 'text-util-colors-red-red-600',
+        label: t('sensitiveDetection.fileFailed', { ns: 'datasetDocuments' }),
+      },
+      uploading: {
+        icon: 'i-ri-loader-2-line animate-spin text-text-accent',
+        text: 'text-text-accent',
+        label: t('sensitiveDetection.localFile.statusUploading', { ns: 'datasetDocuments' }),
+      },
+      indexing: {
+        icon: 'i-ri-loader-2-line animate-spin text-text-accent',
+        text: 'text-text-accent',
+        label: t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' }),
+      },
+      detecting: {
+        icon: 'i-ri-loader-2-line animate-spin text-text-accent',
+        text: 'text-text-accent',
+        label: t('sensitiveDetection.statusDetecting', { ns: 'datasetDocuments' }),
+      },
+      pending: {
+        icon: 'i-ri-file-search-line text-text-tertiary',
+        text: 'text-text-tertiary',
+        label: t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' }),
+      },
     }
-  }
-
-  const _fileStatusLabel = (status: string) => {
-    const map: Record<string, string> = {
-      pending: t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' }),
-      uploading: t('sensitiveDetection.localFile.statusUploading', { ns: 'datasetDocuments' }),
-      indexing: t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' }),
-      detecting: t('sensitiveDetection.statusDetecting', { ns: 'datasetDocuments' }),
-      detected: t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' }),
-      failed: t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' }),
-    }
-    return map[status] ?? status
+    const badge = badgeMap[status] ?? badgeMap.pending
+    return (
+      <span
+        className="inline-flex items-center whitespace-nowrap"
+        title={badge.label}
+      >
+        <span className={`${badge.icon} size-4`} />
+        <span className={`ml-2 text-xs ${badge.text}`}>{badge.label}</span>
+      </span>
+    )
   }
 
   if (isListFetching && taskList.length === 0)
@@ -650,7 +676,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                     onMouseEnter={() => setTaskListHover(true)}
                     onMouseLeave={() => setTaskListHover(false)}
                   >
-                    <table className="w-full min-w-[960px] border-collapse border-0 text-sm">
+                    <table className="w-full min-w-[992px] border-collapse border-0 text-sm">
                       <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
                         <tr>
                           <td className="w-6 px-2">
@@ -667,7 +693,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           <td>
                             {t('sensitiveDetection.columnTaskName', { ns: 'datasetDocuments' })}
                           </td>
-                          <td className="w-16">
+                          <td className="w-24">
                             {t('sensitiveDetection.columnStatus', { ns: 'datasetDocuments' })}
                           </td>
                           <td className="w-14">
@@ -752,7 +778,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                   </div>
                                 )}
                               </td>
-                              <td className="w-16 px-3 py-2">
+                              <td className="w-24 px-3 py-2">
                                 {statusBadge(task.status)}
                               </td>
                               <td className="w-14 px-3 py-2 text-xs text-text-tertiary">
@@ -1039,7 +1065,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           </div>
                         )
                       : (
-                          <table className="w-full max-w-full min-w-[1360px] border-collapse border-0 text-sm">
+                          <table className="w-full max-w-full min-w-[1392px] border-collapse border-0 text-sm">
                             <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
                               <tr>
                                 <td className="w-10">#</td>
@@ -1141,7 +1167,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                         ? file.char_count
                                         : '-'}
                                     </td>
-                                    <td className="w-12 px-3 py-2 text-left">
+                                    <td className="w-24 px-3 py-2 text-left">
                                       <div className="flex items-center">
                                         {fileStatusIcon(file.status)}
                                       </div>

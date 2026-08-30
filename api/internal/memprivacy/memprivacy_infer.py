@@ -40,7 +40,9 @@ import json
 import logging
 import operator
 import re
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 try:
     import json_repair
@@ -289,7 +291,10 @@ def memprivacy_predict(
     ``privacy_level`` field (``"PL1"``–``"PL4"`` or ``None``).
 
     If ``return_metadata=True``, returns a tuple ``(entities, metadata)``
-    where ``metadata`` contains token usage statistics.
+    where ``metadata`` contains token usage statistics (``prompt_tokens`` /
+    ``completion_tokens`` / ``total_tokens``) plus a ``context_size``
+    snapshot taken from the Ollama credential, so callers can persist and
+    later audit whether the context window was hit.
 
     If the model invocation fails or returns an unparseable response, an
     empty list is returned (or ``([], {})`` when ``return_metadata=True``).
@@ -320,6 +325,17 @@ def memprivacy_predict(
             f"请在 设置 → 模型供应商 → Ollama 中添加模型「{model_name}」。"
         )
 
+    # Snapshot the configured Ollama context window (the "模型上下文长度"
+    # credential, passed to Ollama as ``num_ctx``). Callers persist this
+    # alongside the token usage so the "did this call hit the window"
+    # question can be audited even after the credential changes.
+    credentials = getattr(model_instance, "credentials", None) or {}
+    raw_context_size = credentials.get("context_size")
+    try:
+        context_size = int(raw_context_size) if raw_context_size not in (None, "") else None
+    except (TypeError, ValueError):
+        context_size = None
+
     prompt_messages = _build_prompt_messages(text)
     _logger.debug("MemPrivacy prompt built (mode=%s, model=%s, text_len=%d)", mode, model_name, len(text))
 
@@ -330,7 +346,7 @@ def memprivacy_predict(
         "repetition_penalty": 1.05,
     }
 
-    token_metadata = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    token_metadata = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "context_size": context_size}
 
     try:
         response = model_instance.invoke_llm(
@@ -344,6 +360,7 @@ def memprivacy_predict(
                 "prompt_tokens": getattr(usage, 'prompt_tokens', 0) or 0,
                 "completion_tokens": getattr(usage, 'completion_tokens', 0) or 0,
                 "total_tokens": getattr(usage, 'total_tokens', 0) or 0,
+                "context_size": context_size,
                 "latency": getattr(usage, 'latency', None),
                 "time_to_first_token": getattr(usage, 'time_to_first_token', None),
                 "time_to_generate": getattr(usage, 'time_to_generate', None),
@@ -423,3 +440,56 @@ def memprivacy_predict(
     if return_metadata:
         return entities, token_metadata
     return entities
+
+
+_TRUNCATION_MARGIN_TOKENS = 64
+"""Safety margin for the precomputed ``truncated`` flag.
+
+A call is flagged as truncated when ``total_tokens`` reaches within this
+many tokens of the credential ``context_size``. The margin avoids the
+astronomically rare false positive of an input that exactly fills the
+window without truncation; token counts are Ollama's own (exact), so a
+tighter margin would also be defensible.
+"""
+
+
+def apply_segment_token_usage(seg: Any, mode: str, metadata: dict | None) -> None:
+    """Merge one detection call's token usage into ``seg.detection_token_usage``.
+
+    The column is a JSON object keyed by PII mode so different engines never
+    clobber each other's records. Each record carries the credential
+    ``context_size`` snapshot and a precomputed ``truncated`` flag so
+    consumers can audit whether the Ollama context window was hit without
+    re-implementing the math.
+
+    No-op when ``metadata`` carries no LLM token counts — the RaNER path
+    (mode "1") returns zeroed metadata, so the column stays NULL there.
+
+    Args:
+        seg: ORM segment object with a ``detection_token_usage`` attribute
+            (``DocumentSegment``; duck-typed to keep this module decoupled
+            from the model layer).
+        mode: PII mode key (``"2"`` / ``"3"``).
+        metadata: token metadata dict produced by :func:`memprivacy_predict`.
+    """
+    if not metadata:
+        return
+    total_tokens = int(metadata.get("total_tokens", 0) or 0)
+    if total_tokens <= 0:
+        return
+    raw_context_size = metadata.get("context_size")
+    try:
+        context_size = int(raw_context_size) if raw_context_size not in (None, "") else None
+    except (TypeError, ValueError):
+        context_size = None
+    usage_map = dict(getattr(seg, "detection_token_usage", None) or {})
+    usage_map[str(mode)] = {
+        "prompt_tokens": int(metadata.get("prompt_tokens", 0) or 0),
+        "completion_tokens": int(metadata.get("completion_tokens", 0) or 0),
+        "total_tokens": total_tokens,
+        "context_size": context_size,
+        "latency": float(metadata.get("latency", 0) or 0),
+        "truncated": bool(context_size and total_tokens >= context_size - _TRUNCATION_MARGIN_TOKENS),
+        "detected_at": datetime.utcnow().isoformat(),
+    }
+    seg.detection_token_usage = usage_map

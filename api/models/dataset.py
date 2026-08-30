@@ -870,6 +870,15 @@ class DocumentSegment(TypeBase):
     # Same schema as above; kept separate from the 4B column so switching
     # between the two MemPrivacy variants does not lose data.
     sensitive_entities_memprivacy_17b: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    # Per-segment token usage of LLM-based detection (PII modes "2"/"3"),
+    # keyed by mode so different engines never clobber each other's record:
+    # ``{"2": {"prompt_tokens", "completion_tokens", "total_tokens",
+    #  "context_size", "latency", "truncated", "detected_at"}}``.
+    # ``context_size`` is a snapshot of the Ollama credential at detection
+    # time and ``truncated`` is precomputed (``total_tokens >= context_size
+    # - 64``) for later truncation audits. RaNER (mode "1") does not go
+    # through the LLM runtime and never writes this column.
+    detection_token_usage: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     disabled_by: Mapped[str | None] = mapped_column(StringUUID, nullable=True, default=None)
     status: Mapped[SegmentStatus] = mapped_column(

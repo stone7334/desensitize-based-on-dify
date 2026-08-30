@@ -1,5 +1,5 @@
 import type { FC } from 'react'
-import type { ChildChunkDetail, SegmentDetailModel } from '@/models/datasets'
+import type { ChildChunkDetail, SegmentDetailModel, SegmentDetectionTokenUsage } from '@/models/datasets'
 import {
   AlertDialog,
   AlertDialogActions,
@@ -11,7 +11,7 @@ import {
 import { cn } from '@langgenius/dify-ui/cn'
 import { Switch } from '@langgenius/dify-ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/tooltip'
-import { RiDeleteBinLine, RiEditLine } from '@remixicon/react'
+import { RiAlertLine, RiDeleteBinLine, RiEditLine } from '@remixicon/react'
 import * as React from 'react'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -20,7 +20,7 @@ import Divider from '@/app/components/base/divider'
 import ImageList from '@/app/components/datasets/common/image-list'
 import { ChunkingMode } from '@/models/datasets'
 import { formatNumber } from '@/utils/format'
-import { isAfter } from '@/utils/time'
+import { formatTime, isAfter } from '@/utils/time'
 import StatusItem from '../../../status-item'
 import { useDocumentContext } from '../../context'
 import ChildSegmentList from '../child-segment-list'
@@ -79,6 +79,7 @@ const SegmentCard: FC<ISegmentCardProps> = ({
     summary,
     keywords,
     sensitive_entities,
+    detection_token_usage,
     child_chunks = [],
     created_at,
     updated_at,
@@ -124,6 +125,32 @@ const SegmentCard: FC<ISegmentCardProps> = ({
     return `${total} ${t('segment.characters', { ns: 'datasetDocuments', count: word_count })}`
   }, [word_count, t])
 
+  // Latest LLM token-usage record across PII modes ("2"/"3"); only shown
+  // when that call hit the context window (truncated flag from backend).
+  const truncatedTokenUsage = useMemo(() => {
+    const records = Object.values(detection_token_usage || {}).filter(
+      record => record?.truncated,
+    ) as SegmentDetectionTokenUsage[]
+    if (!records.length)
+      return null
+    return records.reduce((latest, cur) =>
+      (!latest || cur.detected_at > latest.detected_at ? cur : latest))
+  }, [detection_token_usage])
+
+  const tokenUsageText = useMemo(() => {
+    if (!truncatedTokenUsage)
+      return ''
+    const { prompt_tokens, completion_tokens, total_tokens, context_size, latency, detected_at } = truncatedTokenUsage
+    const parts = [
+      `${t('segment.tokenPrompt', { ns: 'datasetDocuments' })} ${formatNumber(prompt_tokens)}`,
+      `${t('segment.tokenOutput', { ns: 'datasetDocuments' })} ${formatNumber(completion_tokens)}`,
+      `${t('segment.tokenTotal', { ns: 'datasetDocuments' })} ${formatNumber(total_tokens)} / ${t('segment.tokenLimit', { ns: 'datasetDocuments' })} ${context_size != null ? formatNumber(context_size) : '-'}`,
+      `${Number(latency || 0).toFixed(1)}s`,
+      formatTime({ date: detected_at, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) }),
+    ]
+    return parts.join(' · ')
+  }, [truncatedTokenUsage, t])
+
   const labelPrefix = useMemo(() => {
     return isParentChildMode ? t('segment.parentChunk', { ns: 'datasetDocuments' }) : t('segment.chunk', { ns: 'datasetDocuments' })
   }, [isParentChildMode, t])
@@ -168,6 +195,27 @@ const SegmentCard: FC<ISegmentCardProps> = ({
             <div className={cn('system-xs-medium text-text-tertiary', contentOpacity)}>{wordCountText}</div>
             <Dot />
             <div className={cn('system-xs-medium text-text-tertiary', contentOpacity)}>{`${formatNumber(hit_count)} ${t('segment.hitCount', { ns: 'datasetDocuments' })}`}</div>
+            {tokenUsageText && (
+              <>
+                <Dot />
+                <Tooltip>
+                  <TooltipTrigger
+                    render={(
+                      <span
+                        className={cn('flex min-w-0 items-center gap-x-1 system-xs-medium text-text-warning-secondary', contentOpacity)}
+                        onClick={e => e.stopPropagation()}
+                      >
+                        <RiAlertLine className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{tokenUsageText}</span>
+                      </span>
+                    )}
+                  />
+                  <TooltipContent className="system-xs-medium text-text-secondary">
+                    {t('segment.tokenTruncatedTip', { ns: 'datasetDocuments' })}
+                  </TooltipContent>
+                </Tooltip>
+              </>
+            )}
             {chunkEdited && (
               <>
                 <Dot />
