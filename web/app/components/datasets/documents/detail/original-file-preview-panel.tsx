@@ -12,7 +12,10 @@ import { fetchDocumentDownloadUrl } from '@/service/datasets'
 type OriginalFilePreviewPanelProps = {
   datasetId: string
   documentId: string
+  /** Display-only document name (legacy .doc uploads keep their original name). */
   fileName: string
+  /** Real stored format of the upload file (e.g. 'pdf' | 'docx'), decides the renderer. */
+  extension: string
   onClose: () => void
 }
 
@@ -24,10 +27,11 @@ type PanelState = {
   failed: boolean
 }
 
-const getPreviewKind = (fileName: string): PreviewKind | null => {
-  if (/\.pdf$/i.test(fileName))
+const getPreviewKind = (extension: string): PreviewKind | null => {
+  const ext = extension?.toLowerCase()
+  if (ext === 'pdf')
     return 'pdf'
-  if (/\.docx$/i.test(fileName))
+  if (ext === 'docx')
     return 'docx'
   return null
 }
@@ -71,6 +75,7 @@ const OriginalFilePreviewPanel: FC<OriginalFilePreviewPanelProps> = ({
   datasetId,
   documentId,
   fileName,
+  extension,
   onClose,
 }) => {
   const { t } = useTranslation()
@@ -93,7 +98,7 @@ const OriginalFilePreviewPanel: FC<OriginalFilePreviewPanelProps> = ({
   }, [datasetId, documentId])
 
   const { fileUrl, loading, failed } = state
-  const kind = getPreviewKind(fileName)
+  const kind = getPreviewKind(extension)
   const closeLabel = t('operation.close', { ns: 'common' })
   const errorText = t('detail.originalPreview.loadError', { ns: 'datasetDocuments' })
 

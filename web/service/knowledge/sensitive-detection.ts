@@ -39,6 +39,7 @@ export type LocalFileInfo = {
   extension: string
   size: number
   mtime: number
+  document_id?: string | null
   upload_time?: number | null
   char_count?: number | null
   available?: boolean

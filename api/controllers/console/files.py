@@ -10,6 +10,7 @@ from configs import dify_config
 from constants import DOCUMENT_EXTENSIONS
 from controllers.common.errors import (
     BlockedFileExtensionError,
+    DocConversionFailedError,
     FilenameNotExistsError,
     FileTooLargeError,
     NoFileUploadedError,
@@ -25,6 +26,7 @@ from controllers.console.wraps import (
     with_current_tenant_id,
     with_current_user,
 )
+from core.rag.extractor.doc_converter import DocConversionError
 from extensions.ext_database import db
 from fields.file_fields import FileResponse, UploadConfig
 from libs.login import login_required
@@ -99,6 +101,8 @@ class FileApi(Resource):
             raise UnsupportedFileTypeError()
         except services.errors.file.BlockedFileExtensionError as blocked_extension_error:
             raise BlockedFileExtensionError(blocked_extension_error.description)
+        except DocConversionError as doc_conversion_error:
+            raise DocConversionFailedError(str(doc_conversion_error))
 
         response = FileResponse.model_validate(upload_file, from_attributes=True)
         return response.model_dump(mode="json"), 201

@@ -11,7 +11,8 @@ from uuid import UUID
 from flask import Response, request, stream_with_context
 from flask_restx import Resource, fields
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import select, type_coerce, update
+from sqlalchemy.dialects.postgresql import JSONB
 from werkzeug.exceptions import Forbidden, NotFound
 
 import services
@@ -45,7 +46,7 @@ from services.file_service import FileService
 
 logger = logging.getLogger(__name__)
 
-LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"docx", "pdf", "txt", "xlsx", "csv"}
+LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xlsx", "csv"}
 
 
 def _get_local_file_browse_roots() -> list[str]:
@@ -1275,6 +1276,14 @@ class LocalFileBrowseApi(Resource):
             - ``path``: absolute directory path to browse (required)
             - ``page``: 1-based page index for the file list (default 1)
             - ``limit``: files per page (default 10, max 200)
+
+        Response ``files.data[]`` items:
+            - ``name`` / ``absolute_path`` / ``extension`` / ``size`` / ``mtime``
+            - ``document_id``: id of the dataset Document previously detected for
+              this local file (matched via ``doc_metadata.local_file_path``);
+              ``null`` when the file has not been detected
+            - ``upload_time`` / ``char_count`` / ``available``: populated from the
+              matched document when present, otherwise ``null``
         """
         current_user, _current_tenant_id = current_account_with_tenant()
         dataset_id_str = str(dataset_id)
@@ -1425,22 +1434,32 @@ class LocalFileBrowseApi(Resource):
         if page_files:
             file_paths = [f["absolute_path"] for f in page_files]
             try:
-                docs = db.session.execute(
-                    select(Document).where(
+                # push the path filter down to SQL (JSONB ->>) so only matched
+                # rows are returned, instead of loading all metadata documents.
+                # AdjustedJSON delegates to native JSONB on PostgreSQL; the
+                # type_coerce gives us the JSONB comparator for .astext
+                doc_meta_jsonb = type_coerce(Document.doc_metadata, JSONB())
+                local_path_expr = doc_meta_jsonb["local_file_path"].astext
+                rows = db.session.execute(
+                    select(
+                        Document.id,
+                        Document.created_at,
+                        Document.word_count,
+                        Document.enabled,
+                        local_path_expr.label("local_file_path"),
+                    ).where(
                         Document.dataset_id == dataset.id,
-                        Document.doc_metadata.isnot(None),
+                        local_path_expr.in_(file_paths),
                     )
-                ).scalars().all()
-                for doc in docs:
-                    metadata = doc.doc_metadata or {}
-                    local_path = metadata.get("local_file_path")
-                    if local_path and local_path in file_paths:
-                        for f in page_files:
-                            if f["absolute_path"] == local_path:
-                                f["upload_time"] = doc.created_at.timestamp() if doc.created_at else None
-                                f["char_count"] = doc.word_count if doc.word_count is not None else None
-                                f["available"] = doc.enabled
-                                break
+                ).all()
+                path_to_file = {f["absolute_path"]: f for f in page_files}
+                for row in rows:
+                    f = path_to_file.get(row.local_file_path)
+                    if f is not None:
+                        f["document_id"] = row.id
+                        f["upload_time"] = row.created_at.timestamp() if row.created_at else None
+                        f["char_count"] = row.word_count if row.word_count is not None else None
+                        f["available"] = row.enabled
             except Exception:
                 logger.exception("Failed to query document metadata")
 

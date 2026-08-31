@@ -152,14 +152,17 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
     return chunkMode === ChunkingMode.parentChild && parentMode === 'full-doc'
   }, [documentDetail?.doc_form, parentMode])
 
+  // Preview availability is decided from the upload_file extension (the real stored
+  // format), NOT from the document name suffix: legacy .doc uploads keep their
+  // original .doc display name while the stored artifact is a converted .docx.
   const previewKind = useMemo<'pdf' | 'docx' | null>(() => {
-    const name = documentDetail?.name || ''
-    if (/\.pdf$/i.test(name))
+    const extension = documentDetail?.data_source_detail_dict?.upload_file?.extension?.toLowerCase()
+    if (extension === 'pdf')
       return 'pdf'
-    if (/\.docx$/i.test(name))
+    if (extension === 'docx')
       return 'docx'
     return null
-  }, [documentDetail?.name])
+  }, [documentDetail?.data_source_detail_dict?.upload_file?.extension])
 
   // Resizable original file preview panel (docked right side, mutually exclusive with the metadata panel)
   // localStorage key kept as-is so previously saved widths still apply
@@ -414,6 +417,7 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
                     datasetId={datasetId}
                     documentId={documentId}
                     fileName={documentDetail?.name || ''}
+                    extension={documentDetail?.data_source_detail_dict?.upload_file?.extension || ''}
                     onClose={() => setShowOriginalPreview(false)}
                   />
                 </div>
@@ -434,6 +438,7 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
                     datasetId={datasetId}
                     documentId={documentId}
                     fileName={documentDetail?.name || ''}
+                    extension={documentDetail?.data_source_detail_dict?.upload_file?.extension || ''}
                     onClose={() => setShowOriginalPreview(false)}
                   />
                 </div>

@@ -41,3 +41,9 @@ class NoFileUploadedError(BaseHTTPException):
     error_code = "no_file_uploaded"
     description = "Please upload your file."
     code = 400
+
+
+class DocConversionFailedError(BaseHTTPException):
+    error_code = "doc_conversion_failed"
+    description = "Failed to convert legacy .doc file to .docx."
+    code = 400

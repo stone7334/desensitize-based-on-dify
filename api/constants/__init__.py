@@ -49,6 +49,7 @@ _DEFAULT_DOCUMENT_EXTENSION_BASE: frozenset[str] = frozenset(
         "htm",
         "xlsx",
         "xls",
+        "doc",
         "docx",
         "csv",
         "vtt",

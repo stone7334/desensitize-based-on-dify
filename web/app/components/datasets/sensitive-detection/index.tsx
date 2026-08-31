@@ -71,29 +71,6 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     setIsDetecting: setLocalIsDetecting,
   } = useLocalFilePageState('', `sensitive-detection-state-${datasetId}`)
 
-  const MAPPING_STORAGE_KEY = 'sensitive-detection-path-to-docid'
-
-  const [localPathToDocumentId] = useState<Record<string, string>>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem(MAPPING_STORAGE_KEY)
-        if (raw) {
-          const parsed = JSON.parse(raw)
-          if (typeof parsed === 'object' && parsed !== null)
-            return parsed
-        }
-      }
-      catch {}
-    }
-    return {}
-  })
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(localPathToDocumentId))
-    }
-    catch {}
-  }, [localPathToDocumentId])
   const [fileStage, setFileStage] = useState<LocalFilePerStage>({})
 
   // ---- Task state ----
@@ -588,7 +565,6 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
                     onChange: handleLocalPageChange,
                     onLimitChange: handleLocalLimitChange,
                   }}
-                  pathToDocumentId={localPathToDocumentId}
                   fileStage={fileStage}
                   isDetecting={localIsDetectingFlag}
                   onNavigateDocument={handleDocumentClick}

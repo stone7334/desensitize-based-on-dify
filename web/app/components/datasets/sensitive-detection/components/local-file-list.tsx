@@ -71,8 +71,6 @@ type LocalFileListProps = {
   selectedPaths: string[]
   onSelectedPathsChange: (next: string[]) => void
   pagination: PaginationProps
-  onFileClick?: (absolutePath: string) => void
-  pathToDocumentId?: Record<string, string>
   fileStage?: LocalFilePerStage
   isDetecting: boolean
   onNavigateDocument: (documentId: string) => void
@@ -83,8 +81,6 @@ const LocalFileList: FC<LocalFileListProps> = ({
   selectedPaths,
   onSelectedPathsChange,
   pagination,
-  onFileClick,
-  pathToDocumentId = {},
   fileStage = {},
   isDetecting,
   onNavigateDocument,
@@ -116,7 +112,7 @@ const LocalFileList: FC<LocalFileListProps> = ({
 
   const renderStatus = (file: LocalFileInfo) => {
     const stage = fileStage[file.absolute_path]
-    const hasDocId = !!pathToDocumentId[file.absolute_path]
+    const hasDocId = !!file.document_id
     if (stage === 'detected' || hasDocId || file.available) {
       return (
         <span
@@ -124,7 +120,7 @@ const LocalFileList: FC<LocalFileListProps> = ({
           title={t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
         >
           <StatusDot status="success" className="mr-2" />
-          <span className="text-sm text-util-colors-green-green-600">
+          <span className="text-xs text-util-colors-green-green-600">
             {t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
           </span>
         </span>
@@ -137,7 +133,7 @@ const LocalFileList: FC<LocalFileListProps> = ({
           title={t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' })}
         >
           <StatusDot status="error" className="mr-2" />
-          <span className="text-sm text-util-colors-red-red-600">
+          <span className="text-xs text-util-colors-red-red-600">
             {t('sensitiveDetection.localFile.statusFailed', { ns: 'datasetDocuments' })}
           </span>
         </span>
@@ -155,7 +151,7 @@ const LocalFileList: FC<LocalFileListProps> = ({
           title={label}
         >
           <span className="i-ri-loader-2-line size-4 animate-spin text-text-accent" />
-          <span className="ml-2 text-sm text-text-accent">
+          <span className="ml-2 text-xs text-text-accent">
             {t('sensitiveDetection.localFile.statusInProgress', { ns: 'datasetDocuments' })}
           </span>
         </span>
@@ -167,7 +163,7 @@ const LocalFileList: FC<LocalFileListProps> = ({
         title={t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' })}
       >
         <StatusDot status="disabled" className="mr-2" />
-        <span className="text-sm text-text-tertiary">
+        <span className="text-xs text-text-tertiary">
           {t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' })}
         </span>
       </span>
@@ -222,11 +218,11 @@ const LocalFileList: FC<LocalFileListProps> = ({
           <tbody className="text-text-secondary">
             {files.map((file, index) => {
               const isSelected = selectedPaths.includes(file.absolute_path)
-              const docId = pathToDocumentId[file.absolute_path]
+              const docId = file.document_id
               return (
                 <tr
                   key={file.absolute_path}
-                  className="h-8 cursor-pointer border-b border-divider-subtle hover:bg-background-default-hover"
+                  className={`h-8 border-b border-divider-subtle hover:bg-background-default-hover ${docId ? 'cursor-pointer' : ''}`}
                 >
                   <td className="text-left align-middle text-xs text-text-tertiary" onClick={e => e.stopPropagation()}>
                     <div className="flex items-center">
@@ -242,14 +238,14 @@ const LocalFileList: FC<LocalFileListProps> = ({
                   <td>
                     <div
                       className="mr-6 flex max-w-[460px] items-center"
-                      onClick={() => onFileClick?.(file.absolute_path)}
+                      onClick={() => docId && onNavigateDocument(docId)}
                       title={file.absolute_path}
                     >
                       <FileTypeIcon
                         type={EXT_TO_FILE_TYPE[file.extension] ?? FileAppearanceTypeEnum.document}
                         size="sm"
                       />
-                      <span className="grow truncate text-sm">
+                      <span className={`grow truncate text-sm ${docId ? 'cursor-pointer hover:underline' : ''}`}>
                         {file.name}
                       </span>
                     </div>

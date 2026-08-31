@@ -1105,6 +1105,12 @@ class RagEtlConfig(BaseSettings):
         default="",
     )
 
+    DOC_CONVERT_SOFFICE_PATH: str = Field(
+        description="Path to the LibreOffice soffice executable used to convert legacy .doc files to .docx"
+        " on dataset upload; default 'soffice' relies on the binary being on PATH",
+        default="soffice",
+    )
+
     SCARF_NO_ANALYTICS: str | None = Field(
         description="This is about whether to disable Scarf analytics in Unstructured library.",
         default="false",
