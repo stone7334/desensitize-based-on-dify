@@ -35,6 +35,12 @@ segment_fields = {
     "sensitive_entities": fields.List(fields.Raw),
     "sensitive_entities_memprivacy": fields.List(fields.Raw),
     "sensitive_entities_memprivacy_17b": fields.List(fields.Raw),
+    # Image-detection PII entities (OCR + vision model over markdown images
+    # embedded in DocumentSegment.content).  Merged into sensitive_entities
+    # inside datasets_segments._resolve_sensitive_entities before returning
+    # to the UI; kept as a separate field here so callers can still access
+    # the raw image-only slice if they need to.
+    "sensitive_entities_image": fields.List(fields.Raw),
     # Mode-keyed LLM token usage per segment (see DocumentSegment docstring);
     # NULL for segments not detected via an LLM engine.
     "detection_token_usage": fields.Raw,

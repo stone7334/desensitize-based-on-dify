@@ -48,19 +48,28 @@ from tasks.batch_create_segment_to_index_task import batch_create_segment_to_ind
 
 
 def _resolve_sensitive_entities(segment_dict: dict, mode: str) -> dict:
-    """Swap ``sensitive_entities`` with the column matching the active PII mode.
+    """Swap ``sensitive_entities`` with the column matching the active PII mode
+    **and merge** image-detection results from ``sensitive_entities_image``.
 
-    The DB stores MemPrivacy-4B results in ``sensitive_entities_memprivacy``
-    (when mode = "2"), MemPrivacy-1.7B results in
-    ``sensitive_entities_memprivacy_17b`` (when mode = "3"), and RaNER + regex
-    results in ``sensitive_entities`` (when mode = "1"). The frontend always
-    reads ``sensitive_entities``, so we copy the correct column into that key
-    before returning the dict.
+    The text-mode columns are still selected by PII mode (1→RaNER, 2→MP-4B,
+    3→MP-1.7B).  On top of that, any image entities produced by Qwen2-VL
+    (written to ``sensitive_entities_image`` whenever the toggle is enabled)
+    are appended.  The frontend distinguishes the two via ``source`` /
+    ``start`` fields and renders them differently.
     """
     if mode == "3":
-        segment_dict["sensitive_entities"] = segment_dict.get("sensitive_entities_memprivacy_17b")
+        text_ents = segment_dict.get("sensitive_entities_memprivacy_17b") or []
     elif mode == "2":
-        segment_dict["sensitive_entities"] = segment_dict.get("sensitive_entities_memprivacy")
+        text_ents = segment_dict.get("sensitive_entities_memprivacy") or []
+    else:
+        text_ents = segment_dict.get("sensitive_entities") or []
+
+    image_ents = segment_dict.get("sensitive_entities_image") or []
+    if image_ents:
+        segment_dict["sensitive_entities"] = text_ents + image_ents
+    else:
+        segment_dict["sensitive_entities"] = text_ents
+
     return segment_dict
 
 

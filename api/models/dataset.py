@@ -870,6 +870,12 @@ class DocumentSegment(TypeBase):
     # Same schema as above; kept separate from the 4B column so switching
     # between the two MemPrivacy variants does not lose data.
     sensitive_entities_memprivacy_17b: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    # Qwen2-VL-2B visual detection results — orthogonal to the text-mode
+    # columns above.  Populated only when the segment ``content`` contains
+    # markdown image references **and** the image-detection toggle is
+    # enabled.  See ``internal/qwen_vl/qwen_vl_infer.py`` for the entity
+    # schema (extends text-mode with ``image_url`` / ``image_bbox``).
+    sensitive_entities_image: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     # Per-segment token usage of LLM-based detection (PII modes "2"/"3"),
     # keyed by mode so different engines never clobber each other's record:
     # ``{"2": {"prompt_tokens", "completion_tokens", "total_tokens",

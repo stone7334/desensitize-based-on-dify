@@ -3,6 +3,7 @@ import logging
 import mimetypes
 import operator
 import os
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -22,14 +23,17 @@ from controllers.console.error import ModelNotConfiguredError
 from controllers.console.wraps import account_initialization_required, setup_required
 from core.rag.index_processor.constant.index_type import IndexStructureType
 from extensions.ext_database import db
+from extensions.ext_storage import storage
 from graphon.model_runtime.errors.invoke import (
     InvokeAuthorizationError,
     InvokeServerUnavailableError,
 )
 from internal.memprivacy.memprivacy_infer import apply_segment_token_usage, record_failed_segment_usage
+from internal.qwen_vl.qwen_vl_infer import detect_image_sensitive_entities
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import Document, DocumentSegment
 from models.enums import SegmentStatus
+from models.model import UploadFile
 from services.dataset_service import DatasetService, DocumentService
 from services.entities.knowledge_entities.knowledge_entities import (
     DataSource,
@@ -179,6 +183,95 @@ def get_current_pii_mode() -> str:
     )
     mode = entry.code_name if entry else "1"
     return mode
+
+
+def get_image_detection_enabled() -> bool:
+    """Read the image-detection toggle from ``code_dictionary``.
+
+    Unlike :func:`get_current_pii_mode` (which selects a **single** text-mode
+    engine), this toggle is **orthogonal** — any PII mode (1/2/3) can run
+    alongside image detection.  When enabled and a segment contains markdown
+    image references, each image is sent to Qwen2-VL-2B and the returned
+    entities are written to ``sensitive_entities_image``.
+
+    ``code_dictionary`` row:
+        code_type = "imgdetect"
+        code_name = "true" / "false"    (string, not bool — matches existing
+                                          convention used by piimodeselect)
+
+    No row ⇒ defaults to ``False`` so existing deployments behave identically
+    until an admin explicitly opts in.
+    """
+    from models.code_dictionary import CodeDictionary
+
+    entry = db.session.scalar(
+        select(CodeDictionary).where(CodeDictionary.code_type == "imgdetect")
+    )
+    if not entry:
+        return False
+    return (entry.code_name or "").strip().lower() == "true"
+
+
+# Matches markdown image references: ![alt](url)
+_MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\((https?://[^)]+)\)")
+
+# URL pattern used by Dify for stored file previews:
+#   /files/{upload_file_id}/file-preview
+_FILE_PREVIEW_URL_RE = re.compile(r"/files/([0-9a-f-]{36})/file-preview")
+
+
+def _extract_markdown_images(content: str) -> list[str]:
+    """Extract all markdown image URLs from a segment's content."""
+    if not content:
+        return []
+    return _MARKDOWN_IMAGE_RE.findall(content)
+
+
+def _resolve_image_to_storage_key(image_url: str, tenant_id: str) -> bytes | None:
+    """Given a Dify file-preview URL, return the raw image bytes.
+
+    Flow: URL → upload_file_id → ``UploadFile`` row → ``storage.load(key)``.
+    Returns ``None`` if the URL doesn't match the expected pattern, the row
+    is missing, tenant isolation fails, or storage raises.  Callers should
+    treat ``None`` as a silent skip — one broken image must not abort the
+    whole segment.
+    """
+    m = _FILE_PREVIEW_URL_RE.search(image_url)
+    if not m:
+        logger.debug("Image URL does not match /files/<id>/file-preview pattern: %s", image_url)
+        return None
+
+    upload_file_id = m.group(1)
+    try:
+        upload_file = db.session.get(UploadFile, upload_file_id)
+    except Exception:
+        logger.exception("DB error loading UploadFile %s", upload_file_id)
+        return None
+
+    if not upload_file:
+        logger.debug("UploadFile %s not found for image URL %s", upload_file_id, image_url)
+        return None
+
+    # Tenant isolation — same pattern as FilePreviewQuery.
+    if upload_file.tenant_id and str(upload_file.tenant_id) != tenant_id:
+        logger.warning("UploadFile tenant mismatch for image %s", upload_file_id)
+        return None
+
+    try:
+        data = storage.load(upload_file.key, stream=False)
+    except Exception:
+        logger.exception("storage.load failed for key %s", upload_file.key)
+        return None
+
+    if isinstance(data, bytes):
+        return data
+    if data is None:
+        return None
+    # Defensive: some storage backends might return a file-like object.
+    try:
+        return data.read()
+    except Exception:
+        return None
 
 
 def _format_text_with_entities(text: str, entities: list[dict]) -> str:
@@ -353,10 +446,9 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
 
     _, _, get_all_sensitive_info = _get_raner_funcs()
     mode = get_current_pii_mode()
+    image_enabled = get_image_detection_enabled()
 
-    # Clear the active mode's column for ALL segments of this document
-    # before re-detection, so stale data from segments that are skipped
-    # (empty content, disabled, failed, etc.) does not persist.
+    # ---- Step 1 prep: clear text-mode column for ALL segments of this doc ---
     if mode == "3":
         col = DocumentSegment.sensitive_entities_memprivacy_17b
     elif mode == "2":
@@ -369,14 +461,23 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
         .values({col: None})
     )
 
-    # Strip the active mode's token-usage record the same way, so segments
-    # skipped by the loop below (empty content, failures) don't keep a stale
-    # usage entry from a previous run. Only fetched rows are cleaned — the
-    # same rows the loop may write; other modes' records are preserved.
+    # ---- Step 2 prep: if image toggle is on, also clear the image column --
+    if image_enabled:
+        db.session.execute(
+            update(DocumentSegment)
+            .where(DocumentSegment.document_id == document_id)
+            .values({DocumentSegment.sensitive_entities_image: None})
+        )
+
+    # Strip token-usage records — text mode key + "image" key when enabled.
     for seg in segments:
         usage_map = seg.detection_token_usage
-        if usage_map and mode in usage_map:
-            seg.detection_token_usage = {k: v for k, v in usage_map.items() if k != mode}
+        if not usage_map:
+            continue
+        to_remove = {mode}
+        if image_enabled:
+            to_remove.add("image")
+        seg.detection_token_usage = {k: v for k, v in usage_map.items() if k not in to_remove}
 
     updated = 0
     failed = 0
@@ -386,9 +487,8 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
             continue
         started = time.perf_counter()
         try:
+            # ---- Step 1: text-mode detection (existing) --------------------
             ents, metadata = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id, return_metadata=True)
-            # Route results to the column matching the active mode so the
-            # other engine's persisted data is left intact.
             if mode == "3":
                 seg.sensitive_entities_memprivacy_17b = ents or None
             elif mode == "2":
@@ -396,6 +496,11 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
             else:
                 seg.sensitive_entities = ents or None
             apply_segment_token_usage(seg, mode, metadata)
+
+            # ---- Step 2: image detection (optional, orthogonal) -------------
+            if image_enabled:
+                _run_image_detection(seg, tenant_id)
+
             updated += 1
         except ValueError as e:
             logger.exception("Model unavailable during detection (segment %s, mode %s)", seg.id, mode)
@@ -414,6 +519,52 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
         raise
 
     return updated, failed, len(segments)
+
+
+def _run_image_detection(seg: DocumentSegment, tenant_id: str) -> None:
+    """Detect sensitive entities in images embedded in a segment's content.
+
+    A no-op when the segment has no markdown image references, or when every
+    referenced image fails to load.  On success the accumulated entity list is
+    written to ``seg.sensitive_entities_image`` and a lightweight latency
+    record is appended to ``seg.detection_token_usage["image"]`` (the call
+    does not go through Dify's LLM runtime so token counts are not
+    available — latency and entity count are what we track).
+
+    Errors are logged but never re-raised — one bad image or a transient
+    Ollama hiccup must not abort the text-mode detection already written
+    for the same segment.
+    """
+    urls = _extract_markdown_images(seg.content)
+    if not urls:
+        seg.sensitive_entities_image = None
+        return
+
+    all_image_ents: list[dict] = []
+    started = time.perf_counter()
+    for url in urls:
+        img_bytes = _resolve_image_to_storage_key(url, tenant_id)
+        if not img_bytes:
+            continue
+        try:
+            ents = detect_image_sensitive_entities(img_bytes, url)
+            if ents:
+                all_image_ents.extend(ents)
+        except Exception:
+            logger.exception("Qwen2-VL detection failed for image %s (segment %s)", url, seg.id)
+
+    seg.sensitive_entities_image = all_image_ents or None
+
+    # Append image-detection metadata (latency only — no token counts for Ollama direct call).
+    if seg.sensitive_entities_image is None:
+        return
+    usage = dict(seg.detection_token_usage) if seg.detection_token_usage else {}
+    usage["image"] = {
+        "latency": round(time.perf_counter() - started, 3),
+        "entity_count": len(seg.sensitive_entities_image),
+        "detected_at": datetime.utcnow().isoformat() + "Z",
+    }
+    seg.detection_token_usage = usage
 
 
 @console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/segments/detect-sensitive-save")
@@ -494,16 +645,29 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
 
     _, _, get_all_sensitive_info = _get_raner_funcs()
     mode = get_current_pii_mode()
+    image_enabled = get_image_detection_enabled()
 
-    # Strip the active mode's token-usage record so segments skipped by the
-    # loop below (empty content, failures) don't keep a stale entry; other
-    # modes' records are preserved. See ``_detect_and_persist_segments``.
+    # If image toggle is on, clear the image column for ALL segments of this
+    # document before re-detection — same pattern as the text-mode column
+    # clearing in ``_detect_and_persist_segments`` (single UPDATE, then loop).
+    if image_enabled:
+        db.session.execute(
+            update(DocumentSegment)
+            .where(DocumentSegment.document_id == document_id)
+            .values({DocumentSegment.sensitive_entities_image: None})
+        )
+
+    # Strip token-usage records — text mode key + "image" key when enabled.
     for seg in segments:
         usage_map = seg.detection_token_usage
-        if usage_map and mode in usage_map:
-            seg.detection_token_usage = {k: v for k, v in usage_map.items() if k != mode}
+        if not usage_map:
+            continue
+        to_remove = {mode}
+        if image_enabled:
+            to_remove.add("image")
+        seg.detection_token_usage = {k: v for k, v in usage_map.items() if k not in to_remove}
 
-    yield f"data: {json.dumps({'event': 'start', 'total': total, 'mode': mode})}\n\n"
+    yield f"data: {json.dumps({'event': 'start', 'total': total, 'mode': mode, 'image_detection': image_enabled})}\n\n"
 
     updated = 0
     failed = 0
@@ -519,6 +683,11 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
             else:
                 seg.sensitive_entities = ents or None
             apply_segment_token_usage(seg, mode, metadata)
+
+            # ---- Step 2: image detection (optional, orthogonal) -------------
+            if image_enabled:
+                _run_image_detection(seg, tenant_id)
+
             updated += 1
             ent_count = len(ents) if ents else 0
         except (InvokeAuthorizationError, InvokeServerUnavailableError) as e:

@@ -8,6 +8,8 @@ import { Markdown } from '@/app/components/base/markdown'
 import { ChunkingMode } from '@/models/datasets'
 import NerHighlightText from '../../components/ner-highlight-text'
 import { hasNerAnnotations, hasSensitiveEntities } from '../../utils/parse-ner-text'
+import { BboxLayer } from './bbox-layer'
+import { groupImageEntities, ImageEntityBlock } from './image-entity-block'
 
 type IContentProps = ComponentProps<'textarea'>
 
@@ -179,12 +181,34 @@ const ChunkContent: FC<IChunkContentProps> = ({
   }
 
   if (!isEditMode) {
-    if (hasSensitiveEntities(entities) || hasNerAnnotations(question)) {
+    const imageEntities = entities?.filter(e => !!e.image_url) ?? []
+    const textEntities = entities?.filter(e => !e.image_url) ?? []
+    const hasImageEntities = imageEntities.length > 0
+    const imageBlocks = hasImageEntities ? groupImageEntities(imageEntities) : []
+
+    if (hasImageEntities) {
+      // Markdown 正常出图 + 下方追加实体块。不再依赖 customComponents.img 接口，
+      // 避免与具体 Markdown 实现的 prop 命名不兼容导致完全没渲染。
+      // BboxLayer 会在 DOM 渲染完成后找到 <img> 按 uuid 画彩色框。
+      return (
+        <div className="size-full text-[14px]! text-text-secondary!">
+          <BboxLayer entities={entities}>
+            <Markdown content={question} customDisallowedElements={['input']} />
+          </BboxLayer>
+          <div className="mt-1 space-y-2">
+            {imageBlocks.map(blk => (
+              <ImageEntityBlock key={blk.imageUuid} block={blk} />
+            ))}
+          </div>
+        </div>
+      )
+    }
+    if (hasSensitiveEntities(textEntities) || hasNerAnnotations(question)) {
       return (
         <NerHighlightText
           className="size-full text-[14px]! text-text-secondary!"
           text={question}
-          entities={entities}
+          entities={textEntities}
         />
       )
     }

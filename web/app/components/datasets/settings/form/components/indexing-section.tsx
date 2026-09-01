@@ -5,6 +5,7 @@ import type { RetrievalConfig } from '@/types/app'
 import { Input } from '@langgenius/dify-ui/input'
 import { Radio } from '@langgenius/dify-ui/radio'
 import { RadioGroup } from '@langgenius/dify-ui/radio-group'
+import { Switch } from '@langgenius/dify-ui/switch'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -65,6 +66,8 @@ const IndexingSection = ({
   const [ranerModelPath, setRanerModelPath] = useState('')
   const [piiDetectionMode, setPiiDetectionMode] = useState('1')
   const [piiSaving, setPiiSaving] = useState(false)
+  const [imageDetectionEnabled, setImageDetectionEnabled] = useState(false)
+  const [imageSaving, setImageSaving] = useState(false)
 
   useEffect(() => {
     fetchCodeDictionary('ranermodel')
@@ -90,6 +93,17 @@ const IndexingSection = ({
       })
   }, [])
 
+  useEffect(() => {
+    fetchCodeDictionary('imgdetect')
+      .then((res) => {
+        if (res.entries.length > 0)
+          setImageDetectionEnabled(res.entries[0].code_name === 'true')
+      })
+      .catch(() => {
+        setImageDetectionEnabled(false)
+      })
+  }, [])
+
   const handleSavePiiMode = useCallback(() => {
     setPiiSaving(true)
     savePiIDetectionMode({
@@ -106,6 +120,25 @@ const IndexingSection = ({
         setPiiSaving(false)
       })
   }, [piiDetectionMode, t])
+
+  const handleToggleImageDetection = useCallback((enabled: boolean) => {
+    setImageDetectionEnabled(enabled)
+    setImageSaving(true)
+    savePiIDetectionMode({
+      code_type: 'imgdetect',
+      code_name: enabled ? 'true' : 'false',
+    })
+      .then(() => {
+        toast.success(t('form.imageDetection.saveSuccess', { ns: 'datasetSettings' }))
+      })
+      .catch(() => {
+        setImageDetectionEnabled(!enabled) // rollback
+        toast.error(t('form.imageDetection.saveError', { ns: 'datasetSettings' }))
+      })
+      .finally(() => {
+        setImageSaving(false)
+      })
+  }, [t])
 
   const isShowIndexMethod = currentDataset
     && currentDataset.doc_form !== ChunkingMode.parentChild
@@ -240,6 +273,25 @@ const IndexingSection = ({
               placeholder={t('form.ranerModel.placeholder', { ns: 'datasetSettings' })}
               className="w-full font-mono text-xs"
             />
+          </div>
+        </div>
+
+        {/* Image sensitive-info detection toggle */}
+        <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.imageDetection.title', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="flex grow items-center gap-3">
+            <Switch
+              checked={imageDetectionEnabled}
+              onCheckedChange={handleToggleImageDetection}
+              disabled={imageSaving}
+            />
+            <span className="text-xs text-text-tertiary">
+              {t('form.imageDetection.desc', { ns: 'datasetSettings' })}
+            </span>
           </div>
         </div>
 

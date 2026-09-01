@@ -556,6 +556,10 @@ export type SensitiveEntity = {
   end: number
   prob?: number
   source?: string
+  /** For image-detected entities: the markdown image URL this entity came from. */
+  image_url?: string
+  /** For image-detected entities: [x1, y1, x2, y2] normalised 0-1000 bbox, if the model returned one. */
+  image_bbox?: [number, number, number, number] | null
 }
 
 /** Per-segment LLM token usage of PII detection, keyed by PII mode ("2"/"3"). */
