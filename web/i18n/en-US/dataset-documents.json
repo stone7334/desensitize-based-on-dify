@@ -420,6 +420,7 @@
   "ner.type.username": "Username",
   "ner.type.verificationCode": "Verification code",
   "ner.type.vulnerabilityDetails": "Vulnerability Details",
+  "offlineDetection.localFile.desc": "Batch detect on selected local files without structured parsing or uploading. Only detected sensitive info is retained on the server side.",
   "segment.addAnother": "Add another",
   "segment.addChildChunk": "Add Child Chunk",
   "segment.addChunk": "Add Chunk",

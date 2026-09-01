@@ -509,10 +509,11 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     return (
       <div
         ref={containerRef}
-        className="flex h-full min-h-0 grow overflow-hidden border border-components-panel-border bg-components-panel-bg-blur"
+        className={`flex h-full min-h-0 grow gap-1 ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
       >
+        {/* Left panel: directory tree */}
         <div
-          className="h-full shrink-0 overflow-hidden py-1"
+          className="flex h-full shrink-0 flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg"
           style={{ width: `${leftWidth}px` }}
         >
           {localRes?.parent_path && (
@@ -520,56 +521,67 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
               type="button"
               onClick={() => setCurrentPath(localRes.parent_path!)}
               disabled={localIsDetectingFlag}
-              className="mb-1 ml-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-text-tertiary hover:bg-state-base-hover hover:text-text-primary disabled:opacity-50"
+              className="mt-2 mb-1 ml-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-text-tertiary hover:bg-state-base-hover hover:text-text-primary disabled:opacity-50"
             >
               ↑
               {' '}
               {localRes.parent_path}
             </button>
           )}
-          <LocalFileTree
-            datasetId={datasetId}
-            rootFolders={rootFolders}
-            selectedPath={currentPath}
-            expandedFolders={expandedFolders}
-            onFolderSelect={(p) => {
-              setCurrentPath(p)
-            }}
-            onToggleExpand={toggleFolderExpanded}
+          <div className="min-h-0 flex-1 overflow-auto py-1">
+            <LocalFileTree
+              datasetId={datasetId}
+              rootFolders={rootFolders}
+              selectedPath={currentPath}
+              expandedFolders={expandedFolders}
+              onFolderSelect={(p) => {
+                setCurrentPath(p)
+              }}
+              onToggleExpand={toggleFolderExpanded}
+            />
+          </div>
+        </div>
+
+        {/* Resizable divider */}
+        <div
+          onMouseDown={handleResizeStart}
+          className={`group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center ${
+            isDraggingRef.current ? 'bg-text-accent/30' : 'hover:bg-text-accent/20'
+          }`}
+        >
+          <div className={`h-8 w-0.5 rounded-full transition-colors ${
+            isDraggingRef.current ? 'bg-text-accent' : 'bg-text-tertiary/50 group-hover:bg-text-accent'
+          }`}
           />
         </div>
 
-        <div
-          className="group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center transition-[width] duration-100 hover:w-1.5"
-          onMouseDown={handleResizeStart}
-        >
-          <div className="absolute inset-y-0 left-0 w-px bg-divider-regular transition-colors group-hover:bg-state-accent-hover-alt" />
-        </div>
-
-        <div className="flex h-full min-h-0 min-w-0 grow flex-col px-3 py-3">
-          {isEmptyFolder
-            ? (
-                <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
-                  {t('sensitiveDetection.localFile.emptyFolder', { ns: 'datasetDocuments' })}
-                </div>
-              )
-            : (
-                <LocalFileList
-                  files={localFiles}
-                  selectedPaths={selectedPaths}
-                  onSelectedPathsChange={handleSelectedPathsChange}
-                  pagination={{
-                    total: localTotal,
-                    current: localCurrPage,
-                    limit: localLimit,
-                    onChange: handleLocalPageChange,
-                    onLimitChange: handleLocalLimitChange,
-                  }}
-                  fileStage={fileStage}
-                  isDetecting={localIsDetectingFlag}
-                  onNavigateDocument={handleDocumentClick}
-                />
-              )}
+        {/* Right panel: file list */}
+        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-divider-deep bg-components-panel-bg">
+          <div className="flex h-full min-h-0 flex-col px-3 py-3">
+            {isEmptyFolder
+              ? (
+                  <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
+                    {t('sensitiveDetection.localFile.emptyFolder', { ns: 'datasetDocuments' })}
+                  </div>
+                )
+              : (
+                  <LocalFileList
+                    files={localFiles}
+                    selectedPaths={selectedPaths}
+                    onSelectedPathsChange={handleSelectedPathsChange}
+                    pagination={{
+                      total: localTotal,
+                      current: localCurrPage,
+                      limit: localLimit,
+                      onChange: handleLocalPageChange,
+                      onLimitChange: handleLocalLimitChange,
+                    }}
+                    fileStage={fileStage}
+                    isDetecting={localIsDetectingFlag}
+                    onNavigateDocument={handleDocumentClick}
+                  />
+                )}
+          </div>
         </div>
       </div>
     )

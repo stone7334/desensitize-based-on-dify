@@ -420,6 +420,7 @@
   "ner.type.username": "用户名",
   "ner.type.verificationCode": "验证码",
   "ner.type.vulnerabilityDetails": "漏洞详情",
+  "offlineDetection.localFile.desc": "选中本地文件后批量检测，不对文件做结构化解析和上传，仅在服务端保留检测后的敏感信息。",
   "segment.addAnother": "连续新增",
   "segment.addChildChunk": "新增子分段",
   "segment.addChunk": "新增分段",

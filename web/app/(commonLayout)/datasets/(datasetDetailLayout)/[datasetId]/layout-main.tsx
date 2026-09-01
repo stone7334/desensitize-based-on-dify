@@ -13,8 +13,10 @@ import {
   RiGitBranchLine,
   RiScales3Fill,
   RiScales3Line,
+  RiShieldFill,
   RiShieldKeyholeFill,
   RiShieldKeyholeLine,
+  RiShieldLine,
   RiTaskFill,
   RiTaskLine,
 } from '@remixicon/react'
@@ -101,6 +103,13 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
         href: `/datasets/${datasetId}/sensitiveDetection`,
         icon: RiShieldKeyholeLine,
         selectedIcon: RiShieldKeyholeFill,
+        disabled: isButtonDisabledWithPipeline,
+      },
+      {
+        name: t('datasetMenus.offlineDocDetection', { ns: 'common' }),
+        href: `/datasets/${datasetId}/offlineDetection`,
+        icon: RiShieldLine,
+        selectedIcon: RiShieldFill,
         disabled: isButtonDisabledWithPipeline,
       },
       {
