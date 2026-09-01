@@ -10,6 +10,7 @@ allowBuilds:
   '@parcel/watcher': false
   canvas: false
   esbuild: false
+  protobufjs: false
   sharp: false
 autoInstallPeers: false
 blockExoticSubdeps: true
@@ -20,6 +21,7 @@ trustPolicyExclude:
   - chokidar@4.0.3
   - reselect@5.1.1
   - semver@6.3.1
+  - tailwind-merge@2.6.0
 packages:
   - web
   - e2e
@@ -123,6 +125,9 @@ catalog:
   '@typescript-eslint/eslint-plugin': 8.59.4
   '@typescript-eslint/parser': 8.59.4
   '@typescript/native-preview': 7.0.0-dev.20260523.1
+  '@univerjs/core': 0.25.1
+  '@univerjs/preset-sheets-core': 0.25.1
+  '@univerjs/presets': 0.25.1
   '@vitejs/plugin-react': 6.0.2
   '@vitejs/plugin-rsc': 0.5.26
   '@vitest/browser': 4.1.7
@@ -229,6 +234,7 @@ catalog:
   typescript: 6.0.3
   uglify-js: 3.19.3
   unist-util-visit: 5.1.0
+  univer-file-import: 1.2.3
   use-context-selector: 2.0.0
   uuid: 14.0.0
   vinext: 0.0.50

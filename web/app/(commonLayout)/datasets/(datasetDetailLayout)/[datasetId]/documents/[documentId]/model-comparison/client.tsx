@@ -8,7 +8,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/too
 import * as React from 'react'
 import { useMemo, useState } from 'react'
 import Divider from '@/app/components/base/divider'
-import TabSliderNew from '@/app/components/base/tab-slider-new'
 import { useRouter } from '@/next/navigation'
 
 type ModelComparisonClientProps = {
@@ -134,10 +133,10 @@ const sampleStatusColorMap: Record<string, string> = {
 }
 
 const highlightBgMap: Record<string, string> = {
-  green: 'bg-util-colors-green-green-100 border-b-util-colors-green-green-400',
-  blue: 'bg-util-colors-blue-light-blue-light-100 border-b-util-colors-blue-light-blue-light-400',
-  purple: 'bg-util-colors-violet-violet-100 border-b-util-colors-violet-violet-400',
-  orange: 'bg-util-colors-orange-orange-100 border-b-util-colors-orange-orange-400',
+  green: 'bg-util-colors-green-green-100 border-util-colors-green-green-400',
+  blue: 'bg-util-colors-blue-light-blue-light-100 border-util-colors-blue-light-blue-light-400',
+  purple: 'bg-util-colors-violet-violet-100 border-util-colors-violet-violet-400',
+  orange: 'bg-util-colors-orange-orange-100 border-util-colors-orange-orange-400',
 }
 
 function ModelComparisonClient({
@@ -275,7 +274,7 @@ function ModelComparisonClient({
             render={(
               <span
                 className={cn(
-                  'inline-block cursor-pointer rounded border-b-2 px-0.5',
+                  'inline-block cursor-pointer rounded-md border px-1 py-0.5',
                   highlightBgMap[highlightColor],
                 )}
               >
@@ -380,7 +379,7 @@ function ModelComparisonClient({
         {/* Inner max-width container so wider screens still stay readable */}
         <div className="mx-auto w-full max-w-[1280px]">
           {/* Stat Cards */}
-          <div className="mb-5 grid grid-cols-5 gap-3">
+          <div className="mb-3 grid grid-cols-5 gap-3">
             {dynamicStatCards.map((card) => {
               const c = statColorMap[card.color]
               return (
@@ -405,7 +404,7 @@ function ModelComparisonClient({
           </div>
 
           {/* Entity Comparison Chart - shorter bar height */}
-          <div className="mb-5 rounded-xl border border-divider-subtle bg-components-panel-bg p-4 shadow-xs">
+          <div className="mb-3 rounded-xl border border-divider-deep bg-components-panel-bg p-4 shadow-xs">
             <div className="mb-4 flex items-end justify-between">
               <div>
                 <div className="system-sm-semibold text-text-primary">
@@ -460,26 +459,39 @@ function ModelComparisonClient({
             </div>
           </div>
 
-          {/* Filter Tabs - directly uses TabSliderNew, same pattern as apps/list.tsx L196-204 */}
-          <div className="mb-4">
-            <TabSliderNew
-              value={activeFilter}
-              onChange={setActiveFilter}
-              options={dynamicFilterTabs.map(tab => ({
-                value: tab.key,
-                text: `${tab.label} ${tab.count}`,
-              }))}
-            />
-          </div>
+          {/* Filter Tabs + Sample rows — header attached to the content panel */}
+          <div className="overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg shadow-xs">
+            {/* Tab header (attached to content below) */}
+            <div className="flex flex-wrap items-center gap-0 border-b border-divider-subtle px-2 py-2">
+              {dynamicFilterTabs.map((tab) => {
+                const isActive = activeFilter === tab.key
+                return (
+                  <div
+                    key={tab.key}
+                    onClick={() => setActiveFilter(tab.key)}
+                    className={cn(
+                      'flex h-8 cursor-pointer items-center gap-1.5 rounded-t-lg border-[0.5px] px-3 py-[7px] text-[13px] leading-[18px] font-medium',
+                      isActive
+                        ? 'border-components-main-nav-nav-button-border bg-[rgb(200_206_218_/_0.55)] font-semibold text-text-primary shadow-xs'
+                        : 'border-transparent bg-components-input-bg-normal text-text-tertiary hover:bg-state-base-hover',
+                    )}
+                  >
+                    <span>{tab.label}</span>
+                    <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-util-colors-blue-light-blue-light-400 px-1 text-[11px] leading-none font-medium text-text-primary">
+                      {tab.count}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
 
-          {/* Sample List */}
-          <div className="space-y-3">
+            {/* Sample rows */}
             {filteredSamples.map((sample) => {
               const isExpanded = expandedSamples.has(sample.id)
               return (
                 <div
                   key={sample.id}
-                  className="rounded-xl border border-divider-subtle bg-components-panel-bg shadow-xs"
+                  className="border-b border-divider-subtle last:border-b-0"
                 >
                   {/* Header */}
                   <div
@@ -550,6 +562,11 @@ function ModelComparisonClient({
                 </div>
               )
             })}
+            {filteredSamples.length === 0 && (
+              <div className="px-4 py-8 text-center system-sm-regular text-text-tertiary">
+                无匹配样本
+              </div>
+            )}
           </div>
         </div>
       </div>

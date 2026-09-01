@@ -1,13 +1,20 @@
 'use client'
 import type { FC } from 'react'
+import { LocaleType, mergeLocales } from '@univerjs/core'
+import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core'
+import UniverPresetSheetsCoreEnUS from '@univerjs/preset-sheets-core/locales/en-US'
+import UniverPresetSheetsCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN'
+import { createUniver } from '@univerjs/presets'
 import { renderAsync } from 'docx-preview'
 import { noop } from 'es-toolkit/function'
 import * as React from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { importFile } from 'univer-file-import'
 import { PdfHighlighter, PdfLoader } from '@/app/components/base/file-uploader/pdf-highlighter-adapter'
 import Loading from '@/app/components/base/loading'
 import { fetchDocumentDownloadUrl } from '@/service/datasets'
+import '@univerjs/preset-sheets-core/lib/index.css'
 
 type OriginalFilePreviewPanelProps = {
   datasetId: string
@@ -19,7 +26,7 @@ type OriginalFilePreviewPanelProps = {
   onClose: () => void
 }
 
-type PreviewKind = 'pdf' | 'docx'
+type PreviewKind = 'pdf' | 'docx' | 'txt' | 'excel'
 
 type PanelState = {
   fileUrl: string
@@ -33,6 +40,10 @@ const getPreviewKind = (extension: string): PreviewKind | null => {
     return 'pdf'
   if (ext === 'docx')
     return 'docx'
+  if (ext === 'txt')
+    return 'txt'
+  if (ext === 'xls' || ext === 'xlsx')
+    return 'excel'
   return null
 }
 
@@ -65,8 +76,115 @@ const DocxPreview: FC<{ url: string, errorText: string }> = ({ url, errorText })
   return <div ref={containerRef} className="h-full w-full overflow-auto px-4 py-3" />
 }
 
+/** Renders a plain-text file into a scrollable pre container. */
+const TxtPreview: FC<{ url: string, errorText: string }> = ({ url, errorText }) => {
+  const [content, setContent] = useState('')
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch(url, { signal: controller.signal })
+      .then(res => res.arrayBuffer())
+      .then((buffer) => {
+        // Files saved as GBK/ANSI (common on Windows zh-CN) fail strict UTF-8
+        // decoding; fall back to gb18030 (superset of GBK) in that case.
+        try {
+          setContent(new TextDecoder('utf-8', { fatal: true }).decode(buffer))
+          setFailed(false)
+        }
+        catch {
+          setContent(new TextDecoder('gb18030').decode(buffer))
+          setFailed(false)
+        }
+      })
+      .catch(() => {
+        // aborted requests reject too; only surface genuine failures
+        if (!controller.signal.aborted)
+          setFailed(true)
+      })
+    return () => {
+      controller.abort()
+    }
+  }, [url])
+
+  if (failed)
+    return <div className="p-4 system-sm-regular text-text-tertiary">{errorText}</div>
+  return (
+    <div className="h-full w-full overflow-auto px-4 py-3">
+      <pre className="font-mono system-sm-regular leading-relaxed break-all whitespace-pre-wrap text-text-primary">{content}</pre>
+    </div>
+  )
+}
+
 /**
- * Docked side panel rendering the original file (PDF / DOCX) of a dataset document.
+ * Renders an xls/xlsx file in an Excel-like Univer spreadsheet grid (row/column headers,
+ * grid lines, sheet tabs). The original file is fetched from the signed download URL and
+ * parsed client-side into Univer workbook data (univer-file-import); Univer runs in a
+ * stripped-down chrome-less configuration for preview purposes.
+ */
+const ExcelPreview: FC<{ url: string, fileName: string, errorText: string }> = ({ url, fileName, errorText }) => {
+  const [containerId] = useState(() => `univer-preview-${Math.random().toString(36).slice(2)}`)
+  const [failed, setFailed] = useState(false)
+  const { i18n } = useTranslation()
+  const language = i18n.language
+
+  useEffect(() => {
+    let disposed = false
+    let disposeUniver: (() => void) | null = null
+    const controller = new AbortController()
+    fetch(url, { signal: controller.signal })
+      .then(res => res.arrayBuffer())
+      .then(async (buffer) => {
+        if (disposed)
+          return
+        const { workbookData } = await importFile(new File([buffer], fileName))
+        if (disposed)
+          return
+        const isZh = language?.toLowerCase().startsWith('zh')
+        const { univerAPI } = createUniver({
+          locale: isZh ? LocaleType.ZH_CN : LocaleType.EN_US,
+          locales: {
+            [LocaleType.ZH_CN]: mergeLocales(UniverPresetSheetsCoreZhCN),
+            [LocaleType.EN_US]: mergeLocales(UniverPresetSheetsCoreEnUS),
+          },
+          presets: [
+            // Chrome-less preview: hide header/toolbar/formula bar and disable the
+            // context menu. `footer` stays ON — it renders the sheet tab bar needed
+            // to switch between sheets of a multi-sheet workbook.
+            UniverSheetsCorePreset({
+              container: containerId,
+              header: false,
+              toolbar: false,
+              contextMenu: false,
+              formulaBar: false,
+              statusBarStatistic: false,
+            }),
+          ],
+        })
+        univerAPI.createWorkbook(workbookData)
+        disposeUniver = () => {
+          univerAPI.disposeUnit(workbookData.id)
+        }
+      })
+      .catch(() => {
+        // aborted requests reject too; only surface genuine failures
+        if (!controller.signal.aborted && !disposed)
+          setFailed(true)
+      })
+    return () => {
+      disposed = true
+      controller.abort()
+      disposeUniver?.()
+    }
+  }, [url, fileName, language, containerId])
+
+  if (failed)
+    return <div className="p-4 system-sm-regular text-text-tertiary">{errorText}</div>
+  return <div id={containerId} className="h-full w-full" />
+}
+
+/**
+ * Docked side panel rendering the original file (PDF / DOCX / TXT / Excel) of a dataset document.
  * PDF reuses the same react-pdf-highlighter stack as the chat-input PDF preview;
  * DOCX is rendered client-side via docx-preview. The signed URL comes from the
  * existing document download endpoint.
@@ -107,7 +225,7 @@ const OriginalFilePreviewPanel: FC<OriginalFilePreviewPanelProps> = ({
       <div className="flex shrink-0 items-center gap-x-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
         <span
           aria-hidden="true"
-          className={`${kind === 'docx' ? 'i-ri-file-word-line' : 'i-ri-file-pdf-line'} size-4 shrink-0 text-text-tertiary`}
+          className={`${kind === 'docx' ? 'i-ri-file-word-line' : kind === 'txt' ? 'i-ri-file-text-line' : kind === 'excel' ? 'i-ri-file-excel-line' : 'i-ri-file-pdf-line'} size-4 shrink-0 text-text-tertiary`}
         />
         <div className="grow truncate system-sm-semibold text-text-secondary" title={fileName}>{fileName}</div>
         <button
@@ -147,6 +265,12 @@ const OriginalFilePreviewPanel: FC<OriginalFilePreviewPanelProps> = ({
         )}
         {!loading && !failed && kind === 'docx' && fileUrl && (
           <DocxPreview url={fileUrl} errorText={errorText} />
+        )}
+        {!loading && !failed && kind === 'txt' && fileUrl && (
+          <TxtPreview url={fileUrl} errorText={errorText} />
+        )}
+        {!loading && !failed && kind === 'excel' && fileUrl && (
+          <ExcelPreview url={fileUrl} fileName={fileName} errorText={errorText} />
         )}
       </div>
     </div>

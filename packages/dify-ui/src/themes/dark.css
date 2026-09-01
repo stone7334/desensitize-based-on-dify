@@ -498,8 +498,8 @@ html[data-theme="dark"] {
   --color-workflow-display-disabled-vignette-color: rgb(200 206 218 / 0.25);
   --color-workflow-display-disabled-outline: rgb(24 24 27 / 0.95);
 
-  --color-workflow-workflow-progress-bg-1: rgb(24 24 27 / 0.25);
-  --color-workflow-workflow-progress-bg-2: rgb(24 24 27 / 0.04);
+  --color-workflow-workflow-progress-bg-1: rgb(24 24 27 / 0.4);
+  --color-workflow-workflow-progress-bg-2: rgb(24 24 27 / 0.12);
 
   --color-divider-subtle: rgb(200 206 218 / 0.08);
   --color-divider-regular: rgb(200 206 218 / 0.14);

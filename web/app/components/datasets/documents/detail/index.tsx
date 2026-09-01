@@ -155,12 +155,16 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
   // Preview availability is decided from the upload_file extension (the real stored
   // format), NOT from the document name suffix: legacy .doc uploads keep their
   // original .doc display name while the stored artifact is a converted .docx.
-  const previewKind = useMemo<'pdf' | 'docx' | null>(() => {
+  const previewKind = useMemo<'pdf' | 'docx' | 'txt' | 'excel' | null>(() => {
     const extension = documentDetail?.data_source_detail_dict?.upload_file?.extension?.toLowerCase()
     if (extension === 'pdf')
       return 'pdf'
     if (extension === 'docx')
       return 'docx'
+    if (extension === 'txt')
+      return 'txt'
+    if (extension === 'xls' || extension === 'xlsx')
+      return 'excel'
     return null
   }, [documentDetail?.data_source_detail_dict?.upload_file?.extension])
 
@@ -349,12 +353,26 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
                             className={`${showOriginalPreview ? 'i-ri-file-word-fill' : 'i-ri-file-word-line'} size-4 text-components-button-secondary-text`}
                           />
                         )
-                      : (
-                          <span
-                            aria-hidden="true"
-                            className={`${showOriginalPreview ? 'i-ri-file-pdf-fill' : 'i-ri-file-pdf-line'} size-4 text-components-button-secondary-text`}
-                          />
-                        )
+                      : previewKind === 'txt'
+                        ? (
+                            <span
+                              aria-hidden="true"
+                              className={`${showOriginalPreview ? 'i-ri-file-text-fill' : 'i-ri-file-text-line'} size-4 text-components-button-secondary-text`}
+                            />
+                          )
+                        : previewKind === 'excel'
+                          ? (
+                              <span
+                                aria-hidden="true"
+                                className={`${showOriginalPreview ? 'i-ri-file-excel-fill' : 'i-ri-file-excel-line'} size-4 text-components-button-secondary-text`}
+                              />
+                            )
+                          : (
+                              <span
+                                aria-hidden="true"
+                                className={`${showOriginalPreview ? 'i-ri-file-pdf-fill' : 'i-ri-file-pdf-line'} size-4 text-components-button-secondary-text`}
+                              />
+                            )
                   }
                 </button>
               )}

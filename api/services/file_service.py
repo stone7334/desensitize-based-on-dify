@@ -19,7 +19,12 @@ from constants import (
     IMAGE_EXTENSIONS,
     VIDEO_EXTENSIONS,
 )
-from core.rag.extractor.doc_converter import DOCX_MIME_TYPE, convert_doc_bytes_to_docx_bytes
+from core.rag.extractor.doc_converter import (
+    DOCX_MIME_TYPE,
+    XLSX_MIME_TYPE,
+    convert_doc_bytes_to_docx_bytes,
+    convert_xls_bytes_to_xlsx_bytes,
+)
 from core.rag.extractor.extract_processor import ExtractProcessor
 from extensions.ext_database import db
 from extensions.ext_storage import storage
@@ -75,22 +80,27 @@ class FileService:
         if source == "datasets" and extension not in DOCUMENT_EXTENSIONS:
             raise UnsupportedFileTypeError()
 
-        # Legacy .doc files are converted to .docx at upload time so parsing
-        # (python-docx) and original-file preview (docx-preview) reuse the .docx pipeline.
+        # Legacy .doc/.xls files are converted to .docx/.xlsx at upload time so parsing
+        # (python-docx / openpyxl-based extractors) and original-file preview
+        # (docx-preview / Univer) reuse the modern-format pipelines.
         # Gated on extension only, NOT on `source`: the console frontend passes
         # source=datasets as a URL query param while the controller reads it from the
-        # form body, so `source` is unreliable here. Every stored artifact becomes a
-        # .docx and the ExtractProcessor .doc branch (external Unstructured) is never
-        # reached. Non-dataset .doc uploads get the same treatment — they could not be
-        # parsed by any extractor before either.
-        # The original display name (xxx.doc) is kept in `filename` on purpose: the
-        # record's `extension`/`key`/`mimetype` reflect the real converted .docx, and
-        # the frontend must decide preview availability from `extension`, not from the
-        # name suffix.
+        # form body, so `source` is unreliable here. Every stored artifact becomes an
+        # OOXML file and the ExtractProcessor legacy branches (external Unstructured)
+        # are never reached. Non-dataset legacy uploads get the same treatment — they
+        # could not be parsed by any extractor before either.
+        # The original display name (xxx.doc / xxx.xls) is kept in `filename` on
+        # purpose: the record's `extension`/`key`/`mimetype` reflect the real converted
+        # format, and the frontend must decide preview availability from `extension`,
+        # not from the name suffix.
         if extension == "doc":
             content = convert_doc_bytes_to_docx_bytes(content)
             extension = "docx"
             mimetype = DOCX_MIME_TYPE
+        elif extension == "xls":
+            content = convert_xls_bytes_to_xlsx_bytes(content)
+            extension = "xlsx"
+            mimetype = XLSX_MIME_TYPE
 
         # get file size
         file_size = len(content)

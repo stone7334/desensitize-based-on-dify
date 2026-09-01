@@ -46,7 +46,7 @@ from services.file_service import FileService
 
 logger = logging.getLogger(__name__)
 
-LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xlsx", "csv"}
+LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xls", "xlsx", "csv"}
 
 
 def _get_local_file_browse_roots() -> list[str]:

@@ -47,7 +47,7 @@ function ModelComparisonPageClient({ datasetId }: ModelComparisonClientProps) {
   return (
     <div className="flex h-full w-full bg-background-default">
       {/* Left panel: document list */}
-      <div className="flex w-[320px] shrink-0 flex-col border-r border-divider-subtle">
+      <div className="my-3 ml-3 flex w-[320px] shrink-0 flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg shadow-xs">
         {/* Panel title */}
         <div className="flex h-12 shrink-0 items-center border-b border-divider-subtle px-4">
           <span className="system-sm-semibold text-text-primary">
