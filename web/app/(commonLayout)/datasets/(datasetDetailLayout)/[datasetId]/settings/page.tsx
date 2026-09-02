@@ -1,8 +1,20 @@
+'use client'
+
+import { cn } from '@langgenius/dify-ui/cn'
+import { useState } from 'react'
 import { useTranslation } from '#i18n'
 import Form from '@/app/components/datasets/settings/form'
+import SensitiveModelSection from '@/app/components/datasets/settings/form/components/sensitive-model-section'
 
 const Settings = () => {
   const { t } = useTranslation('datasetSettings')
+  const [activeTab, setActiveTab] = useState('settings1')
+
+  const tabs = [
+    { key: 'settings1', label: '基础参数' },
+    { key: 'settings2', label: '检测模型设置' },
+    { key: 'settings3', label: '设置 3' },
+  ]
 
   return (
     <div className="h-full overflow-y-auto">
@@ -10,7 +22,43 @@ const Settings = () => {
         <div className="system-xl-semibold text-text-primary">{t('title')}</div>
         <div className="system-sm-regular text-text-tertiary">{t('desc')}</div>
       </div>
-      <Form />
+
+      {/* Single card wrapping both tab bar and content */}
+      <div className="mx-6 rounded-xl border border-divider-deep bg-components-panel-bg pt-1 shadow-xs">
+        {/* Tab bar */}
+        <div className="flex gap-0 border-b border-divider-subtle px-2">
+          {tabs.map((tab) => {
+            const isActive = activeTab === tab.key
+            return (
+              <div
+                key={tab.key}
+                onClick={() => setActiveTab(tab.key)}
+                className={cn(
+                  'flex h-9 cursor-pointer items-center rounded-t-lg border-[0.5px] px-4 text-[13px] leading-[18px] font-medium',
+                  isActive
+                    ? 'border-components-main-nav-nav-button-border bg-[rgb(200_206_218_/_0.55)] font-semibold text-text-primary shadow-xs'
+                    : 'border-transparent bg-[rgb(248_249_251)] text-text-tertiary hover:bg-state-base-hover',
+                )}
+              >
+                {tab.label}
+              </div>
+            )
+          })}
+        </div>
+
+        {/* Tab content */}
+        {activeTab === 'settings1' && <Form />}
+        {activeTab === 'settings2' && (
+          <div className="px-20 pt-4 pb-8">
+            <SensitiveModelSection />
+          </div>
+        )}
+        {activeTab === 'settings3' && (
+          <div className="flex h-64 items-center justify-center px-20 py-8 system-sm-regular text-text-tertiary">
+            （待配置）
+          </div>
+        )}
+      </div>
     </div>
   )
 }

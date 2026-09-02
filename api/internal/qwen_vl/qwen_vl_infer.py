@@ -42,9 +42,16 @@ _logger = logging.getLogger(__name__)
 _DEFAULT_OLLAMA_URL = "http://localhost:11434"
 _DEFAULT_MODEL_NAME = "qwen2-vl-2b-f16"
 
-# Ollama request tuning.  num_ctx=8192 matches the Modelfile; images are
-# encoded as JPEG before upload so they stay well below the window budget.
-_DEFAULT_NUM_CTX = 8192
+# Ollama request tuning defaults.  num_ctx=8192 matches the Modelfile;
+# images are encoded as JPEG before upload so they stay well below the
+# window budget.  All four values are overridable via code_dictionary
+# (code_type='qwenvlopts', code_name = JSON string).
+_DEFAULT_VL_OPTS: dict[str, Any] = {
+    "num_ctx": 8192,
+    "temperature": 0,
+    "top_p": 0.1,
+    "seed": 42,
+}
 _DEFAULT_TIMEOUT = 180  # seconds — Qwen2-VL-2B on CPU is slow
 
 # Directory holding prompt templates.
@@ -96,6 +103,36 @@ def _get_ollama_config() -> tuple[str, str]:
     if not model:
         model = _DEFAULT_MODEL_NAME
     return _DEFAULT_OLLAMA_URL, model
+
+
+def _get_vl_options() -> dict[str, Any]:
+    """Return the Ollama ``options`` block for VL inference.
+
+    Reads ``code_type='qwenvlopts'`` from ``code_dictionary`` — ``code_name``
+    is a JSON object like ``{"temperature":0,"top_p":0.1,"seed":42,"num_ctx":8192}``.
+    Missing keys or a missing row fall back to ``_DEFAULT_VL_OPTS``.
+    """
+    from sqlalchemy import select
+
+    from extensions.ext_database import db
+    from models.code_dictionary import CodeDictionary
+
+    opts = dict(_DEFAULT_VL_OPTS)
+    try:
+        row = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == "qwenvlopts")
+        )
+        if row and row.code_name:
+            parsed = json.loads(row.code_name)
+            if isinstance(parsed, dict):
+                for key in opts:
+                    if key in parsed:
+                        opts[key] = type(opts[key])(parsed[key])
+    except Exception as exc:
+        _logger.warning(
+            "Failed to read qwenvlopts from code_dictionary, using defaults: %s", exc,
+        )
+    return opts
 
 
 # ---------------------------------------------------------------------------
@@ -195,8 +232,8 @@ def detect_image_sensitive_entities(
         "model": model,
         "prompt": prompt,
         "images": [base64.b64encode(image_bytes).decode("ascii")],
-        "num_ctx": _DEFAULT_NUM_CTX,
         "stream": False,
+        "options": _get_vl_options(),
     }
 
     started = time.perf_counter()

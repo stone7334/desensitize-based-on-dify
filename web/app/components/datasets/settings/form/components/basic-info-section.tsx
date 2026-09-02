@@ -59,7 +59,7 @@ const BasicInfoSection = ({
         <i className="i-ri-information-line size-4 shrink-0 text-text-secondary" />
         {t('form.basicInfoParams.title', { ns: 'datasetSettings' })}
       </div>
-      <div className="-mt-1 rounded-xl border-[0.5px] border-divider-regular bg-components-panel-bg-blur p-4 shadow-xs">
+      <div className="-mt-1 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
         {/* Dataset name and icon */}
         <div className={rowClass}>
           <div className={labelClass}>
