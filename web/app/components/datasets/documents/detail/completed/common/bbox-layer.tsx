@@ -225,6 +225,28 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
       appliedLoadHandlers.forEach(({ img, handler }) => {
         img.removeEventListener('load', handler)
       })
+
+      // React StrictMode（Next.js App Router 默认开启）会让 effect 经历
+      // 挂载 → cleanup → 再挂载。cleanup 会移除 load 监听和 ResizeObserver，
+      // 但 <img> 上的 __bboxInjected 标记若不重置，第二次挂载时 injectOne
+      // 会被旧标记直接挡住 —— 图片加载完成时已无任何画框逻辑在等待，红框丢失。
+      // 这里把注入的 host 拆掉、<img> 还原回原位置并清除标记，
+      // 让下一次 effect 重新完整注入（注入与画框逻辑本身是幂等的）。
+      root.querySelectorAll('[data-bbox-host="y"]').forEach((host) => {
+        const parent = host.parentElement
+        if (!parent)
+          return
+        Array.from(host.children).forEach((child) => {
+          if (child instanceof HTMLImageElement)
+            parent.insertBefore(child, host)
+        })
+        host.remove()
+      })
+      root.querySelectorAll('img').forEach((img) => {
+        const marked = img as BboxMarkedImg
+        delete marked.__bboxInjected
+        img.removeAttribute('data-bbox-touched')
+      })
     }
   }, [bboxByUuid])
 

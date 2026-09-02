@@ -53,6 +53,16 @@ export const EntityCard: FC<{ entity: SensitiveEntity }> = ({ entity }) => {
         {t(cfg.labelKey)}
       </span>
       <span className="font-mono break-all text-text-secondary">{entity.entity_text}</span>
+      {entity.image_bbox && (
+        <span
+          className="shrink-0 font-mono text-[11px] whitespace-nowrap text-text-tertiary"
+          title="bbox [x1, y1, x2, y2] (0-1000)"
+        >
+          [
+          {entity.image_bbox.map(n => Math.round(n)).join(', ')}
+          ]
+        </span>
+      )}
       {entity.prob != null && (
         <span className="ml-auto shrink-0 text-text-tertiary">
           {Math.round(entity.prob * 100)}
