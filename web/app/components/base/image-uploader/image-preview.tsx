@@ -1,13 +1,15 @@
 import type { FC } from 'react'
+import type { SensitiveEntity } from '@/models/datasets'
 import { Dialog, DialogContent } from '@langgenius/dify-ui/dialog'
 import { toast } from '@langgenius/dify-ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/tooltip'
 import { noop } from 'es-toolkit/function'
 import * as React from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useHotkeys } from 'react-hotkeys-hook'
 import { useTranslation } from 'react-i18next'
 import { downloadUrl } from '@/utils/download'
+import { bboxToPolygon, getEntityColor, uuidOf } from '../image-gallery/bbox-utils'
 
 type ImagePreviewProps = {
   url: string
@@ -15,6 +17,7 @@ type ImagePreviewProps = {
   onCancel: () => void
   onPrev?: () => void
   onNext?: () => void
+  entities?: SensitiveEntity[]
 }
 
 const isBase64 = (str: string): boolean => {
@@ -32,6 +35,7 @@ const ImagePreview: FC<ImagePreviewProps> = ({
   onCancel,
   onPrev,
   onNext,
+  entities,
 }) => {
   const { t } = useTranslation()
   const [scale, setScale] = useState(1)
@@ -89,7 +93,7 @@ const ImagePreview: FC<ImagePreviewProps> = ({
       for (let i = 0; i < slice.length; i++)
         byteNumbers[i] = slice.charCodeAt(i)
 
-      const byteArray = new Uint8Array(byteNumbers as any)
+      const byteArray = new Uint8Array(byteNumbers as number[])
       byteArrays.push(byteArray)
     }
 
@@ -180,6 +184,21 @@ const ImagePreview: FC<ImagePreviewProps> = ({
   const openInNewTabLabel = t('operation.openInNewTab', { ns: 'common' })
   const cancelLabel = t('operation.cancel', { ns: 'common' })
 
+  // 当前图片对应的 bbox 实体（用 uuid 匹配 URL）
+  // 两种 bbox 格式（VL 两点 / OCR 四点）的合法性校验统一走 bboxToPolygon。
+  const currentBboxEntities = useMemo(() => {
+    if (!entities)
+      return []
+    const imgUuid = uuidOf(url)
+    return entities.filter((e) => {
+      if (!e.image_url)
+        return false
+      if (uuidOf(e.image_url) !== imgUuid)
+        return false
+      return bboxToPolygon(e.image_bbox) !== null
+    })
+  }, [entities, url])
+
   return (
     <Dialog
       open
@@ -205,17 +224,54 @@ const ImagePreview: FC<ImagePreviewProps> = ({
           onMouseUp={handleMouseUp}
           style={{ cursor: scale > 1 ? 'move' : 'default' }}
         >
-          <img
-            ref={imgRef}
-            alt={title}
-            src={isBase64(url) ? `data:image/png;base64,${url}` : url}
-            className="max-h-full max-w-full"
-            style={{
-              transform: `scale(${scale}) translate(${position.x}px, ${position.y}px)`,
-              transition: isDragging ? 'none' : 'transform 0.2s ease-in-out',
-            }}
-            data-testid="image-preview-image"
-          />
+          <div className="relative inline-block max-h-full max-w-full">
+            <img
+              ref={imgRef}
+              alt={title}
+              src={isBase64(url) ? `data:image/png;base64,${url}` : url}
+              className="block max-h-full max-w-full"
+              style={{
+                transform: `scale(${scale}) translate(${position.x}px, ${position.y}px)`,
+                transition: isDragging ? 'none' : 'transform 0.2s ease-in-out',
+              }}
+              data-testid="image-preview-image"
+            />
+            {currentBboxEntities.map((entity, i) => {
+              const polygon = bboxToPolygon(entity.image_bbox)
+              if (!polygon)
+                return null
+              const color = getEntityColor(entity.entity_type)
+              const points = polygon.map(p => `${p[0]},${p[1]}`).join(' ')
+              return (
+                <svg
+                  key={`${entity.entity_type}-${i}`}
+                  viewBox="0 0 1000 1000"
+                  preserveAspectRatio="none"
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    top: 0,
+                    width: '100%',
+                    height: '100%',
+                    pointerEvents: 'none',
+                    zIndex: 3,
+                    transform: `scale(${scale}) translate(${position.x}px, ${position.y}px)`,
+                    transition: isDragging ? 'none' : 'transform 0.2s ease-in-out',
+                  }}
+                >
+                  <title>{`${entity.entity_type}${entity.prob != null ? ` · ${Math.round(entity.prob * 100)}%` : ''}`}</title>
+                  <polygon
+                    points={points}
+                    fill={`${color}22`}
+                    stroke={color}
+                    strokeWidth="3"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </svg>
+              )
+            })}
+          </div>
         </div>
         <Tooltip>
           <TooltipTrigger

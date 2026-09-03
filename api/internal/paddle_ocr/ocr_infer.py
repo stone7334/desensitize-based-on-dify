@@ -1,0 +1,698 @@
+"""PP-OCRv6-medium image OCR pipeline for sensitive-entity detection.
+
+Purpose
+-------
+Wraps PaddleOCR (PP-OCRv6-medium) to read text out of images (one row at a
+time, with four-point polygon + recognition confidence), then routes the
+concatenated page text through the existing text-mode sensitive-entity
+pipeline (RaNER + regex for mode=1, MemPrivacy for mode=2/3) so image
+detection can reuse the exact same triage logic as text detection.
+
+Each detected entity is then mapped back to the OCR row that contains it
+(exact substring first, space-tolerant match as fallback) and the entity's
+character offsets within the row are projected onto the row's four-point
+polygon to derive a normalised (0-1000) bbox for frontend rendering.
+
+Entities that span multiple OCR rows or cannot be aligned (OCR errors,
+reordering, whitespace differences) are returned with ``image_bbox=None``;
+they still appear in the entity list but the frontend will not draw a
+bounding box for them.
+
+Key invariants & gotchas
+------------------------
+- **Import order matters**: ``import torch`` MUST run before
+  ``import paddle``/``paddleocr``. If paddle loads first, it inserts its
+  ``libs/`` directory into the DLL search path and torch's subsequent
+  ``shm.dll`` load gets hijacked by an incompatible OpenMP/MKL DLL, raising
+  ``OSError: [WinError 127] 找不到指定的程序``. Setting
+  ``KMP_DUPLICATE_LIB_OK`` does not help — the failure is a missing export
+  in a same-named DLL, not a duplicate-load rejection. Pre-importing torch
+  forces its DLLs into memory first; later paddle loads coexist fine.
+- **Local model storage**: ``PADDLE_PDX_CACHE_HOME`` is set to
+  ``D:/models/paddleocr_models`` before importing paddleocr so the
+  ~130MB PP-OCRv6 weights download into the project's shared local-models
+  root (same convention as RaNER's ``D:/models/raner_ner/...``) instead of
+  polluting the user's home directory. The setting must be applied at
+  module-import time, before paddlex's ``cache.py`` reads it.
+- **Lazy engine singleton**: ``PaddleOCR(...)`` downloads + initialises
+  detection/orientation/recognition models on first call (network I/O,
+  ~10s cold start). The instance is cached in ``_OCR_ENGINE`` so repeated
+  calls reuse it across requests within the same process.
+- **No token accounting**: PaddleOCR is a CV pipeline, not an LLM. The
+  caller in ``ner.py::_run_image_detection`` records only ``latency`` and
+  ``entity_count`` under ``detection_token_usage["image"]``; this module
+  does not write token usage itself.
+- **Schema parity with Qwen2-VL path**: returned entities carry the same
+  keys (``entity_text``/``entity_type``/``start``/``end``/``prob``/``source``
+  /``image_url``/``image_bbox``) so ``ner.py`` and the frontend can treat
+  VL and OCR results uniformly. ``source`` is set to ``"pp-ocrv6-medium"``
+  so the UI can distinguish them from Qwen2-VL detections.
+- **Bbox normalisation**: ``image_bbox`` is a four-point polygon in
+  0-1000 normalised coordinates (matches Qwen2-VL's output convention),
+  computed by projecting the entity's character offsets within its OCR row
+  onto the row's polygon vertices. ``None`` means "no position available"
+  — the entity is still listed but not drawn on the image.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+# ---------------------------------------------------------------------------
+# Environment + import-order shims (must run before `import paddleocr`)
+# ---------------------------------------------------------------------------
+
+# Keep models under the project's local-models root, mirroring RaNER's
+# `D:/models/raner_ner/...` convention. paddlex reads PADDLE_PDX_CACHE_HOME
+# at import time and stores weights under `<cache>/official_models/`.
+_PADDLE_MODELS_ROOT = "D:/models/paddleocr_models"
+os.environ.setdefault("PADDLE_PDX_CACHE_HOME", _PADDLE_MODELS_ROOT)
+
+# Pre-import torch so its DLLs (libiomp5md, mkldnn, shm) are in memory
+# before paddlepaddle registers its own (incompatible) versions. Without
+# this, `import paddleocr` triggers `paddlex -> modelscope -> torch` and
+# torch fails with WinError 127 loading shm.dll. This is a Windows-only
+# DLL hijack issue and is harmless on Linux.
+import torch  # noqa: F401  (intentional: imported for DLL-load side effect)
+
+# Now it is safe to import paddleocr. Done lazily inside `_get_engine()`
+# to keep `import internal.paddle_ocr.ocr_infer` cheap at request time.
+# The names are imported once and cached on the module so the heavy
+# `PaddleOCR(...)` constructor only runs on first detection call.
+_PADDLEOCR_AVAILABLE = False
+_PaddleOCR = None
+_PADDLE_IMPORT_ERROR: str | None = None
+
+try:
+    from paddleocr import PaddleOCR as _PaddleOCRImpl  # type: ignore[import-not-found]
+
+    _PADDLEOCR_AVAILABLE = True
+    _PaddleOCR = _PaddleOCRImpl
+except Exception as e:  # pragma: no cover - environment-level failure
+    _PADDLE_IMPORT_ERROR = str(e)
+    _PADDLEOCR_AVAILABLE = False
+
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+# PP-OCRv6 is the model family. PaddleOCR 3.x selects models by `ocr_version`
+# rather than the legacy 2.x `use_angle_cls` flag (deprecated, will be removed
+# upstream). `lang='ch'` selects the Chinese recognition model — same family
+# also handles English/digits since PP-OCRv6 medium is multilingual.
+_OCR_VERSION = "PP-OCRv6"
+_OCR_LANG = "ch"
+
+# Output source tag stored on every entity so the frontend can distinguish
+# OCR-derived detections from Qwen2-VL ones. Matches the convention used
+# by `qwen_vl_infer.detect_image_sensitive_entities` (which uses
+# "qwen2-vl-2b-f16").
+_SOURCE_TAG = "pp-ocrv6-medium"
+
+# Below this confidence, drop the OCR row entirely. Matches Qwen2-VL's
+# confidence gate philosophy — low-recognition rows are noisier than useful.
+_MIN_REC_SCORE = 0.5
+
+# Bbox normalisation denominator (0-1000 range). Qwen2-VL emits the same
+# normalisation, and the frontend BboxLayer maps it via
+# `coord / 1000 * rendered_image_size`.
+_BBOX_NORM = 1000.0
+
+
+# ---------------------------------------------------------------------------
+# Data shapes
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class OcrLine:
+    """One recognised text row plus its four-point polygon.
+
+    ``quad`` is paddleocr's four-point polygon: top-left, top-right,
+    bottom-right, bottom-left (clockwise from top-left), in absolute pixel
+    coordinates relative to the OCR'd image.
+
+    ``char_start`` / ``char_end`` are offsets into the page's concatenated
+    text (see ``OcrPage.full_text``), assigned by ``_concat_lines``.
+    """
+
+    text: str
+    quad: list[list[int]]
+    score: float
+    char_start: int = 0
+    char_end: int = 0
+
+
+@dataclass
+class OcrPage:
+    """Concatenated page text plus per-row metadata."""
+
+    full_text: str
+    lines: list[OcrLine] = field(default_factory=list)
+    image_width: int = 0
+    image_height: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Module state
+# ---------------------------------------------------------------------------
+
+logger = logging.getLogger(__name__)
+
+_OCR_ENGINE: Any = None
+_ENGINE_LOCK_TOKEN: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Engine lifecycle
+# ---------------------------------------------------------------------------
+
+
+def _get_engine() -> Any:
+    """Lazy-load the PaddleOCR engine on first call.
+
+    Constructs a single ``PaddleOCR(...)`` instance and caches it on the
+    module. The instance is process-wide and not thread-safe per se, but
+    Flask's gevent workers serialise Python bytecode with the GIL, and
+    PaddleOCR's internal predictor is re-entrant across calls — concurrent
+    requests will simply queue on the same underlying inference call.
+
+    Raises ``ValueError`` with a user-facing message if paddleocr could not
+    be imported or the engine cannot be constructed, so the controller
+    layer can convert it into a 400 BadRequest.
+    """
+    global _OCR_ENGINE
+    if _OCR_ENGINE is not None:
+        return _OCR_ENGINE
+
+    if not _PADDLEOCR_AVAILABLE:
+        raise ValueError(
+            "PaddleOCR 未安装或加载失败，请确认 `paddlepaddle` 和 `paddleocr`"
+            f" 已安装到 api venv。导入错误：{_PADDLE_IMPORT_ERROR}"
+        )
+
+    try:
+        _OCR_ENGINE = _PaddleOCR(
+            ocr_version=_OCR_VERSION,
+            lang=_OCR_LANG,
+            # Disable the heavy document-orientation/unwarp preprocessor
+            # — sensitive-document images are typically already upright,
+            # and PP-OCRv6's textline-orientation model handles small
+            # skews well enough. Skipping the doc-ori classifier avoids
+            # one extra model download (PP-LCNet_x1_0_doc_ori, ~50MB) and
+            # shaves ~150ms per image.
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+        )
+    except Exception as e:
+        raise ValueError(
+            f"PaddleOCR 初始化失败（模型路径：{_PADDLE_MODELS_ROOT}）。{e}"
+        )
+
+    return _OCR_ENGINE
+
+
+# ---------------------------------------------------------------------------
+# OCR inference
+# ---------------------------------------------------------------------------
+
+
+def _recognise(img_bytes: bytes) -> OcrPage:
+    """Run PP-OCRv6 on one image and return per-row text + polygon.
+
+    The image is decoded from ``img_bytes``; we let paddleocr read it
+    directly from a temporary on-disk path because ``PaddleOCR.predict``
+    accepts a path (not raw bytes). Using ``tempfile.NamedTemporaryFile``
+    keeps the file scoped to this call.
+
+    Rows below ``_MIN_REC_SCORE`` are dropped — they tend to be background
+    noise (seals, watermarks) that adds noise to the concatenated text and
+    mis-aligns downstream NER offsets.
+
+    Raises ``ValueError`` if the image cannot be decoded or the OCR engine
+    returns no result.
+    """
+    import tempfile
+
+    engine = _get_engine()
+
+    # PaddleOCR.predict accepts a path, a PIL image, or a numpy array. Path
+    # is the most reliable on Windows (avoids PIL/numpy codec differences).
+    suffix = ".png"
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(img_bytes)
+        tmp_path = tmp.name
+
+    # Decode the image ourselves to get the TRUE dimensions.  PaddleOCR
+    # decodes the same bytes internally (OpenCV, ignoring EXIF orientation),
+    # so our coordinate space matches the polygon coordinate space exactly.
+    #
+    # We must NOT fall back to "max polygon coordinate" for image size:
+    # text rows rarely reach the bottom edge of an invoice (table borders /
+    # page margins sit below the lowest row), so that fallback under-estimates
+    # the height and stretches every normalised Y — the lower the box, the
+    # larger the vertical error.
+    true_width, true_height = _decode_image_dimensions(img_bytes)
+
+    try:
+        results = engine.predict(tmp_path)
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+    if not results:
+        raise ValueError("PaddleOCR returned no result for the image")
+
+    # PaddleOCR 3.x returns a list of result dicts (one per input image).
+    # We only pass one image, so take the first.
+    first = results[0]
+    return _parse_paddleocr_result(first, true_width, true_height)
+
+
+def _decode_image_dimensions(img_bytes: bytes) -> tuple[int, int]:
+    """Return ``(width, height)`` of the image from raw bytes.
+
+    Uses OpenCV (already a paddleocr dependency).  Returns ``(0, 0)`` if the
+    bytes cannot be decoded — callers treat that as "no dimension info".
+    """
+    try:
+        import cv2  # type: ignore[import-not-found]
+        import numpy as np
+
+        arr = cv2.imdecode(np.frombuffer(img_bytes, np.uint8), cv2.IMREAD_COLOR)
+        if arr is not None and arr.ndim >= 2:
+            h, w = arr.shape[:2]
+            return int(w), int(h)
+    except Exception:
+        logger.warning("cv2 decode failed for image dimension lookup", exc_info=True)
+    return 0, 0
+
+
+def _parse_paddleocr_result(result: Any, true_width: int = 0, true_height: int = 0) -> OcrPage:
+    """Translate PaddleOCR 3.x output dict into an ``OcrPage``.
+
+    PaddleOCR 3.x returns a dict-like object with keys:
+      - ``rec_texts``: list[str], one per row
+      - ``rec_scores``: list[float], one per row
+      - ``rec_polys``: list[list[int]], four-point polygon per row
+      - ``img`` (optional): the source image array, used for size lookup
+
+    The four-point polygon vertices are in absolute pixel coordinates and
+    follow paddleocr's clockwise convention: top-left, top-right,
+    bottom-right, bottom-left.
+
+    ``true_width``/``true_height`` are the real image dimensions decoded by
+    the caller; they are authoritative — the embedded ``img`` array and the
+    "max polygon coordinate" heuristic are only fallbacks.
+    """
+    # Some result objects are dict-like; others are paddleocr's
+    # OCRResult (a dataclass). Support both by attribute and item access.
+    def _get(key: str, default: Any = None) -> Any:
+        if hasattr(result, key):
+            return getattr(result, key)
+        if isinstance(result, dict):
+            return result.get(key, default)
+        return default
+
+    rec_texts = _get("rec_texts", []) or []
+    rec_scores = _get("rec_scores", []) or []
+    rec_polys = _get("rec_polys", []) or []
+
+    # Image dimensions: caller-decoded true size first, then embedded array.
+    width = true_width
+    height = true_height
+    if width == 0 or height == 0:
+        img_arr = _get("img")
+        if img_arr is not None and hasattr(img_arr, "shape"):
+            # numpy shape is (H, W, C) for colour, (H, W) for gray
+            shape = img_arr.shape
+            if len(shape) >= 2:
+                height = int(shape[0])
+                width = int(shape[1])
+
+    # Build OcrLine list, dropping low-confidence rows.
+    lines: list[OcrLine] = []
+    for text, score, poly in zip(rec_texts, rec_scores, rec_polys, strict=False):
+        try:
+            score_f = float(score)
+        except (TypeError, ValueError):
+            score_f = 0.0
+        if score_f < _MIN_REC_SCORE:
+            continue
+        # Ensure poly is list[list[int]] (some versions return tuples or floats)
+        poly_clean = [[int(round(float(p[0]))), int(round(float(p[1])))] for p in poly]
+        lines.append(OcrLine(text=text or "", quad=poly_clean, score=score_f))
+
+    full_text, lines = _concat_lines(lines)
+    return OcrPage(
+        full_text=full_text,
+        lines=lines,
+        image_width=width,
+        image_height=height,
+    )
+
+
+def _concat_lines(lines: list[OcrLine]) -> tuple[str, list[OcrLine]]:
+    """Join OCR rows with ``\\n`` separators and back-fill char offsets.
+
+    PaddleOCR returns rows in reading order (top-to-bottom, left-to-right
+    within a band). Concatenating with ``\\n`` matches the layout the
+    downstream text-mode NER expects: each row is treated as a separate
+    sentence-like unit, and a multi-row entity will fail to align (which
+    is the intended behaviour — we surface it as ``image_bbox=None`` so
+    the UI can still list it).
+
+    Assigns ``char_start`` / ``char_end`` on each line in place.
+    """
+    parts: list[str] = []
+    offset = 0
+    for line in lines:
+        line.char_start = offset
+        line.char_end = offset + len(line.text)
+        parts.append(line.text)
+        offset = line.char_end + 1  # +1 for the upcoming '\n' separator
+    return "\n".join(parts), lines
+
+
+# ---------------------------------------------------------------------------
+# Entity-to-row alignment + bbox projection
+# ---------------------------------------------------------------------------
+
+
+def _strip_whitespace(s: str) -> str:
+    """Remove all whitespace characters (spaces, tabs, NBSP, ZWSP, etc.)."""
+    return "".join(ch for ch in s if not ch.isspace() and ch not in {"\u200b", "\u00a0"})
+
+
+def _find_entity_in_row(
+    entity_text: str, row_text: str
+) -> tuple[int, int] | None:
+    """Locate ``entity_text`` within ``row_text``.
+
+    Tries an exact substring match first (returns (start, end) in row
+    coordinates). If that fails, tries a whitespace-tolerant match: both
+    strings are stripped of all whitespace characters and aligned by
+    character-position mapping back to the original row coordinates. This
+    handles OCR outputs where a single visible character was split into
+    multiple code points (e.g., Han ideographs with composition marks)
+    without breaking the alignment.
+
+    Returns ``None`` if no alignment is found.
+    """
+    # Exact match first.
+    idx = row_text.find(entity_text)
+    if idx != -1:
+        return idx, idx + len(entity_text)
+
+    # Whitespace-tolerant match. Build a mapping from stripped-position
+    # back to original-position so we can return offsets in the row.
+    stripped_entity = _strip_whitespace(entity_text)
+    if not stripped_entity:
+        return None
+
+    orig_positions: list[int] = []
+    stripped_chars: list[str] = []
+    for i, ch in enumerate(row_text):
+        if not ch.isspace() and ch not in {"\u200b", "\u00a0"}:
+            orig_positions.append(i)
+            stripped_chars.append(ch)
+    stripped_row = "".join(stripped_chars)
+
+    s_idx = stripped_row.find(stripped_entity)
+    if s_idx == -1:
+        return None
+
+    start_in_row = orig_positions[s_idx]
+    end_in_row = orig_positions[s_idx + len(stripped_entity) - 1] + 1
+    return start_in_row, end_in_row
+
+
+def _project_entity_bbox(
+    line: OcrLine,
+    row_start: int,
+    row_end: int,
+    image_width: int,
+    image_height: int,
+) -> list[float] | None:
+    """Project an entity's character range onto the row's polygon.
+
+    The row's four-point polygon (top-left, top-right, bottom-right,
+    bottom-left, clockwise) defines a quadrilateral. We approximate it
+    as a trapezoid and linearly interpolate the entity's horizontal
+    character offsets within the row to get the entity's left/right
+    fractions along the top and bottom edges.
+
+    The result is a bounding box in 0-1000 normalised coordinates,
+    matching Qwen2-VL's ``[x1, y1, x2, y2]`` convention so the frontend
+    BboxLayer can treat both sources uniformly.
+
+    Returns ``None`` when the image dimensions are unknown or the row
+    text is empty (cannot compute a meaningful ratio).
+    """
+    if image_width == 0 or image_height == 0:
+        return None
+    line_text_len = line.char_end - line.char_start
+    if line_text_len == 0:
+        return None
+    row_text_len = row_end - row_start
+    if row_text_len == 0:
+        return None
+
+    # Entity's horizontal fractions within the row.
+    # ``row_start`` / ``row_end`` are already row-local offsets (the caller
+    # subtracted ``line.char_start`` for us), so we only need to divide by
+    # the row's own text length.
+    r_start = row_start / line_text_len
+    r_end = row_end / line_text_len
+    r_start = max(0.0, min(1.0, r_start))
+    r_end = max(0.0, min(1.0, r_end))
+
+    quad = line.quad
+    if len(quad) < 4:
+        return None
+
+    # quad order: TL, TR, BR, BL (paddleocr convention).
+    tl, tr, br, bl = quad[0], quad[1], quad[2], quad[3]
+
+    def lerp(a: list[int], b: list[int], t: float) -> list[float]:
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+
+    top_left = lerp(tl, tr, r_start)
+    top_right = lerp(tl, tr, r_end)
+    bot_right = lerp(bl, br, r_end)
+    bot_left = lerp(bl, br, r_start)
+
+    # Normalise to 0-1000, then collapse the four-point polygon into a
+    # two-point [x1, y1, x2, y2] format matching Qwen2-VL so the frontend
+    # BboxLayer can render both sources uniformly.
+    def norm(p: list[float]) -> list[float]:
+        return [round(p[0] / image_width * _BBOX_NORM, 2),
+                round(p[1] / image_height * _BBOX_NORM, 2)]
+
+    tl_n, tr_n, br_n, bl_n = norm(top_left), norm(top_right), norm(bot_right), norm(bot_left)
+    xs = [p[0] for p in (tl_n, tr_n, br_n, bl_n)]
+    ys = [p[1] for p in (tl_n, tr_n, br_n, bl_n)]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+
+def detect_image_sensitive_entities_via_ocr(
+    img_bytes: bytes,
+    image_url: str,
+    mode: str = "1",
+    tenant_id: str | None = None,
+) -> list[dict]:
+    """OCR-based image sensitive-entity detection.
+
+    Pipeline (mirrors the spec in the OCR-mode design doc):
+      1. PP-OCRv6-medium row-level recognition: text + four-point polygon
+         + confidence per row, with low-confidence rows dropped.
+      2. Concatenate rows with ``\\n`` separators, recording each row's
+         char_start/char_end offsets in the concatenated text.
+      3. Hand the concatenated text to the existing text-mode pipeline
+         (``raner_infer.get_all_sensitive_info`` with mode/tenant_id) so
+         the same RaNER + regex / MemPrivacy triage logic runs on the
+         OCR'd text. Returns entities with ``entity_text`` / ``start`` /
+         ``end`` offsets into the concatenated text.
+      4. For each entity, locate which OCR row contains it (exact match
+         first, whitespace-tolerant fallback) and project the entity's
+         character range onto that row's polygon to get a 0-1000
+         normalised bbox. Entities that span rows or fail to align get
+         ``image_bbox=None`` (still returned, just not drawn on the image).
+      5. Tag every entity with ``source="pp-ocrv6-medium"`` and attach
+         ``image_url`` so the frontend can render them on the right
+         image.
+
+    Args:
+        img_bytes: Raw bytes of the image (PNG/JPEG). Loaded upstream via
+            ``storage.load(upload_file.key)`` and tenant-checked already;
+            this function does not re-verify tenant access.
+        image_url: The original Dify file-preview URL. Stored verbatim on
+            each entity so the frontend can match entities to images.
+        mode: Detection triage mode, same semantics as
+            ``raner_infer.get_all_sensitive_info``:
+            - ``"1"``: RaNER + regex (regex + RaNER model)
+            - ``"2"``: MemPrivacy-4B-RL via Dify ModelManager
+            - ``"3"``: MemPrivacy-1.7B-RL via Dify ModelManager
+        tenant_id: Required for mode 2/3 (routed to MemPrivacy). Ignored
+            for mode 1.
+
+    Returns:
+        List of entity dicts with the same schema as
+        ``qwen_vl_infer.detect_image_sensitive_entities``:
+        ``entity_text``, ``entity_type``, ``start``, ``end``, ``prob``,
+        ``source``, ``image_url``, ``image_bbox``. ``image_bbox`` is a
+        four-point polygon in 0-1000 normalised coordinates or ``None``
+        when no row alignment was possible.
+
+    Raises:
+        ``ValueError`` if paddleocr is not installed, the engine cannot
+        initialise, or the image cannot be decoded. The controller in
+        ``ner.py::_run_image_detection`` catches this and logs it without
+        aborting the segment's text detection.
+    """
+    started = time.perf_counter()
+
+    # Step 1 + 2: OCR row recognition + concat with offsets.
+    page = _recognise(img_bytes)
+    if not page.lines:
+        logger.info(
+            "OCR returned 0 rows for image %s (after confidence filter)", image_url
+        )
+        return []
+
+    logger.info(
+        "OCR image %s: %d rows, %d chars total",
+        image_url,
+        len(page.lines),
+        len(page.full_text),
+    )
+
+    # Step 3: text-mode sensitive-entity detection on the OCR'd text.
+    # Lazy import to avoid pulling RaNER/MemPrivacy at module-import time,
+    # matching the import style in `ner.py` for image detection.
+    from internal.raner_local.raner_infer import get_all_sensitive_info
+
+    entities = get_all_sensitive_info(
+        page.full_text,
+        mode=mode,
+        tenant_id=tenant_id,
+        return_metadata=False,
+    )
+    if not entities:
+        return []
+
+    # Step 4 + 5: align each entity to an OCR row + use the row's raw
+    # quad as bbox + tag.
+    #
+    # We deliberately skip character-offset projection here — it was
+    # producing wrong boxes because RaNER/MemPrivacy offsets in the
+    # "\n"-joined full_text don't align with OCR row text (OCR errors,
+    # "\n" separators, Unicode counting differences).  Using the whole
+    # row's quad is slightly wider than the entity but always accurate:
+    # the entity IS inside that row.
+    out: list[dict] = []
+    aligned = 0
+    for ent in entities:
+        ent_text = ent.get("entity_text", "")
+        start = ent.get("start", 0)
+        end = ent.get("end", 0)
+
+        # Find the OCR row containing this entity (substring match first,
+        # raw-offset fallback).
+        containing_line: OcrLine | None = None
+        for line in page.lines:
+            if _find_entity_in_row(ent_text, line.text) is not None:
+                containing_line = line
+                break
+
+        if containing_line is None:
+            # Fallback: raw-offset subtraction
+            for line in page.lines:
+                if line.char_start <= start < line.char_end and end <= line.char_end:
+                    containing_line = line
+                    break
+
+        bbox: list | None = None
+        if containing_line is not None and containing_line.quad:
+            # Use the row's raw quad, normalise each vertex to 0-1000.
+            # Return a four-point polygon [[x,y], [x,y], [x,y], [x,y]]
+            # so the frontend can render it as a clip-path polygon that
+            # precisely follows the OCR row's trapezoidal shape — no
+            # extra vertical padding from collapsing to an axis-aligned
+            # bounding box.
+            quad = containing_line.quad
+            if page.image_width > 0 and page.image_height > 0:
+                bbox = [
+                    [round(p[0] / page.image_width * _BBOX_NORM, 2),
+                     round(p[1] / page.image_height * _BBOX_NORM, 2)]
+                    for p in quad
+                ]
+                aligned += 1
+
+        out.append(
+            {
+                "entity_text": ent_text,
+                "entity_type": ent.get("entity_type", ""),
+                "start": start,
+                "end": end,
+                "prob": ent.get("prob"),
+                "source": _SOURCE_TAG,
+                "image_url": image_url,
+                "image_bbox": bbox,
+            }
+        )
+
+    elapsed = time.perf_counter() - started
+    logger.info(
+        "OCR image %s: %d entities, %d bbox-aligned, %.2fs total",
+        image_url,
+        len(out),
+        aligned,
+        elapsed,
+    )
+    return out
+
+
+def is_ocr_available() -> bool:
+    """Return ``True`` if paddleocr is importable.
+
+    Used by ``ner.py::_run_image_detection`` to decide whether the OCR
+    branch can be selected at all. A ``False`` result lets the controller
+    fall back to Qwen2-VL with a logged warning instead of crashing.
+    """
+    return _PADDLEOCR_AVAILABLE
+
+
+def get_model_root() -> str:
+    """Return the local model storage path used by this module.
+
+    Exposed so ``ner.py`` can surface it in error messages and so the
+    settings UI can show where the OCR models live.
+    """
+    return _PADDLE_MODELS_ROOT
+
+
+def warm_up() -> None:
+    """Pre-load the engine (downloads weights if not present locally).
+
+    Intended to be called from a one-off warm-up endpoint or a startup
+    hook — calling this avoids the cold-start latency on the first real
+    detection request. Errors are caught and logged so a warm-up failure
+    does not break the request that triggered it.
+    """
+    try:
+        _get_engine()
+    except Exception:
+        logger.exception("PaddleOCR warm-up failed")

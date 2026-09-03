@@ -173,6 +173,30 @@ export async function fetchCurrentPiiMode(): Promise<string> {
   }
 }
 
+export async function fetchCurrentImageDetectEngine(): Promise<string> {
+  try {
+    const res = await fetchCodeDictionary('imgdetectengine')
+    if (res.entries && res.entries.length > 0)
+      return res.entries[0].code_name === 'ocr' ? 'ocr' : 'vl'
+    return 'vl' // default to Qwen2-VL
+  }
+  catch {
+    return 'vl'
+  }
+}
+
+export async function clearDetectionResults(
+  datasetId: string,
+  documentId: string,
+  options?: { clearImage?: boolean },
+): Promise<{ message: string, mode: string }> {
+  const params = new URLSearchParams()
+  if (options?.clearImage === false)
+    params.set('clear_image', 'false')
+  const qs = params.toString()
+  return del(`/datasets/${datasetId}/documents/${documentId}/segments/clear-sensitive${qs ? `?${qs}` : ''}`)
+}
+
 export type StreamProgressEvent
   = | { event: 'start', total: number, mode: string }
     | { event: 'progress', current: number, total: number, segment_id: string, entities: number }

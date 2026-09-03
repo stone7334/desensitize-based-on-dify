@@ -4,6 +4,7 @@ import { cn } from '@langgenius/dify-ui/cn'
 import { useState } from 'react'
 import { useTranslation } from '#i18n'
 import Form from '@/app/components/datasets/settings/form'
+import ImageDetectionSection from '@/app/components/datasets/settings/form/components/image-detection-section'
 import SensitiveModelSection from '@/app/components/datasets/settings/form/components/sensitive-model-section'
 
 const Settings = () => {
@@ -12,8 +13,8 @@ const Settings = () => {
 
   const tabs = [
     { key: 'settings1', label: '基础参数' },
-    { key: 'settings2', label: '检测模型设置' },
-    { key: 'settings3', label: '设置 3' },
+    { key: 'settings2', label: '文本检测模型设置' },
+    { key: 'settings3', label: '图像检测模型设置' },
   ]
 
   return (
@@ -54,8 +55,8 @@ const Settings = () => {
           </div>
         )}
         {activeTab === 'settings3' && (
-          <div className="flex h-64 items-center justify-center px-20 py-8 system-sm-regular text-text-tertiary">
-            （待配置）
+          <div className="px-20 pt-4 pb-8">
+            <ImageDetectionSection />
           </div>
         )}
       </div>

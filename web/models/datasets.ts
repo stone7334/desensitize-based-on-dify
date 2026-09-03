@@ -558,8 +558,14 @@ export type SensitiveEntity = {
   source?: string
   /** For image-detected entities: the markdown image URL this entity came from. */
   image_url?: string
-  /** For image-detected entities: [x1, y1, x2, y2] normalised 0-1000 bbox, if the model returned one. */
-  image_bbox?: [number, number, number, number] | null
+  /**
+   * For image-detected entities: normalised 0-1000 bbox, if the engine returned one.
+   * Two supported shapes:
+   *   - VL engine:  [x1, y1, x2, y2]                     (axis-aligned corners)
+   *   - OCR engine: [[x1,y1], [x2,y2], [x3,y3], [x4,y4]] (four-point polygon, may be trapezoid)
+   * Renderers normalise both to a four-point polygon at draw time.
+   */
+  image_bbox?: [number, number, number, number] | [number, number][] | null
 }
 
 /** Per-segment LLM token usage of PII detection, keyed by PII mode ("2"/"3"). */

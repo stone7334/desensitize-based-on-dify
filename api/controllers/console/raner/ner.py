@@ -38,6 +38,10 @@ from internal.memprivacy.memprivacy_infer import (
 from internal.memprivacy.memprivacy_infer import (
     save_detection_prompt_file as save_memprivacy_prompt_file,
 )
+from internal.paddle_ocr.ocr_infer import (
+    detect_image_sensitive_entities_via_ocr,
+    is_ocr_available,
+)
 from internal.qwen_vl.qwen_vl_infer import (
     detect_image_sensitive_entities,
     get_detection_prompt_files,
@@ -223,6 +227,38 @@ def get_image_detection_enabled() -> bool:
     if not entry:
         return False
     return (entry.code_name or "").strip().lower() == "true"
+
+
+def get_image_detection_engine() -> str:
+    """Read the image-detection engine selector from ``code_dictionary``.
+
+    Orthogonal to :func:`get_current_pii_mode`: the PII mode decides *how*
+    to judge sensitive text (RaNER+regex / MemPrivacy-4B / MemPrivacy-1.7B),
+    this selector decides *how to read text out of an image*:
+
+    - ``"vl"``: Qwen2-VL-2B direct end-to-end detection (existing behaviour)
+    - ``"ocr"``: PP-OCRv6-medium row-level OCR → run the text-mode
+      pipeline (RaNER+regex / MemPrivacy) on the concatenated OCR text →
+      map entities back to OCR rows for bbox positioning
+
+    ``code_dictionary`` row:
+        code_type = "imgdetectengine"
+        code_name = "vl" / "ocr"
+
+    No row ⇒ defaults to ``"vl"`` so existing deployments behave
+    identically until an admin explicitly switches to OCR.  An invalid
+    value (anything other than ``"ocr"``) also falls back to ``"vl"``
+    so a typo never silently breaks detection.
+    """
+    from models.code_dictionary import CodeDictionary
+
+    entry = db.session.scalar(
+        select(CodeDictionary).where(CodeDictionary.code_type == "imgdetectengine")
+    )
+    if not entry:
+        return "vl"
+    value = (entry.code_name or "").strip().lower()
+    return "ocr" if value == "ocr" else "vl"
 
 
 # Matches markdown image references: ![alt](url)
@@ -474,13 +510,9 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
         .values({col: None})
     )
 
-    # ---- Step 2 prep: if image toggle is on, also clear the image column --
-    if image_enabled:
-        db.session.execute(
-            update(DocumentSegment)
-            .where(DocumentSegment.document_id == document_id)
-            .values({DocumentSegment.sensitive_entities_image: None})
-        )
+    # NOTE: image column is no longer bulk-cleared here.  Each engine's key
+    # is merged/removed per-segment inside ``_run_image_detection`` so results
+    # from multiple engines can coexist in the dict-valued column.
 
     # Strip token-usage records — text mode key + "image" key when enabled.
     for seg in segments:
@@ -512,7 +544,7 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
 
             # ---- Step 2: image detection (optional, orthogonal) -------------
             if image_enabled:
-                _run_image_detection(seg, tenant_id)
+                _run_image_detection(seg, tenant_id, mode=mode)
 
             updated += 1
         except ValueError as e:
@@ -534,8 +566,46 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
     return updated, failed, len(segments)
 
 
-def _run_image_detection(seg: DocumentSegment, tenant_id: str) -> None:
+# Map the image-detection engine selector value (``"vl"`` / ``"ocr"``) to the
+# source-key string used inside ``sensitive_entities_image`` dict.  Each
+# entity also carries a ``source`` field with the same value so the UI can
+# distinguish which engine produced which entity.
+ENGINE_TO_SOURCE_KEY: dict[str, str] = {
+    "vl": "qwen2-vl",
+    "ocr": "pp-ocrv6-medium",
+}
+
+
+def _normalize_image_ents(raw):
+    """Normalise ``sensitive_entities_image`` to a dict keyed by source.
+
+    Accepts ``None`` → returns ``{}``; a dict is returned as-is.  Callers
+    use this so merge/delete-by-key operations never blow up on ``None``.
+    """
+    if raw is None:
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    return {}
+
+
+def _run_image_detection(seg: DocumentSegment, tenant_id: str, *, mode: str = "1") -> None:
     """Detect sensitive entities in images embedded in a segment's content.
+
+    Engine selection comes from :func:`get_image_detection_engine`:
+
+    - ``"vl"``: Qwen2-VL-2B direct end-to-end detection (existing behaviour).
+      Each image is POSTed to the local Ollama instance and the JSON response
+      is normalised to the project-wide entity schema.  ``mode`` is ignored
+      in this branch — the VL model produces entities directly, no text-mode
+      triage is layered on top.
+    - ``"ocr"``: PP-OCRv6-medium row-level OCR → run the text-mode pipeline
+      (mode 1/2/3) on the concatenated OCR text → map entities back to OCR
+      rows for bbox positioning.  ``mode`` is forwarded to the OCR pipeline
+      so the same triage logic (RaNER+regex / MemPrivacy) used for the
+      segment's text content also applies to image-extracted text.  If
+      paddleocr is not installed (``is_ocr_available() is False``), this
+      branch logs a warning and falls back to VL.
 
     A no-op when the segment has no markdown image references, or when every
     referenced image fails to load.  On success the accumulated entity list is
@@ -545,13 +615,28 @@ def _run_image_detection(seg: DocumentSegment, tenant_id: str) -> None:
     available — latency and entity count are what we track).
 
     Errors are logged but never re-raised — one bad image or a transient
-    Ollama hiccup must not abort the text-mode detection already written
-    for the same segment.
+    Ollama/PaddleOCR hiccup must not abort the text-mode detection already
+    written for the same segment.
     """
     urls = _extract_markdown_images(seg.content)
     if not urls:
-        seg.sensitive_entities_image = None
+        # No images in this segment — only clear the current engine's key
+        # from the existing dict, leave other engines' results intact.
+        current_engine = get_image_detection_engine()
+        existing = _normalize_image_ents(seg.sensitive_entities_image)
+        source_key = ENGINE_TO_SOURCE_KEY.get(current_engine, current_engine)
+        if source_key in existing:
+            del existing[source_key]
+        seg.sensitive_entities_image = existing or None
         return
+
+    engine = get_image_detection_engine()
+    if engine == "ocr" and not is_ocr_available():
+        logger.warning(
+            "imgdetectengine=ocr but paddleocr is not installed; "
+            "falling back to Qwen2-VL for segment %s", seg.id
+        )
+        engine = "vl"
 
     all_image_ents: list[dict] = []
     started = time.perf_counter()
@@ -560,21 +645,40 @@ def _run_image_detection(seg: DocumentSegment, tenant_id: str) -> None:
         if not img_bytes:
             continue
         try:
-            ents = detect_image_sensitive_entities(img_bytes, url)
+            if engine == "ocr":
+                ents = detect_image_sensitive_entities_via_ocr(
+                    img_bytes, url, mode=mode, tenant_id=tenant_id
+                )
+            else:
+                ents = detect_image_sensitive_entities(img_bytes, url)
             if ents:
                 all_image_ents.extend(ents)
         except Exception:
-            logger.exception("Qwen2-VL detection failed for image %s (segment %s)", url, seg.id)
+            logger.exception(
+                "%s detection failed for image %s (segment %s)",
+                "PP-OCRv6" if engine == "ocr" else "Qwen2-VL",
+                url, seg.id,
+            )
 
-    seg.sensitive_entities_image = all_image_ents or None
+    # Merge into dict keyed by source engine — preserves results from other
+    # engines that may have been run previously.
+    source_key = ENGINE_TO_SOURCE_KEY.get(engine, engine)
+    existing = _normalize_image_ents(seg.sensitive_entities_image)
+    if all_image_ents:
+        existing[source_key] = all_image_ents
+    elif source_key in existing:
+        del existing[source_key]
+    seg.sensitive_entities_image = existing or None
 
-    # Append image-detection metadata (latency only — no token counts for Ollama direct call).
-    if seg.sensitive_entities_image is None:
+    # Append image-detection metadata (latency only — no token counts for
+    # Ollama/PaddleOCR direct calls).
+    if seg.sensitive_entities_image is None or source_key not in existing:
         return
     usage = dict(seg.detection_token_usage) if seg.detection_token_usage else {}
     usage["image"] = {
+        "engine": source_key,
         "latency": round(time.perf_counter() - started, 3),
-        "entity_count": len(seg.sensitive_entities_image),
+        "entity_count": len(existing[source_key]),
         "detected_at": datetime.utcnow().isoformat() + "Z",
     }
     seg.detection_token_usage = usage
@@ -660,15 +764,9 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
     mode = get_current_pii_mode()
     image_enabled = get_image_detection_enabled()
 
-    # If image toggle is on, clear the image column for ALL segments of this
-    # document before re-detection — same pattern as the text-mode column
-    # clearing in ``_detect_and_persist_segments`` (single UPDATE, then loop).
-    if image_enabled:
-        db.session.execute(
-            update(DocumentSegment)
-            .where(DocumentSegment.document_id == document_id)
-            .values({DocumentSegment.sensitive_entities_image: None})
-        )
+    # Image column is no longer bulk-cleared — merge/remove per-engine-key
+    # happens inside ``_run_image_detection`` so results from multiple
+    # engines can coexist.
 
     # Strip token-usage records — text mode key + "image" key when enabled.
     for seg in segments:
@@ -699,7 +797,7 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
 
             # ---- Step 2: image detection (optional, orthogonal) -------------
             if image_enabled:
-                _run_image_detection(seg, tenant_id)
+                _run_image_detection(seg, tenant_id, mode=mode)
 
             updated += 1
             ent_count = len(ents) if ents else 0
@@ -1242,6 +1340,92 @@ class SensitiveRegexRuleApi(Resource):
         db.session.commit()
 
         return {"message": "Rule deleted successfully"}, 204
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/segments/clear-sensitive")
+class DatasetClearSensitiveApi(Resource):
+    @console_ns.doc("dataset_clear_sensitive")
+    @console_ns.doc(
+        description="Clear sensitive detection results for the current text mode and/or image engine.",
+        params={
+            "dataset_id": "Dataset ID",
+            "document_id": "Document ID",
+            "mode": "Text PII mode to clear (1=RaNER, 2=MP-4B, 3=MP-1.7B). If omitted, uses current setting.",
+            "engine": "Image engine key to clear (qwen2-vl or pp-ocrv6-medium). If omitted, uses current setting.",
+            "clear_image": "Whether to also clear image detection results (default true).",
+        },
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def delete(self, dataset_id: UUID, document_id: UUID):
+        """Remove sensitive entities produced by the active text mode and/or
+        image engine from every segment of this document.
+
+        Text-mode clearing: the column matching the active PII mode is set
+        to ``NULL`` for every segment.  Other modes' columns stay untouched.
+
+        Image-mode clearing: the dict key matching the active image engine is
+        deleted from ``sensitive_entities_image``.  Other engine keys stay.
+        If the resulting dict is empty the whole column is set to ``NULL``.
+        """
+        current_user, _ = current_account_with_tenant()
+
+        dataset_id_str = str(dataset_id)
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except services.errors.account.NoPermissionError as e:
+            raise Forbidden(str(e))
+
+        # Determine which text-mode column to clear.
+        mode = request.args.get("mode") or get_current_pii_mode()
+        if mode == "3":
+            text_col = DocumentSegment.sensitive_entities_memprivacy_17b
+        elif mode == "2":
+            text_col = DocumentSegment.sensitive_entities_memprivacy
+        else:
+            text_col = DocumentSegment.sensitive_entities
+
+        # Clear the text-mode column for all segments of this document.
+        db.session.execute(
+            update(DocumentSegment)
+            .where(DocumentSegment.document_id == document_id)
+            .values({text_col: None})
+        )
+
+        # Also clear the matching entry in detection_token_usage (per-mode key).
+        segments = db.session.execute(
+            select(DocumentSegment).where(DocumentSegment.document_id == document_id)
+        ).scalars().all()
+        for seg in segments:
+            usage = seg.detection_token_usage
+            if usage and mode in usage:
+                usage = dict(usage)
+                del usage[mode]
+                seg.detection_token_usage = usage or None
+
+        # Image-engine clearing (optional, on by default).
+        clear_image = request.args.get("clear_image", "true").lower() != "false"
+        if clear_image:
+            engine = request.args.get("engine") or get_image_detection_engine()
+            source_key = ENGINE_TO_SOURCE_KEY.get(engine, engine)
+
+            for seg in segments:
+                existing = _normalize_image_ents(seg.sensitive_entities_image)
+                if source_key in existing:
+                    del existing[source_key]
+                    seg.sensitive_entities_image = existing or None
+                usage = seg.detection_token_usage
+                if usage and usage.get("image", {}).get("engine") == source_key:
+                    usage = dict(usage)
+                    del usage["image"]
+                    seg.detection_token_usage = usage or None
+
+        db.session.commit()
+        return {"message": "Detection results cleared", "mode": mode}, 200
 
 
 @console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/segments/sensitive-entities")

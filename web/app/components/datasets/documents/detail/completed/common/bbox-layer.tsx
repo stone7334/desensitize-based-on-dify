@@ -2,6 +2,8 @@
 import type { FC, ReactNode } from 'react'
 import type { SensitiveEntity } from '@/models/datasets'
 import { useEffect, useMemo, useRef } from 'react'
+import { BboxEntitiesProvider } from '@/app/components/base/image-gallery/bbox-entities-context'
+import { bboxToPolygon, getEntityColor, uuidOf } from '@/app/components/base/image-gallery/bbox-utils'
 
 // ===========================================================================
 // 图片 bbox 覆盖层：
@@ -17,46 +19,6 @@ import { useEffect, useMemo, useRef } from 'react'
 
 type BboxMarkedImg = HTMLImageElement & { __bboxInjected?: boolean }
 
-const ENTITY_COLORS: Record<string, string> = {
-  人名: '#5b21b6',
-  组织机构: '#15803d',
-  地名: '#c2410c',
-  手机号码: '#1d4ed8',
-  身份证号: '#b91c1c',
-  银行卡号: '#be185d',
-  IP地址: '#0e7490',
-  邮箱: '#4338ca',
-  医疗健康: '#991b1b',
-  密码: '#1f2937',
-  验证码: '#7c2d12',
-  令牌: '#374151',
-  API密钥: '#581c87',
-  其他: '#78350f',
-}
-const DEFAULT_COLOR = '#78350f'
-
-function getColor(type: string): string {
-  return ENTITY_COLORS[type] ?? DEFAULT_COLOR
-}
-
-function normaliseImageUrl(input: string): string {
-  try {
-    const u = new URL(
-      input,
-      typeof window !== 'undefined' ? window.location.origin : 'http://localhost',
-    )
-    return u.pathname
-  }
-  catch {
-    return input.split('?')[0]
-  }
-}
-
-function uuidOf(input: string): string {
-  const m = /\/files\/([0-9a-fA-F-]{36})\//.exec(normaliseImageUrl(input))
-  return m ? m[1] : normaliseImageUrl(input)
-}
-
 type Props = {
   entities?: SensitiveEntity[]
   children: ReactNode
@@ -68,22 +30,16 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
 
   // uuid -> 带 bbox 的 entities[]（不包含 image_bbox 的直接丢，画不了）
   const bboxByUuid = useMemo(() => {
-    const map = new Map<string, { entity: SensitiveEntity, color: string }[]>()
+    const map = new Map<string, { entity: SensitiveEntity, color: string, polygon: number[][] }[]>()
     for (const e of entities ?? []) {
       if (!e.image_url)
         continue
-      if (!Array.isArray(e.image_bbox) || e.image_bbox.length !== 4)
-        continue
-      const [x1, y1, x2, y2] = e.image_bbox as [number, number, number, number]
-      // 整图兜底（后端过滤过，前端再保险一次）
-      if (x1 <= 0 && y1 <= 0 && x2 >= 999 && y2 >= 999)
-        continue
-      // 反直觉尺寸丢弃
-      if (x2 <= x1 || y2 <= y1)
+      const polygon = bboxToPolygon(e.image_bbox)
+      if (!polygon)
         continue
       const key = uuidOf(e.image_url)
       const arr = map.get(key) ?? []
-      arr.push({ entity: e, color: getColor(e.entity_type) })
+      arr.push({ entity: e, color: getEntityColor(e.entity_type), polygon })
       map.set(key, arr)
     }
     return map
@@ -142,34 +98,40 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
         const h = img.clientHeight
         if (w < 5 || h < 5)
           return
-        matches.forEach(({ entity, color }, i) => {
-          const [x1, y1, x2, y2] = entity.image_bbox as [
-            number,
-            number,
-            number,
-            number,
-          ]
-          const left = `${(x1 / 1000) * 100}%`
-          const top = `${(y1 / 1000) * 100}%`
-          const width = `${((x2 - x1) / 1000) * 100}%`
-          const height = `${((y2 - y1) / 1000) * 100}%`
-          const box = document.createElement('div')
-          box.className = `bbox bbox-${i}-${entity.entity_type}`
-          box.style.position = 'absolute'
-          box.style.left = left
-          box.style.top = top
-          box.style.width = width
-          box.style.height = height
-          box.style.border = `2px solid ${color}`
-          box.style.backgroundColor = `${color}22`
-          box.style.borderRadius = '3px'
-          box.style.boxSizing = 'border-box'
-          box.style.pointerEvents = 'none'
-          box.style.zIndex = '3'
-          box.title = `${entity.entity_type}${
+        matches.forEach(({ entity, color, polygon }, i) => {
+          // Use an SVG overlay with viewBox 0-1000 so polygon coordinates
+          // map directly to the normalised bbox values.  This correctly
+          // renders trapezoidal OCR quads (clip-path on a div can't draw
+          // a stroked polygon outline — it only clips the element).
+          const SVG_NS = 'http://www.w3.org/2000/svg'
+          const svg = document.createElementNS(SVG_NS, 'svg')
+          svg.setAttribute('class', `bbox bbox-${i}-${entity.entity_type}`)
+          svg.style.position = 'absolute'
+          svg.style.left = '0'
+          svg.style.top = '0'
+          svg.style.width = '100%'
+          svg.style.height = '100%'
+          svg.style.pointerEvents = 'none'
+          svg.style.zIndex = '3'
+          svg.setAttribute('viewBox', '0 0 1000 1000')
+          svg.setAttribute('preserveAspectRatio', 'none')
+
+          const poly = document.createElementNS(SVG_NS, 'polygon')
+          const points = polygon.map(p => `${p[0]},${p[1]}`).join(' ')
+          poly.setAttribute('points', points)
+          poly.setAttribute('fill', `${color}22`)
+          poly.setAttribute('stroke', color)
+          poly.setAttribute('stroke-width', '3')
+          poly.setAttribute('stroke-linejoin', 'round')
+          poly.setAttribute('vector-effect', 'non-scaling-stroke')
+          svg.appendChild(poly)
+
+          const title = document.createElementNS(SVG_NS, 'title')
+          title.textContent = `${entity.entity_type}${
             entity.prob != null ? ` · ${Math.round(entity.prob * 100)}%` : ''
           }`
-          host.appendChild(box)
+          svg.appendChild(title)
+          host.appendChild(svg)
         })
       }
 
@@ -251,15 +213,17 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
   }, [bboxByUuid])
 
   return (
-    <div
-      ref={wrapRef}
-      data-bbox-layer="y"
-      data-bbox-target-count={bboxByUuid.size}
-      className={className}
-      style={{ overflow: 'visible' }}
-    >
-      {children}
-    </div>
+    <BboxEntitiesProvider value={entities ?? null}>
+      <div
+        ref={wrapRef}
+        data-bbox-layer="y"
+        data-bbox-target-count={bboxByUuid.size}
+        className={className}
+        style={{ overflow: 'visible' }}
+      >
+        {children}
+      </div>
+    </BboxEntitiesProvider>
   )
 }
 

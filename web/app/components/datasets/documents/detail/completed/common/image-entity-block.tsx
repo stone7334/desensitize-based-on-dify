@@ -2,6 +2,7 @@
 import type { CSSProperties, FC } from 'react'
 import type { SensitiveEntity } from '@/models/datasets'
 import { useTranslation } from 'react-i18next'
+import { bboxToAABB, uuidOf } from '@/app/components/base/image-gallery/bbox-utils'
 
 /**
  * 敏感信息类型配色 — 保持跟 NerHighlightText 一致。
@@ -44,6 +45,7 @@ function getEntityConfig(type: string): EntityConfig {
 export const EntityCard: FC<{ entity: SensitiveEntity }> = ({ entity }) => {
   const { t } = useTranslation('datasetDocuments')
   const cfg = getEntityConfig(entity.entity_type)
+  const aabb = bboxToAABB(entity.image_bbox)
   return (
     <div
       className="flex items-center gap-2 rounded-md border border-components-panel-border bg-background-body px-2 py-1 text-xs"
@@ -53,13 +55,13 @@ export const EntityCard: FC<{ entity: SensitiveEntity }> = ({ entity }) => {
         {t(cfg.labelKey)}
       </span>
       <span className="font-mono break-all text-text-secondary">{entity.entity_text}</span>
-      {entity.image_bbox && (
+      {aabb && (
         <span
           className="shrink-0 font-mono text-[11px] whitespace-nowrap text-text-tertiary"
           title="bbox [x1, y1, x2, y2] (0-1000)"
         >
           [
-          {entity.image_bbox.map(n => Math.round(n)).join(', ')}
+          {aabb.map(n => Math.round(n)).join(', ')}
           ]
         </span>
       )}
@@ -121,15 +123,6 @@ export const ImageEntityBlock: FC<{ block: ImageBlockEntities }> = ({ block }) =
 // 工具：把一个分段的 sensitive_entities 数组按 image_uuid 分组
 // 每个分组对应 markdown 里的一张图片
 // ===========================================================================
-function normaliseImageUrl(input: string): string {
-  try {
-    const u = new URL(input, typeof window !== 'undefined' ? window.location.origin : 'http://localhost')
-    return u.pathname // "/files/{uuid}/file-preview"
-  }
-  catch {
-    return input.split('?')[0]
-  }
-}
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function groupImageEntities(entities: SensitiveEntity[]): ImageBlockEntities[] {
@@ -137,10 +130,8 @@ export function groupImageEntities(entities: SensitiveEntity[]): ImageBlockEntit
   for (const e of entities) {
     if (!e.image_url)
       continue
-    const path = normaliseImageUrl(e.image_url)
-    // 从 /files/{uuid}/file-preview 里扒 uuid 作为分组 key
-    const m = /\/files\/([0-9a-f-]{36})\//i.exec(path)
-    const key = m ? m[1] : path
+    // uuidOf：从 /files/{uuid}/file-preview 里扒 uuid 作为分组 key，扒不到用归一化 pathname
+    const key = uuidOf(e.image_url)
     let blk = map.get(key)
     if (!blk) {
       blk = { imageUuid: key, rawSrc: e.image_url, entities: [] }

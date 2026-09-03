@@ -4,6 +4,7 @@ import { cn } from '@langgenius/dify-ui/cn'
 import * as React from 'react'
 import { useState } from 'react'
 import ImagePreview from '@/app/components/base/image-uploader/image-preview'
+import { useBboxEntities } from './bbox-entities-context'
 import s from './style.module.css'
 
 type Props = {
@@ -32,6 +33,7 @@ const ImageGallery: FC<Props> = ({
   srcs,
 }) => {
   const [imagePreviewUrl, setImagePreviewUrl] = useState('')
+  const entities = useBboxEntities()
 
   const imgNum = srcs.length
   const imgStyle = getWidthStyle(imgNum)
@@ -59,6 +61,7 @@ const ImageGallery: FC<Props> = ({
             url={imagePreviewUrl}
             onCancel={() => setImagePreviewUrl('')}
             title=""
+            entities={entities ?? undefined}
           />
         )
       }

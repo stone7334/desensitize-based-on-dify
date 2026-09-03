@@ -52,10 +52,10 @@ def _resolve_sensitive_entities(segment_dict: dict, mode: str) -> dict:
     **and merge** image-detection results from ``sensitive_entities_image``.
 
     The text-mode columns are still selected by PII mode (1→RaNER, 2→MP-4B,
-    3→MP-1.7B).  On top of that, any image entities produced by Qwen2-VL
-    (written to ``sensitive_entities_image`` whenever the toggle is enabled)
-    are appended.  The frontend distinguishes the two via ``source`` /
-    ``start`` fields and renders them differently.
+    3→MP-1.7B).  Image entities are read from ``sensitive_entities_image``
+    (a dict keyed by source engine) — only the entry matching the **currently
+    selected** image-detection engine is appended, so the frontend never sees
+    entities from a different engine than the one the user picked.
     """
     if mode == "3":
         text_ents = segment_dict.get("sensitive_entities_memprivacy_17b") or []
@@ -64,7 +64,15 @@ def _resolve_sensitive_entities(segment_dict: dict, mode: str) -> dict:
     else:
         text_ents = segment_dict.get("sensitive_entities") or []
 
-    image_ents = segment_dict.get("sensitive_entities_image") or []
+    # Read image entities for the currently selected engine only.
+    from controllers.console.raner.ner import ENGINE_TO_SOURCE_KEY, get_image_detection_engine
+    engine = get_image_detection_engine()
+    source_key = ENGINE_TO_SOURCE_KEY.get(engine, engine)
+    raw_image = segment_dict.get("sensitive_entities_image")
+    image_ents: list = []
+    if isinstance(raw_image, dict):
+        image_ents = raw_image.get(source_key) or []
+
     if image_ents:
         segment_dict["sensitive_entities"] = text_ents + image_ents
     else:

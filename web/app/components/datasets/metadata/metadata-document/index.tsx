@@ -1,14 +1,26 @@
 'use client'
 import type { FC } from 'react'
 import type { FullDocumentDetail } from '@/models/datasets'
+import {
+  AlertDialog,
+  AlertDialogActions,
+  AlertDialogCancelButton,
+  AlertDialogConfirmButton,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from '@langgenius/dify-ui/alert-dialog'
 import { Button } from '@langgenius/dify-ui/button'
 import { cn } from '@langgenius/dify-ui/cn'
+import { toast } from '@langgenius/dify-ui/toast'
 import { RiEditLine } from '@remixicon/react'
+import { useQueryClient } from '@tanstack/react-query'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
 import SensitiveEntityList from '@/app/components/datasets/documents/detail/components/sensitive-entity-list'
-import { fetchCurrentPiiMode } from '@/service/knowledge/ner'
+import { clearDetectionResults, fetchCurrentImageDetectEngine, fetchCurrentPiiMode } from '@/service/knowledge/ner'
+import { useSegmentListKey } from '@/service/knowledge/use-segment'
 import { useSensitiveDetectionSelector } from '../../documents/detail/hooks/sensitive-detection-context'
 import useMetadataDocument from '../hooks/use-metadata-document'
 import InfoGroup from './info-group'
@@ -21,6 +33,12 @@ const MODE_LABELS: Record<string, string> = {
   1: '正则+RANER模型',
   2: 'Qwen3-4B-MemPrivacy-4B-RL',
   3: 'Qwen3-1.7B-MemPrivacy-1.7B-RL',
+}
+
+// Image detection engine display names
+const IMAGE_ENGINE_LABELS: Record<string, string> = {
+  vl: 'Qwen2-VL-2B',
+  ocr: 'PP-OCRv6-medium + 文本检测',
 }
 
 type Props = {
@@ -46,13 +64,16 @@ const MetadataDocument: FC<Props> = ({
   const detectProgressCurrent = useSensitiveDetectionSelector(s => s.detectProgressCurrent)
   const detectProgressTotal = useSensitiveDetectionSelector(s => s.detectProgressTotal)
   const [currentMode, setCurrentMode] = React.useState<string>('1')
+  const [imageEngine, setImageEngine] = React.useState<string>('vl')
 
-  // Fetch current PII detection mode on mount
+  // Fetch current PII detection mode + image detect engine on mount
   React.useEffect(() => {
     fetchCurrentPiiMode().then(setCurrentMode)
+    fetchCurrentImageDetectEngine().then(setImageEngine)
   }, [])
 
   const modeLabel = MODE_LABELS[currentMode] || MODE_LABELS['1']
+  const imageEngineLabel = IMAGE_ENGINE_LABELS[imageEngine] || IMAGE_ENGINE_LABELS.vl
 
   const handleStartDetection = React.useCallback(() => {
     runDetection()
@@ -61,6 +82,27 @@ const MetadataDocument: FC<Props> = ({
   const handleDetectAndSave = React.useCallback(() => {
     runDetectionAndSave(datasetId, documentId)
   }, [runDetectionAndSave, datasetId, documentId])
+
+  const queryClient = useQueryClient()
+  const [confirmClearOpen, setConfirmClearOpen] = React.useState(false)
+  const [clearing, setClearing] = React.useState(false)
+  const handleClearResults = React.useCallback(async () => {
+    if (clearing)
+      return
+    setClearing(true)
+    try {
+      await clearDetectionResults(datasetId, documentId)
+      await queryClient.invalidateQueries({ queryKey: useSegmentListKey })
+      setConfirmClearOpen(false)
+      toast.success(t('metadata.sensitiveDetection.clearSuccess', { ns: 'dataset' }))
+    }
+    catch {
+      toast.error(t('metadata.sensitiveDetection.clearError', { ns: 'dataset' }))
+    }
+    finally {
+      setClearing(false)
+    }
+  }, [clearing, datasetId, documentId, queryClient, t])
 
   const {
     embeddingAvailable,
@@ -137,13 +179,21 @@ const MetadataDocument: FC<Props> = ({
       {/* Sensitive info detection panel */}
       <div className="pl-2">
         <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
+          {/* Text detection row */}
           <div className="flex items-center justify-between">
-            <div className="text-xs/5 font-semibold text-text-secondary">{t('metadata.sensitiveDetection.title', { ns: 'dataset' })}</div>
+            <div className="text-xs/5 font-semibold text-text-secondary">文本敏感信息检测</div>
             <span className="rounded bg-black/5 px-1.5 py-0.5 system-xs-medium text-text-tertiary">
               {modeLabel}
             </span>
           </div>
-          <div className="mt-1 system-xs-regular text-text-tertiary">{t('metadata.sensitiveDetection.description', { ns: 'dataset' })}</div>
+          {/* Image detection row */}
+          <div className="mt-2 flex items-center justify-between">
+            <div className="text-xs/5 font-semibold text-text-secondary">图像敏感信息检测</div>
+            <span className="rounded bg-black/5 px-1.5 py-0.5 system-xs-medium text-text-tertiary">
+              {imageEngineLabel}
+            </span>
+          </div>
+          <div className="mt-2 system-xs-regular text-text-tertiary">{t('metadata.sensitiveDetection.description', { ns: 'dataset' })}</div>
           <div className="mt-2 flex items-center space-x-2">
             <Button variant="primary" size="small" onClick={handleStartDetection} disabled={isDetecting || isSaving} loading={isDetecting}>
               <div>{isDetecting ? t('metadata.sensitiveDetection.detecting', { ns: 'dataset' }) : t('metadata.sensitiveDetection.start', { ns: 'dataset' })}</div>
@@ -151,17 +201,20 @@ const MetadataDocument: FC<Props> = ({
             <Button variant="primary" size="small" onClick={handleDetectAndSave} disabled={isDetecting || isSaving} loading={isSaving}>
               <div>{t('metadata.sensitiveDetection.detectAndSave', { ns: 'dataset' })}</div>
             </Button>
-            {isDetecting && detectProgressTotal > 0 && (
-              <div className="system-xs-medium text-text-tertiary">
-                {t('metadata.sensitiveDetection.progressDetecting', { ns: 'dataset', current: detectProgressCurrent, total: detectProgressTotal })}
-              </div>
-            )}
-            {isSaving && saveProgressTotal > 0 && (
-              <div className="system-xs-medium text-text-tertiary">
-                {t('metadata.sensitiveDetection.progressSaving', { ns: 'dataset', current: saveProgressCurrent, total: saveProgressTotal })}
-              </div>
-            )}
+            <Button variant="primary" size="small" onClick={() => setConfirmClearOpen(true)} disabled={isDetecting || isSaving}>
+              <div>{t('metadata.sensitiveDetection.clear', { ns: 'dataset' })}</div>
+            </Button>
           </div>
+          {(isDetecting && detectProgressTotal > 0) && (
+            <div className="mt-1 system-xs-medium text-text-tertiary">
+              {t('metadata.sensitiveDetection.progressDetecting', { ns: 'dataset', current: detectProgressCurrent, total: detectProgressTotal })}
+            </div>
+          )}
+          {(isSaving && saveProgressTotal > 0) && (
+            <div className="mt-1 system-xs-medium text-text-tertiary">
+              {t('metadata.sensitiveDetection.progressSaving', { ns: 'dataset', current: saveProgressCurrent, total: saveProgressTotal })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -193,6 +246,31 @@ const MetadataDocument: FC<Props> = ({
         list={technicalParameters}
         dataSetId={datasetId}
       />
+
+      {/* Confirm-clear dialog */}
+      <AlertDialog
+        open={confirmClearOpen}
+        onOpenChange={open => !open && setConfirmClearOpen(false)}
+      >
+        <AlertDialogContent>
+          <div className="flex flex-col gap-2 px-6 pt-6 pb-4">
+            <AlertDialogTitle className="w-full truncate title-2xl-semi-bold text-text-primary">
+              {t('metadata.sensitiveDetection.clearConfirmTitle', { ns: 'dataset' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-sm text-text-tertiary">
+              {t('metadata.sensitiveDetection.clearConfirmDesc', { ns: 'dataset' })}
+            </AlertDialogDescription>
+          </div>
+          <AlertDialogActions>
+            <AlertDialogCancelButton>
+              {t('operation.cancel', { ns: 'common' })}
+            </AlertDialogCancelButton>
+            <AlertDialogConfirmButton onClick={handleClearResults}>
+              {t('metadata.sensitiveDetection.clear', { ns: 'dataset' })}
+            </AlertDialogConfirmButton>
+          </AlertDialogActions>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
