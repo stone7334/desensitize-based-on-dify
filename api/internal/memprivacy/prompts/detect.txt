@@ -85,32 +85,32 @@ JSON Field Explanation:
 ## Example (One-Shot)
 **Input Text:**
 User's Real Name: Zhang San
-Current Input Dialogue: {{
+Current Input Dialogue: {
     "role": "user",
     "content": "Hello, my name is Zhang San, and my mobile number is 13800138000. I've been having insomnia recently, and the doctor diagnosed me with mild depression. Here is a photo of my prescription. Also, I just received a verification code 89757, please fill it in for me. By the way, I like spicy food and I speak quite directly."
-}}
+}
 **Output:**
 [
-  {{
+  {
     "original_text": "Zhang San",
     "privacy_type": "Real Name",
     "privacy_level": "PL2"
-  }},
-  {{
+  },
+  {
     "original_text": "13800138000",
     "privacy_type": "Phone Number",
     "privacy_level": "PL2"
-  }},
-  {{
+  },
+  {
     "original_text": "mild depression",
     "privacy_type": "Medical Health",
     "privacy_level": "PL3"
-  }},
-  {{
+  },
+  {
     "original_text": "89757",
     "privacy_type": "Verification Code",
     "privacy_level": "PL4"
-  }}
+  }
 ]
 (Note: PL1 information like "like spicy food" and "speak directly" was ignored)
 ---

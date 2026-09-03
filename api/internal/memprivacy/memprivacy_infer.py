@@ -34,6 +34,13 @@ Key invariants & gotchas
   array, but there is no structured-output / schema enforcement layer. The
   raw text is parsed with ``json_repair`` to be robust against stray
   characters, extra commas, or trailing non-JSON content.
+- **Editable prompt file**: the prompt lives in ``prompts/detect.txt`` and is
+  re-read from disk on every call (no in-memory cache), so console edits
+  take effect immediately without a restart. Placeholders ``{real_name}``
+  and ``{input_dialogue_content}`` are filled with plain ``str.replace`` —
+  never ``str.format`` — so arbitrary braces/JSON examples in the template
+  are safe. ``prompts/detect.default.txt`` is the factory backup powering
+  the console "reset to default" action and is never written at runtime.
 """
 
 import json
@@ -75,6 +82,87 @@ _MODE_LABELS = {
 
 # Directory holding prompt template files (shipped with this module).
 _PROMPT_DIR = Path(__file__).parent / "prompts"
+_PROMPT_FILE = _PROMPT_DIR / "detect.txt"
+_DEFAULT_PROMPT_FILE = _PROMPT_DIR / "detect.default.txt"
+
+# Placeholders substituted at runtime. Kept as plain string tokens (filled
+# with str.replace, not str.format) so the template can contain arbitrary
+# braces / JSON examples without escaping.
+_PLACEHOLDER_REAL_NAME = "{real_name}"
+_PLACEHOLDER_DIALOGUE = "{input_dialogue_content}"
+
+
+def _load_prompt_template() -> str:
+    """Read the live prompt template from disk (re-read on every call)."""
+    return _PROMPT_FILE.read_text(encoding="utf-8")
+
+
+def get_detection_prompt_files() -> tuple[str, str]:
+    """Return ``(current, default)`` prompt texts for the console API.
+
+    ``current`` is the live ``detect.txt`` used by :func:`_build_prompt_messages`;
+    ``default`` is the factory backup ``detect.default.txt`` backing the
+    console "reset to default" action. Both read fresh from disk.
+
+    Raises:
+        OSError: when either prompt file is missing/unreadable; the console
+            controller translates this into a 404 response.
+    """
+    current = _PROMPT_FILE.read_text(encoding="utf-8")
+    default = _DEFAULT_PROMPT_FILE.read_text(encoding="utf-8")
+    return current.strip(), default.strip()
+
+
+def save_detection_prompt_file(content: str) -> None:
+    """Persist an edited detection prompt back to ``detect.txt``.
+
+    Direct overwrite; :func:`_load_prompt_template` re-reads the file on
+    every call, so a saved prompt takes effect without a process restart.
+    The caller (console controller) validates ``content`` (non-empty, length
+    cap, both placeholders present) before invoking this.
+    """
+    _PROMPT_FILE.write_text(content, encoding="utf-8")
+
+
+def _build_prompt_messages(text: str) -> list:
+    """Build the prompt messages for MemPrivacy following the official reference.
+
+    The prompt template (``prompts/detect.txt``, synced with
+    MemTensor/MemPrivacy ``src/prompts/extract_privacy.txt``) carries two
+    placeholders:
+
+    - ``{real_name}`` — the user's verified real full name, used by the
+      model to decide whether a name in the dialogue is the user's own
+      (tagged ``Real Name``) or a third party's (tagged
+      ``Third-Party Identifiable Info``).
+    - ``{input_dialogue_content}`` — the dialogue text, JSON-serialised so
+      the model sees a clear boundary between instructions and data.
+
+    The official reference implementation (MemTensor/MemPrivacy README and
+    ``src/`` writer function) concatenates ``system_prompt + query`` and
+    sends the result as a **single user message** — the Qwen3 chat template
+    handles the system-role assignment internally via its embedded system
+    template. We mirror that exactly to maximise model compatibility and
+    avoid double-processing of system instructions.
+
+    Placeholders are filled with ``str.replace`` (not ``str.format``), so
+    braces in the template's JSON examples need no escaping.
+    """
+    template = _load_prompt_template()
+    dialogue_content = json.dumps(
+        {"role": "user", "content": text},
+        ensure_ascii=False,
+        indent=2,
+    )
+    full_prompt = (
+        template
+        .replace(_PLACEHOLDER_REAL_NAME, "用户")
+        .replace(_PLACEHOLDER_DIALOGUE, dialogue_content)
+    )
+    return [
+        UserPromptMessage(content=full_prompt),
+    ]
+
 
 # MemPrivacy English privacy_type labels -> Chinese display names.
 # Mirrors the ENTITY_TYPE_MAP pattern in raner_infer.py so the frontend
@@ -120,54 +208,6 @@ PRIVACY_TYPE_MAP = {
     "Identity Background": "身份背景",
     "Relationship Info": "关系信息",
 }
-
-# Prompt template (cached on first load).
-_prompt_template: str | None = None
-
-
-def _get_prompt_template() -> str:
-    """Load the system prompt template from the prompts/ directory (cached)."""
-    global _prompt_template
-    if _prompt_template is None:
-        template_path = _PROMPT_DIR / "detect.txt"
-        _prompt_template = template_path.read_text(encoding="utf-8")
-    return _prompt_template
-
-
-def _build_prompt_messages(text: str) -> list:
-    """Build the prompt messages for MemPrivacy following the official reference.
-
-    The official prompt template (from ``prompts/detect.txt``, synced with
-    MemTensor/MemPrivacy ``src/prompts/extract_privacy.txt``) carries two
-    placeholders:
-
-    - ``{real_name}`` — the user's verified real full name, used by the
-      model to decide whether a name in the dialogue is the user's own
-      (tagged ``Real Name``) or a third party's (tagged
-      ``Third-Party Identifiable Info``).
-    - ``{input_dialogue_content}`` — the dialogue text, JSON-serialised so
-      the model sees a clear boundary between instructions and data.
-
-    The official reference implementation (MemTensor/MemPrivacy README and
-    ``src/`` writer function) concatenates ``system_prompt + query`` and
-    sends the result as a **single user message** — the Qwen3 chat template
-    handles the system-role assignment internally via its embedded system
-    template. We mirror that exactly to maximise model compatibility and
-    avoid double-processing of system instructions.
-    """
-    template = _get_prompt_template()
-    dialogue_content = json.dumps(
-        {"role": "user", "content": text},
-        ensure_ascii=False,
-        indent=2,
-    )
-    full_prompt = template.format(
-        real_name="用户",
-        input_dialogue_content=dialogue_content,
-    )
-    return [
-        UserPromptMessage(content=full_prompt),
-    ]
 
 
 def _strip_think_block(content: str) -> str:

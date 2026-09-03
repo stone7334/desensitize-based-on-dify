@@ -28,8 +28,21 @@ from graphon.model_runtime.errors.invoke import (
     InvokeAuthorizationError,
     InvokeServerUnavailableError,
 )
-from internal.memprivacy.memprivacy_infer import apply_segment_token_usage, record_failed_segment_usage
-from internal.qwen_vl.qwen_vl_infer import detect_image_sensitive_entities
+from internal.memprivacy.memprivacy_infer import (
+    apply_segment_token_usage,
+    record_failed_segment_usage,
+)
+from internal.memprivacy.memprivacy_infer import (
+    get_detection_prompt_files as get_memprivacy_prompt_files,
+)
+from internal.memprivacy.memprivacy_infer import (
+    save_detection_prompt_file as save_memprivacy_prompt_file,
+)
+from internal.qwen_vl.qwen_vl_infer import (
+    detect_image_sensitive_entities,
+    get_detection_prompt_files,
+    save_detection_prompt_file,
+)
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import Document, DocumentSegment
 from models.enums import SegmentStatus
@@ -910,6 +923,148 @@ class CodeDictionaryApi(Resource):
             "code_type": code_type,
             "code_name": code_name,
         }, 200
+
+
+@console_ns.route("/inner/raner/vl-prompt")
+class VlPromptApi(Resource):
+    """Read/write the Qwen2-VL image-detection prompt file (``detect.txt``).
+
+    The prompt lives on disk (``api/internal/qwen_vl/prompts/detect.txt``)
+    and ``_load_prompt()`` re-reads it on every inference call, so saving
+    here takes effect immediately without a restart. The factory default is
+    backed up in ``detect.default.txt`` (created at development time, never
+    written at runtime) and powers the console "reset to default" action.
+    """
+
+    MAX_PROMPT_LENGTH = 20000
+
+    @console_ns.doc("get_vl_prompt")
+    @console_ns.doc(description="Get the current and default image-detection prompt")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        """Return the live prompt, the factory default, and whether customized."""
+        try:
+            current, default = get_detection_prompt_files()
+        except OSError:
+            return {"error": "Prompt file is missing or unreadable"}, 404
+
+        return {
+            "content": current,
+            "default_content": default,
+            "is_custom": current != default,
+        }, 200
+
+    @console_ns.doc("save_vl_prompt")
+    @console_ns.doc(description="Save an edited image-detection prompt to detect.txt")
+    @console_ns.expect(
+        console_ns.model(
+            "SaveVlPromptRequest",
+            {
+                "content": fields.String(
+                    required=True,
+                    description="Full prompt text to persist (non-empty, <= 20000 chars)",
+                ),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self):
+        """Persist the edited prompt back to ``detect.txt`` (immediate effect)."""
+        data = request.json or {}
+        content = (data.get("content") or "").strip()
+
+        if not content:
+            return {"error": "content is required"}, 400
+        if len(content) > self.MAX_PROMPT_LENGTH:
+            return {"error": f"content exceeds {self.MAX_PROMPT_LENGTH} characters"}, 400
+
+        try:
+            save_detection_prompt_file(content)
+        except OSError:
+            return {"error": "Prompt file is not writable"}, 500
+
+        return {"success": True}, 200
+
+
+@console_ns.route("/inner/raner/memprivacy-prompt")
+class MemprivacyPromptApi(Resource):
+    """Read/write the MemPrivacy text-detection prompt file (``detect.txt``).
+
+    Mirrors :class:`VlPromptApi`: the prompt lives on disk under
+    ``api/internal/memprivacy/prompts/`` and is re-read on every inference
+    call (module-level cache was removed), so saving here takes effect
+    immediately. The template is shared by PII modes 2 (4B) and 3 (1.7B) —
+    only the model weights differ.
+
+    Unlike the VL prompt, this template carries two runtime placeholders
+    (``{real_name}``, ``{input_dialogue_content}``) that MUST survive edits;
+    POST rejects content missing either placeholder.
+    """
+
+    MAX_PROMPT_LENGTH = 20000
+    REQUIRED_PLACEHOLDERS = ("{real_name}", "{input_dialogue_content}")
+
+    @console_ns.doc("get_memprivacy_prompt")
+    @console_ns.doc(description="Get the current and default MemPrivacy detection prompt")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        """Return the live prompt, the factory default, and whether customized."""
+        try:
+            current, default = get_memprivacy_prompt_files()
+        except OSError:
+            return {"error": "Prompt file is missing or unreadable"}, 404
+
+        return {
+            "content": current,
+            "default_content": default,
+            "is_custom": current != default,
+        }, 200
+
+    @console_ns.doc("save_memprivacy_prompt")
+    @console_ns.doc(description="Save an edited MemPrivacy detection prompt to detect.txt")
+    @console_ns.expect(
+        console_ns.model(
+            "SaveMemprivacyPromptRequest",
+            {
+                "content": fields.String(
+                    required=True,
+                    description=(
+                        "Full prompt text to persist (non-empty, <= 20000 chars, "
+                        "must contain {real_name} and {input_dialogue_content})"
+                    ),
+                ),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self):
+        """Persist the edited prompt back to ``detect.txt`` (immediate effect)."""
+        data = request.json or {}
+        content = (data.get("content") or "").strip()
+
+        if not content:
+            return {"error": "content is required"}, 400
+        if len(content) > self.MAX_PROMPT_LENGTH:
+            return {"error": f"content exceeds {self.MAX_PROMPT_LENGTH} characters"}, 400
+
+        missing = [ph for ph in self.REQUIRED_PLACEHOLDERS if ph not in content]
+        if missing:
+            return {"error": f"missing required placeholder(s): {', '.join(missing)}"}, 400
+
+        try:
+            save_memprivacy_prompt_file(content)
+        except OSError:
+            return {"error": "Prompt file is not writable"}, 500
+
+        return {"success": True}, 200
 
 
 @console_ns.route("/inner/raner/sensitive-regex-rules")

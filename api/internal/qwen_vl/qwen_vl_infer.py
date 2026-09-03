@@ -56,6 +56,8 @@ _DEFAULT_TIMEOUT = 180  # seconds — Qwen2-VL-2B on CPU is slow
 
 # Directory holding prompt templates.
 _PROMPT_DIR = Path(__file__).parent / "prompts"
+_PROMPT_FILE = _PROMPT_DIR / "detect.txt"
+_DEFAULT_PROMPT_FILE = _PROMPT_DIR / "detect.default.txt"
 
 
 class ImageEntity(TypedDict, total=False):
@@ -140,12 +142,40 @@ def _get_vl_options() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def _load_prompt() -> str:
-    prompt_path = _PROMPT_DIR / "detect.txt"
+    prompt_path = _PROMPT_FILE
     try:
         return prompt_path.read_text(encoding="utf-8").strip()
     except OSError:
         _logger.warning("Qwen2-VL prompt file missing at %s; using inline fallback", prompt_path)
         return "检测这张图片中的敏感个人信息或企业机密内容，返回严格 JSON。"
+
+
+def get_detection_prompt_files() -> tuple[str, str]:
+    """Return ``(current, default)`` prompt texts for the console API.
+
+    ``current`` is the live ``detect.txt`` used by :func:`_load_prompt`;
+    ``default`` is the factory backup ``detect.default.txt`` backing the
+    console "reset to default" action. Both read fresh from disk so callers
+    always observe the latest saved state.
+
+    Raises:
+        OSError: when either prompt file is missing/unreadable; the console
+            controller translates this into a 404 response.
+    """
+    current = _PROMPT_FILE.read_text(encoding="utf-8")
+    default = _DEFAULT_PROMPT_FILE.read_text(encoding="utf-8")
+    return current.strip(), default.strip()
+
+
+def save_detection_prompt_file(content: str) -> None:
+    """Persist an edited detection prompt back to ``detect.txt``.
+
+    Direct overwrite; :func:`_load_prompt` re-reads the file on every
+    inference call, so a saved prompt takes effect without a process
+    restart. The caller (console controller) is responsible for validating
+    ``content`` (non-empty, length cap) before invoking this.
+    """
+    _PROMPT_FILE.write_text(content, encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------

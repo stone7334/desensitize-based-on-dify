@@ -135,6 +135,28 @@ export function savePiIDetectionMode(data: SavePIIDetectionModeRequest): Promise
   return post<SavePIIDetectionModeResponse>('/inner/raner/code-dictionary', { body: data })
 }
 
+export type VlPromptResponse = {
+  content: string
+  default_content: string
+  is_custom: boolean
+}
+
+export function fetchVlPrompt(): Promise<VlPromptResponse> {
+  return get<VlPromptResponse>('/inner/raner/vl-prompt')
+}
+
+export function saveVlPrompt(content: string): Promise<{ success: boolean }> {
+  return post<{ success: boolean }>('/inner/raner/vl-prompt', { body: { content } })
+}
+
+export function fetchMemprivacyPrompt(): Promise<VlPromptResponse> {
+  return get<VlPromptResponse>('/inner/raner/memprivacy-prompt')
+}
+
+export function saveMemprivacyPrompt(content: string): Promise<{ success: boolean }> {
+  return post<{ success: boolean }>('/inner/raner/memprivacy-prompt', { body: { content } })
+}
+
 /**
  * Fetch the current PII detection mode from code_dictionary table.
  * Returns '1' for RaNER+regex mode, '2' for MemPrivacy mode.
