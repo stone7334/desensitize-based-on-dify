@@ -3,13 +3,25 @@ import type { FC, ReactNode } from 'react'
 import type { SensitiveEntity } from '@/models/datasets'
 import { useEffect, useMemo, useRef } from 'react'
 import { BboxEntitiesProvider } from '@/app/components/base/image-gallery/bbox-entities-context'
-import { bboxToPolygon, getEntityColor, uuidOf } from '@/app/components/base/image-gallery/bbox-utils'
+import {
+  bboxToPolygon,
+  getEntityColor,
+  pickMaskRects,
+  useMaskMode,
+  uuidOf,
+} from '@/app/components/base/image-gallery/bbox-utils'
 
 // ===========================================================================
 // 图片 bbox 覆盖层：
 //   不参与 Markdown renderer 的 customComponents，而是在普通 Markdown 输出
 //   的图片 DOM 渲染完成后，用原生 DOM 操作把每张 <img> 包进一个 relative 容
 //   器，再按 entity.image_bbox 的 0-1000 归一化坐标叠彩色矩形。
+//
+// 遮盖方式（数据字典 imgmaskmode，与「图像检测模型设置」页共用同一配置，
+// 经 bbox-utils 的 useMaskMode / pickMaskRects 共享，与大图预览口径一致）：
+//   - highlight（默认）：彩色描边高亮框（现有逻辑，保持不变）
+//   - blackout：纯黑方块遮盖 —— 优先按 entity.image_char_bboxes 逐字画黑块
+//     （身份证号只遮最后 4 位，实验阶段规则），无逐字数据时回退整框填黑
 //
 // 用法：
 //   <BboxLayer entities={sensitive_entities}>
@@ -27,10 +39,12 @@ type Props = {
 
 export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
   const wrapRef = useRef<HTMLDivElement>(null)
+  // 遮盖方式：默认 highlight（与设置页字典读取失败/为空时的行为一致）
+  const maskMode = useMaskMode()
 
   // uuid -> 带 bbox 的 entities[]（不包含 image_bbox 的直接丢，画不了）
   const bboxByUuid = useMemo(() => {
-    const map = new Map<string, { entity: SensitiveEntity, color: string, polygon: number[][] }[]>()
+    const map = new Map<string, { entity: SensitiveEntity, color: string, polygon: number[][], maskRects: [number, number, number, number][] | null }[]>()
     for (const e of entities ?? []) {
       if (!e.image_url)
         continue
@@ -39,7 +53,7 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
         continue
       const key = uuidOf(e.image_url)
       const arr = map.get(key) ?? []
-      arr.push({ entity: e, color: getEntityColor(e.entity_type), polygon })
+      arr.push({ entity: e, color: getEntityColor(e.entity_type), polygon, maskRects: pickMaskRects(e) })
       map.set(key, arr)
     }
     return map
@@ -122,7 +136,7 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
         // 强制 host 尺寸 = img 实际渲染尺寸，不受 flex 容器 / inline-block 行高影响
         host.style.width = `${w}px`
         host.style.height = `${h}px`
-        matches.forEach(({ entity, color, polygon }, i) => {
+        matches.forEach(({ entity, color, polygon, maskRects }, i) => {
           // Use an SVG overlay with viewBox 0-1000 so polygon coordinates
           // map directly to the normalised bbox values.  This correctly
           // renders trapezoidal OCR quads (clip-path on a div can't draw
@@ -140,15 +154,41 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
           svg.setAttribute('viewBox', '0 0 1000 1000')
           svg.setAttribute('preserveAspectRatio', 'none')
 
-          const poly = document.createElementNS(SVG_NS, 'polygon')
-          const points = polygon.map(p => `${p[0]},${p[1]}`).join(' ')
-          poly.setAttribute('points', points)
-          poly.setAttribute('fill', `${color}22`)
-          poly.setAttribute('stroke', color)
-          poly.setAttribute('stroke-width', '3')
-          poly.setAttribute('stroke-linejoin', 'round')
-          poly.setAttribute('vector-effect', 'non-scaling-stroke')
-          svg.appendChild(poly)
+          if (maskMode === 'blackout') {
+            // 「黑色方块遮盖」：逐字画纯黑方块（无描边）。
+            // 无逐字数据（VL 引擎 / OCR 对齐失败）时回退整个 bbox 填黑，
+            // 保证遮盖效果不丢失；bboxToPolygon 已过滤 VL 的整图大框。
+            if (maskRects && maskRects.length > 0) {
+              for (const [x1, y1, x2, y2] of maskRects) {
+                const rect = document.createElementNS(SVG_NS, 'rect')
+                rect.setAttribute('x', `${x1}`)
+                rect.setAttribute('y', `${y1}`)
+                rect.setAttribute('width', `${x2 - x1}`)
+                rect.setAttribute('height', `${y2 - y1}`)
+                rect.setAttribute('fill', '#000')
+                svg.appendChild(rect)
+              }
+            }
+            else {
+              const poly = document.createElementNS(SVG_NS, 'polygon')
+              const points = polygon.map(p => `${p[0]},${p[1]}`).join(' ')
+              poly.setAttribute('points', points)
+              poly.setAttribute('fill', '#000')
+              svg.appendChild(poly)
+            }
+          }
+          else {
+            // 「文本框高亮标识」：现有高亮描边逻辑，保持不变。
+            const poly = document.createElementNS(SVG_NS, 'polygon')
+            const points = polygon.map(p => `${p[0]},${p[1]}`).join(' ')
+            poly.setAttribute('points', points)
+            poly.setAttribute('fill', `${color}22`)
+            poly.setAttribute('stroke', color)
+            poly.setAttribute('stroke-width', '3')
+            poly.setAttribute('stroke-linejoin', 'round')
+            poly.setAttribute('vector-effect', 'non-scaling-stroke')
+            svg.appendChild(poly)
+          }
 
           const title = document.createElementNS(SVG_NS, 'title')
           title.textContent = `${entity.entity_type}${
@@ -237,7 +277,7 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
         img.removeAttribute('data-bbox-touched')
       })
     }
-  }, [bboxByUuid])
+  }, [bboxByUuid, maskMode])
 
   return (
     <BboxEntitiesProvider value={entities ?? null}>

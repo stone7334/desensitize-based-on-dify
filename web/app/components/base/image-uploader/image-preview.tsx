@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useHotkeys } from 'react-hotkeys-hook'
 import { useTranslation } from 'react-i18next'
 import { downloadUrl } from '@/utils/download'
-import { bboxToPolygon, getEntityColor, uuidOf } from '../image-gallery/bbox-utils'
+import { bboxToPolygon, getEntityColor, pickMaskRects, useMaskMode, uuidOf } from '../image-gallery/bbox-utils'
 
 type ImagePreviewProps = {
   url: string
@@ -44,6 +44,8 @@ const ImagePreview: FC<ImagePreviewProps> = ({
   const imgRef = useRef<HTMLImageElement>(null)
   const dragStartRef = useRef({ x: 0, y: 0 })
   const [isCopied, setIsCopied] = useState(false)
+  // 遮盖方式（与设置页「图片敏感信息遮盖方式」及缩略图 BboxLayer 口径一致）
+  const maskMode = useMaskMode()
 
   const openInNewTab = () => {
     // Open in a new window, considering the case when the page is inside an iframe
@@ -242,6 +244,8 @@ const ImagePreview: FC<ImagePreviewProps> = ({
                 return null
               const color = getEntityColor(entity.entity_type)
               const points = polygon.map(p => `${p[0]},${p[1]}`).join(' ')
+              // 「黑色方块遮盖」：逐字黑块优先，无逐字数据回退整框填黑
+              const maskRects = maskMode === 'blackout' ? pickMaskRects(entity) : null
               return (
                 <svg
                   key={`${entity.entity_type}-${i}`}
@@ -260,14 +264,27 @@ const ImagePreview: FC<ImagePreviewProps> = ({
                   }}
                 >
                   <title>{`${entity.entity_type}${entity.prob != null ? ` · ${Math.round(entity.prob * 100)}%` : ''}`}</title>
-                  <polygon
-                    points={points}
-                    fill={`${color}22`}
-                    stroke={color}
-                    strokeWidth="3"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
+                  {maskRects && maskRects.length > 0
+                    ? maskRects.map(([x1, y1, x2, y2]) => (
+                        <rect
+                          key={`${x1}-${y1}-${x2}`}
+                          x={x1}
+                          y={y1}
+                          width={x2 - x1}
+                          height={y2 - y1}
+                          fill="#000"
+                        />
+                      ))
+                    : (
+                        <polygon
+                          points={points}
+                          fill={maskMode === 'blackout' ? '#000' : `${color}22`}
+                          stroke={maskMode === 'blackout' ? 'none' : color}
+                          strokeWidth="3"
+                          strokeLinejoin="round"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      )}
                 </svg>
               )
             })}

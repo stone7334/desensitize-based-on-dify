@@ -29,7 +29,7 @@
   "form.imageDetection.maskMode.highlightDesc": "仅适用检测后不修改源文件/不建立新文件的场景，渲染bbox时用描边框标识敏感信息，有利查阅。",
   "form.imageDetection.maskMode.title": "图片敏感信息遮盖方式",
   "form.imageDetection.saveError": "保存图片检测开关失败",
-  "form.imageDetection.saveSuccess": "图片检测开关已更新",
+  "form.imageDetection.saveSuccess": "图片检测模型参数已更新",
   "form.imageDetection.title": "图片敏感信息检测",
   "form.imageModelParams.title": "图片检测模型设置",
   "form.indexMethod": "索引模式",

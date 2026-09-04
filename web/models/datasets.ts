@@ -566,6 +566,14 @@ export type SensitiveEntity = {
    * Renderers normalise both to a four-point polygon at draw time.
    */
   image_bbox?: [number, number, number, number] | [number, number][] | null
+  /**
+   * OCR engine only: one axis-aligned [x1, y1, x2, y2] box (0-1000) per
+   * character of entity_text, same order. Used by the "blackout" mask mode
+   * to draw per-character black boxes; null when per-char data is
+   * unavailable (VL engine, alignment failure) — renderers then fall back
+   * to the whole image_bbox.
+   */
+  image_char_bboxes?: [number, number, number, number][] | null
 }
 
 /** Per-segment LLM token usage of PII detection, keyed by PII mode ("2"/"3"). */

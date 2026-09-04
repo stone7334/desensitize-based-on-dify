@@ -47,6 +47,18 @@ Key invariants & gotchas
   /``image_url``/``image_bbox``) so ``ner.py`` and the frontend can treat
   VL and OCR results uniformly. ``source`` is set to ``"pp-ocrv6-medium"``
   so the UI can distinguish them from Qwen2-VL detections.
+- **Per-character boxes** (``image_char_bboxes``): the engine is constructed
+  with ``return_word_box=True`` so PaddleOCR additionally emits per-word
+  content/boxes (``text_word`` / ``text_word_boxes``). CJK words are split
+  per character by PaddleOCR itself; continuous ASCII/digit words (e.g. an
+  18-digit ID number) arrive as ONE word, so we split their box evenly
+  across the characters (digits are monospaced — safe). The expanded word
+  content must equal the row text exactly, otherwise the row falls back to
+  ``char_boxes=None`` and entities on it get no per-char boxes (never draw
+  a misplaced black mask). ``image_char_bboxes`` is an axis-aligned
+  [x1, y1, x2, y2] list (0-1000 normalised) with one entry per character of
+  ``entity_text``; the frontend uses it for the "blackout" mask mode and
+  falls back to the whole-row ``image_bbox`` when it is ``None``.
 - **Bbox normalisation**: ``image_bbox`` is a four-point polygon in
   0-1000 normalised coordinates (matches Qwen2-VL's output convention),
   computed by projecting the entity's character offsets within its OCR row
@@ -139,6 +151,12 @@ class OcrLine:
 
     ``char_start`` / ``char_end`` are offsets into the page's concatenated
     text (see ``OcrPage.full_text``), assigned by ``_concat_lines``.
+
+    ``char_boxes`` is an optional per-character box list, one axis-aligned
+    ``[x1, y1, x2, y2]`` entry (0-1000 normalised) per character of
+    ``text`` — same length as ``text``, ``None`` when the engine's word
+    output could not be aligned with the row text (see
+    ``_build_line_char_boxes``).
     """
 
     text: str
@@ -146,6 +164,7 @@ class OcrLine:
     score: float
     char_start: int = 0
     char_end: int = 0
+    char_boxes: list[list[float]] | None = None
 
 
 @dataclass
@@ -208,6 +227,12 @@ def _get_engine() -> Any:
             # shaves ~150ms per image.
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
+            # Emit per-word content + boxes (`text_word` / `text_word_boxes`
+            # in the result dict) so entities can be masked character by
+            # character in the frontend "blackout" mode. The row-level
+            # `rec_texts`/`rec_scores`/`rec_polys` outputs are unchanged by
+            # this flag, so the existing detection pipeline is unaffected.
+            return_word_box=True,
         )
     except Exception as e:
         raise ValueError(
@@ -295,6 +320,89 @@ def _decode_image_dimensions(img_bytes: bytes) -> tuple[int, int]:
     return 0, 0
 
 
+def _build_line_char_boxes(
+    row_text: str,
+    word_contents: list,
+    word_boxes: list,
+    image_width: int,
+    image_height: int,
+) -> list[list[float]] | None:
+    """Build a per-character normalised box list for one OCR row.
+
+    PaddleOCR's ``return_word_box`` output (paddlex 3.7) groups characters
+    into words by character class:
+      - continuous CJK characters  -> ONE word per character (already split)
+      - continuous ASCII/digits    -> ONE word for the whole run
+    ``word_contents`` / ``word_boxes`` are the per-row ``text_word`` /
+    ``text_word_boxes`` lists: word text fragments and matching axis-aligned
+    ``[left, top, right, bottom]`` pixel boxes (already spatially sorted by
+    paddlex's ``sort_boxes`` so order follows reading direction).
+
+    For multi-character (ASCII/digit) words the box is split evenly across
+    the characters — digits/letters in ID fields are monospaced, so this is
+    accurate for ID-number masking.
+
+    Alignment contract (fail-closed): the word fragments joined must equal
+    ``row_text`` exactly (same characters, same order, same length). Any
+    mismatch — paddlex's content/box pairing is only reliable for
+    single-band rows — returns ``None`` so callers never receive a
+    misaligned mask box. ``None`` is also returned when the image
+    dimensions are unknown.
+
+    Returns a list with exactly ``len(row_text)`` entries of normalised
+    ``[x1, y1, x2, y2]`` (0-1000), or ``None``.
+    """
+    if image_width == 0 or image_height == 0:
+        return None
+    if not row_text:
+        return None
+    if len(word_contents) != len(word_boxes):
+        return None
+
+    expanded = "".join(str(w) for w in word_contents)
+    if expanded != row_text:
+        return None
+
+    char_boxes: list[list[float]] = []
+    for content, raw_box in zip(word_contents, word_boxes):
+        try:
+            left, top, right, bottom = (float(v) for v in raw_box)
+        except (TypeError, ValueError):
+            return None
+        if right <= left or bottom <= top:
+            return None
+
+        n = len(content)
+        if n == 1:
+            char_boxes.append([left, top, right, bottom])
+            continue
+
+        # Evenly split the word box across its characters. Characters are
+        # ordered left-to-right (sort_boxes guarantees reading order).
+        step = (right - left) / n
+        for i in range(n):
+            char_boxes.append([
+                left + step * i,
+                top,
+                left + step * (i + 1),
+                bottom,
+            ])
+
+    if len(char_boxes) != len(row_text):
+        return None
+
+    norm = 1000.0
+    return [
+        [
+            round(b[0] / image_width * norm, 2),
+            round(b[1] / image_height * norm, 2),
+            round(b[2] / image_width * norm, 2),
+            round(b[3] / image_height * norm, 2),
+        ]
+        for b in char_boxes
+    ]
+
+
 def _parse_paddleocr_result(result: Any, true_width: int = 0, true_height: int = 0) -> OcrPage:
     """Translate PaddleOCR 3.x output dict into an ``OcrPage``.
 
@@ -302,6 +410,11 @@ def _parse_paddleocr_result(result: Any, true_width: int = 0, true_height: int =
       - ``rec_texts``: list[str], one per row
       - ``rec_scores``: list[float], one per row
       - ``rec_polys``: list[list[int]], four-point polygon per row
+      - ``text_word`` (return_word_box=True): list per row of word text
+        fragments — CJK runs arrive split per character, ASCII/digit runs
+        as one fragment
+      - ``text_word_boxes`` (return_word_box=True): list per row of
+        matching axis-aligned ``[left, top, right, bottom]`` pixel boxes
       - ``img`` (optional): the **preprocessed** image array that actually
         entered the detection model.  Its shape defines the coordinate space
         that ``rec_polys`` live in — PP-OCR internally rescales long sides
@@ -361,9 +474,16 @@ def _parse_paddleocr_result(result: Any, true_width: int = 0, true_height: int =
         width = true_width
         height = true_height
 
-    # Build OcrLine list, dropping low-confidence rows.
+    # Build OcrLine list, dropping low-confidence rows. Per-character word
+    # data (`text_word`/`text_word_boxes`) is optional — absent on older
+    # builds or when paddlex skips it, in which case char_boxes stays None
+    # and entities fall back to the whole-row quad for masking.
+    text_words = _get("text_word") or []
+    text_word_boxes = _get("text_word_boxes") or []
     lines: list[OcrLine] = []
-    for text, score, poly in zip(rec_texts, rec_scores, rec_polys, strict=False):
+    for row_idx, (text, score, poly) in enumerate(
+        zip(rec_texts, rec_scores, rec_polys, strict=False)
+    ):
         try:
             score_f = float(score)
         except (TypeError, ValueError):
@@ -372,7 +492,18 @@ def _parse_paddleocr_result(result: Any, true_width: int = 0, true_height: int =
             continue
         # Ensure poly is list[list[int]] (some versions return tuples or floats)
         poly_clean = [[int(round(float(p[0]))), int(round(float(p[1])))] for p in poly]
-        lines.append(OcrLine(text=text or "", quad=poly_clean, score=score_f))
+        char_boxes: list[list[float]] | None = None
+        if row_idx < len(text_words) and row_idx < len(text_word_boxes):
+            char_boxes = _build_line_char_boxes(
+                text or "",
+                list(text_words[row_idx]),
+                list(text_word_boxes[row_idx]),
+                width,
+                height,
+            )
+        lines.append(
+            OcrLine(text=text or "", quad=poly_clean, score=score_f, char_boxes=char_boxes)
+        )
 
     full_text, lines = _concat_lines(lines)
     return OcrPage(
@@ -580,6 +711,13 @@ def detect_image_sensitive_entities_via_ocr(
         four-point polygon in 0-1000 normalised coordinates or ``None``
         when no row alignment was possible.
 
+        OCR-only extra field ``image_char_bboxes``: one axis-aligned
+        ``[x1, y1, x2, y2]`` (0-1000) box per character of ``entity_text``
+        (same order), or ``None`` when the row's word output could not be
+        aligned with the row text. Used by the frontend "blackout" mask
+        mode to draw per-character black boxes; all other consumers ignore
+        it.
+
     Raises:
         ``ValueError`` if paddleocr is not installed, the engine cannot
         initialise, or the image cannot be decoded. The controller in
@@ -665,6 +803,20 @@ def detect_image_sensitive_entities_via_ocr(
                 ]
                 aligned += 1
 
+        # Per-character boxes for the "blackout" mask mode: slice the
+        # containing row's char_boxes by the entity's offsets *within that
+        # row* (from the same substring alignment used above). The row's
+        # char_boxes are guaranteed to have one entry per character of the
+        # row text, so an in-row slice of length len(ent_text) is exact.
+        char_bboxes: list | None = None
+        if containing_line is not None and containing_line.char_boxes:
+            row_span = _find_entity_in_row(ent_text, containing_line.text)
+            if row_span is not None:
+                row_start, row_end = row_span
+                row_boxes = containing_line.char_boxes
+                if row_end <= len(row_boxes):
+                    char_bboxes = row_boxes[row_start:row_end]
+
         out.append(
             {
                 "entity_text": ent_text,
@@ -675,6 +827,7 @@ def detect_image_sensitive_entities_via_ocr(
                 "source": _SOURCE_TAG,
                 "image_url": image_url,
                 "image_bbox": bbox,
+                "image_char_bboxes": char_bboxes,
             }
         )
 

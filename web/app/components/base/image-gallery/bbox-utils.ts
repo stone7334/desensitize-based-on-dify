@@ -9,6 +9,8 @@
  *   - normaliseImageUrl / uuidOf: 图片 URL 归一化与 uuid 提取
  */
 import type { SensitiveEntity } from '@/models/datasets'
+import { useEffect, useState } from 'react'
+import { fetchCodeDictionary } from '@/service/knowledge/ner'
 
 // 实体类型 → 主色（红框描边、大图框线、实体卡片标签文字共用同一色相）
 const ENTITY_COLORS: Record<string, string> = {
@@ -97,6 +99,47 @@ export function bboxToAABB(bbox: SensitiveEntity['image_bbox']): [number, number
     const xs = pts.map(p => p[0])
     const ys = pts.map(p => p[1])
     return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+  }
+  return null
+}
+
+// ===========================================================================
+// 「黑色方块遮盖」（imgmaskmode=blackout）共享逻辑：
+//   useMaskMode  读取设置页「图片敏感信息遮盖方式」数据字典（全局配置，
+//                与图像检测模型设置页共用同一接口），默认 highlight。
+//   pickMaskRects 遮盖范围规则（实验阶段）：身份证号只遮最后 4 个字符，
+//                其他类型遮全部命中字符；无逐字数据返回 null，调用方回退
+//                整框填黑。缩略图（BboxLayer）与大图预览（ImagePreview）
+//                共用，保证口径一致；后续自定义遮盖规则只改本函数。
+// ===========================================================================
+
+export type MaskMode = 'highlight' | 'blackout'
+
+export function useMaskMode(): MaskMode {
+  const [maskMode, setMaskMode] = useState<MaskMode>('highlight')
+  useEffect(() => {
+    let cancelled = false
+    fetchCodeDictionary('imgmaskmode')
+      .then((res) => {
+        if (cancelled)
+          return
+        if (res?.entries?.[0]?.code_name === 'blackout')
+          setMaskMode('blackout')
+      })
+      .catch(() => null)
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  return maskMode
+}
+
+export function pickMaskRects(entity: SensitiveEntity): [number, number, number, number][] | null {
+  const chars = entity.image_char_bboxes
+  if (chars && chars.length > 0) {
+    if (entity.entity_type === '身份证号')
+      return chars.slice(-4)
+    return chars
   }
   return null
 }
