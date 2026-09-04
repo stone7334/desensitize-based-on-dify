@@ -262,7 +262,10 @@ def get_image_detection_engine() -> str:
 
 
 # Matches markdown image references: ![alt](url)
-_MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\((https?://[^)]+)\)")
+# Supports both http(s):// absolute URLs and Dify's internal /files/<id>/file-preview
+# relative paths. Query strings / fragments on the URL are preserved because
+# file-preview endpoints sometimes sign URLs with short-lived tokens.
+_MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\((https?://[^\s)]+|/files/[^\s)]+)\)")
 
 # URL pattern used by Dify for stored file previews:
 #   /files/{upload_file_id}/file-preview

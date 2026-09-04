@@ -189,7 +189,7 @@ const NewSegmentModal: FC<NewSegmentModalProps> = ({
         </div>
       </div>
       {!fullScreen && (
-        <div className="flex items-center justify-between border-t border-t-divider-subtle p-4 pt-3">
+        <div className="flex items-center justify-between border-t border-t-divider-subtle p-2 pt-1.5">
           <AddAnother checked={addAnother} onCheckedChange={setAddAnother} />
           <ActionButtons
             handleCancel={handleCancel.bind(null, 'esc')}

@@ -1,5 +1,6 @@
 'use client'
 
+import { Button } from '@langgenius/dify-ui/button'
 import { Input } from '@langgenius/dify-ui/input'
 import { Radio } from '@langgenius/dify-ui/radio'
 import { RadioGroup } from '@langgenius/dify-ui/radio-group'
@@ -32,12 +33,15 @@ type VLOptsForm = {
   num_ctx: number
 }
 
+const cardBase = 'rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur px-4 pt-4 pb-1.5 shadow-xs'
+
 const ImageDetectionSection = () => {
   const { t } = useTranslation()
 
   // ---- Local form state (all edits are local-only until Save is clicked) ----
   const [imageDetectionEnabled, setImageDetectionEnabled] = useState(false)
   const [imageDetectionEngine, setImageDetectionEngine] = useState<'vl' | 'ocr'>('vl')
+  const [maskMode, setMaskMode] = useState<'highlight' | 'blackout'>('highlight')
   const [vlOpts, setVlOpts] = useState<VLOptsForm>({ ...DEFAULT_VL_OPTS })
   const [vlPrompt, setVlPrompt] = useState('')
 
@@ -49,26 +53,32 @@ const ImageDetectionSection = () => {
   const savedRef = useRef<{
     imageDetectionEnabled: boolean
     imageDetectionEngine: 'vl' | 'ocr'
+    maskMode: 'highlight' | 'blackout'
     vlOpts: VLOptsForm
     vlPrompt: string
   } | null>(null)
 
-  const [saving, setSaving] = useState(false)
+  const [savingSettings, setSavingSettings] = useState(false)
+  const [savingPrompt, setSavingPrompt] = useState(false)
 
   // ---- Load current values from backend ----
   useEffect(() => {
     Promise.all([
       fetchCodeDictionary('imgdetect').catch(() => null),
       fetchCodeDictionary('imgdetectengine').catch(() => null),
+      fetchCodeDictionary('imgmaskmode').catch(() => null),
       fetchCodeDictionary(VL_OPTS_CODE_TYPE).catch(() => null),
       fetchVlPrompt().catch(() => null),
-    ]).then(([imgdetect, engine, vlopts, vlprompt]) => {
+    ]).then(([imgdetect, engine, maskmode, vlopts, vlprompt]) => {
       const enabled = imgdetect && imgdetect.entries.length > 0
         ? imgdetect.entries[0].code_name === 'true'
         : false
       const engineVal = engine && engine.entries.length > 0 && engine.entries[0].code_name === 'ocr'
         ? 'ocr' as const
         : 'vl' as const
+      const maskVal = maskmode && maskmode.entries.length > 0
+        ? (maskmode.entries[0].code_name === 'blackout' ? 'blackout' as const : 'highlight' as const)
+        : 'highlight' as const
       let opts: VLOptsForm = { ...DEFAULT_VL_OPTS }
       if (vlopts && vlopts.entries.length > 0) {
         try {
@@ -96,6 +106,7 @@ const ImageDetectionSection = () => {
 
       setImageDetectionEnabled(enabled)
       setImageDetectionEngine(engineVal)
+      setMaskMode(maskVal)
       setVlOpts(opts)
       setVlPrompt(prompt)
       setVlPromptDefault(promptDefault)
@@ -104,18 +115,19 @@ const ImageDetectionSection = () => {
       savedRef.current = {
         imageDetectionEnabled: enabled,
         imageDetectionEngine: engineVal,
+        maskMode: maskVal,
         vlOpts: { ...opts },
         vlPrompt: prompt,
       }
     })
   }, [])
 
-  // ---- Unified save ----
-  const handleSaveAll = useCallback(async () => {
-    if (saving)
+  // ---- Save Card 1: switch + engine + maskMode ----
+  const handleSaveSettings = useCallback(async () => {
+    if (savingSettings)
       return
     if (!savedRef.current)
-      return // not loaded yet
+      return
 
     const saved = savedRef.current
     const tasks: Promise<void>[] = []
@@ -141,6 +153,45 @@ const ImageDetectionSection = () => {
         }),
       )
     }
+
+    if (maskMode !== saved.maskMode) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: 'imgmaskmode',
+          code_name: maskMode,
+        }).then(() => {
+          saved.maskMode = maskMode
+        }),
+      )
+    }
+
+    if (tasks.length === 0) {
+      toast.success(t('form.imageDetection.saveSuccess', { ns: 'datasetSettings' }))
+      return
+    }
+
+    setSavingSettings(true)
+    try {
+      await Promise.all(tasks)
+      toast.success(t('form.imageDetection.saveSuccess', { ns: 'datasetSettings' }))
+    }
+    catch {
+      toast.error(t('form.imageDetection.saveError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setSavingSettings(false)
+    }
+  }, [savingSettings, imageDetectionEnabled, imageDetectionEngine, maskMode, t])
+
+  // ---- Save Card 2: VL opts (4 params) + VL prompt ----
+  const handleSavePrompt = useCallback(async () => {
+    if (savingPrompt)
+      return
+    if (!savedRef.current)
+      return
+
+    const saved = savedRef.current
+    const tasks: Promise<void>[] = []
 
     const optsJson = JSON.stringify({
       temperature: vlOpts.temperature,
@@ -173,7 +224,7 @@ const ImageDetectionSection = () => {
       return
     }
 
-    setSaving(true)
+    setSavingPrompt(true)
     try {
       await Promise.all(tasks)
       toast.success(t('form.imageDetection.saveSuccess', { ns: 'datasetSettings' }))
@@ -182,24 +233,24 @@ const ImageDetectionSection = () => {
       toast.error(t('form.imageDetection.saveError', { ns: 'datasetSettings' }))
     }
     finally {
-      setSaving(false)
+      setSavingPrompt(false)
     }
-  }, [saving, imageDetectionEnabled, imageDetectionEngine, vlOpts, vlPrompt, vlPromptDefault, t])
+  }, [savingPrompt, vlOpts, vlPrompt, vlPromptDefault, t])
 
-  // ---- Unified reset (VL opts + VL prompt to defaults; switch & engine untouched) ----
-  const handleResetAll = useCallback(() => {
+  // ---- Reset: VL opts (4 params) + VL prompt to defaults; switch / engine / maskMode untouched ----
+  const handleResetDefault = useCallback(() => {
     setVlOpts({ ...DEFAULT_VL_OPTS })
     setVlPrompt(vlPromptDefault)
   }, [vlPromptDefault])
 
   return (
     <>
-      {/* Image Model Parameters Group Card */}
-      <div className="mt-2 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+      {/* ====== Card 1: Image Model Parameters (switch + engine + maskMode) ====== */}
+      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
         <i className="i-ri-image-2-line size-4 shrink-0 text-text-secondary" />
         {t('form.imageModelParams.title', { ns: 'datasetSettings' })}
       </div>
-      <div className="mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
+      <div className={`mt-2 ${cardBase}`}>
         {/* Image sensitive-info detection toggle */}
         <div className={rowClass}>
           <div className="flex w-[180px] shrink-0 flex-col">
@@ -253,8 +304,57 @@ const ImageDetectionSection = () => {
           </div>
         </div>
 
-        {/* VL model options */}
+        {/* Image sensitive-info mask mode selector */}
         <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.imageDetection.maskMode.title', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="grow">
+            <RadioGroup
+              value={maskMode}
+              onValueChange={v => setMaskMode(v as 'highlight' | 'blackout')}
+              className="flex w-full flex-col gap-y-3"
+            >
+              <label className="flex w-full cursor-pointer flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Radio value="highlight" disabled={!imageDetectionEnabled} />
+                  <span className="text-sm">{t('form.imageDetection.maskMode.highlight', { ns: 'datasetSettings' })}</span>
+                </div>
+                <span className="pl-[22px] text-xs text-text-tertiary">
+                  {t('form.imageDetection.maskMode.highlightDesc', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+              <label className="flex w-full cursor-pointer flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Radio value="blackout" disabled={!imageDetectionEnabled} />
+                  <span className="text-sm">{t('form.imageDetection.maskMode.blackout', { ns: 'datasetSettings' })}</span>
+                </div>
+                <span className="pl-[22px] text-xs text-text-tertiary">
+                  {t('form.imageDetection.maskMode.blackoutDesc', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+            </RadioGroup>
+          </div>
+        </div>
+
+        {/* Card 1 bottom: Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button variant="primary" size="small" onClick={handleSaveSettings} loading={savingSettings}>
+            {savingSettings ? '保存中...' : '保存'}
+          </Button>
+        </div>
+      </div>
+
+      {/* ====== Card 2: VL模型参数设置 (VL opts + VL Prompt) ====== */}
+      <div className="mt-4 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+        <i className="i-ri-settings-3-line size-4 shrink-0 text-text-secondary" />
+        VL模型参数设置
+      </div>
+      <div className={`mt-2 ${cardBase}`}>
+        {/* VL model options */}
+        <div className={rowClass}>
           <div className="flex w-[180px] shrink-0 flex-col">
             <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
               VL 模型参数
@@ -338,23 +438,14 @@ const ImageDetectionSection = () => {
           </div>
         </div>
 
-        {/* Bottom action bar — unified Reset + Save */}
-        <div className="mt-4 flex items-center gap-2 border-t border-divider-subtle pt-3">
-          <button
-            type="button"
-            onClick={handleResetAll}
-            className="rounded-md border border-divider-deep bg-transparent px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-components-input-bg-hover"
-          >
+        {/* Card 2 bottom: 恢复默认 + Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button variant="secondary" size="small" onClick={handleResetDefault}>
             恢复默认
-          </button>
-          <button
-            type="button"
-            onClick={handleSaveAll}
-            disabled={saving}
-            className="rounded-md bg-primary-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
-          >
-            {saving ? '保存中...' : '保存'}
-          </button>
+          </Button>
+          <Button variant="primary" size="small" onClick={handleSavePrompt} loading={savingPrompt}>
+            {savingPrompt ? '保存中...' : '保存'}
+          </Button>
         </div>
       </div>
     </>

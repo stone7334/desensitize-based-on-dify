@@ -302,15 +302,22 @@ def _parse_paddleocr_result(result: Any, true_width: int = 0, true_height: int =
       - ``rec_texts``: list[str], one per row
       - ``rec_scores``: list[float], one per row
       - ``rec_polys``: list[list[int]], four-point polygon per row
-      - ``img`` (optional): the source image array, used for size lookup
+      - ``img`` (optional): the **preprocessed** image array that actually
+        entered the detection model.  Its shape defines the coordinate space
+        that ``rec_polys`` live in — PP-OCR internally rescales long sides
+        above its det_limit (default 960px), so this shape does NOT match the
+        original on-disk bytes.  See the width/height block below for why this
+        field is the authoritative size source.
 
     The four-point polygon vertices are in absolute pixel coordinates and
     follow paddleocr's clockwise convention: top-left, top-right,
     bottom-right, bottom-left.
 
-    ``true_width``/``true_height`` are the real image dimensions decoded by
-    the caller; they are authoritative — the embedded ``img`` array and the
-    "max polygon coordinate" heuristic are only fallbacks.
+    ``true_width``/``true_height`` are caller-decoded dimensions used ONLY as
+    a fallback for PaddleOCR builds that omit ``result['img']`` — they must
+    not override the embedded array, because the polygon coordinates are in
+    a different coordinate space whenever PP-OCR's det preprocessor has
+    rescaled the input.
     """
     # Some result objects are dict-like; others are paddleocr's
     # OCRResult (a dataclass). Support both by attribute and item access.
@@ -325,17 +332,34 @@ def _parse_paddleocr_result(result: Any, true_width: int = 0, true_height: int =
     rec_scores = _get("rec_scores", []) or []
     rec_polys = _get("rec_polys", []) or []
 
-    # Image dimensions: caller-decoded true size first, then embedded array.
-    width = true_width
-    height = true_height
+    # Image dimensions: trust PaddleOCR's own ``img`` array FIRST.
+    #
+    # ``rec_polys`` are returned in the coordinate space of the *preprocessed*
+    # image that actually entered the detection model — PP-OCR internally
+    # rescales inputs whose long side exceeds its det_limit (default 960px),
+    # so the polygon x/y values map to that rescaled canvas, NOT to the
+    # original on-disk bytes that _decode_image_dimensions reads.
+    #
+    # Historically we used caller-decoded true_width/true_height as the
+    # authority, which was fine for small (<=960px) inputs but produced
+    # systematically shifted / squashed normalised bboxes on larger images
+    # (e.g. the same business-license picture embedded in two .docx files at
+    # different Word-compression levels: the 960px variant rendered
+    # correctly while the 1800px variant had every row box drift toward the
+    # top-left corner because the 1800px denominator was applied to 960px
+    # coordinates).  The caller-supplied dimensions are now only a fallback
+    # for PaddleOCR versions that don't include ``img`` in their result.
+    width = 0
+    height = 0
+    img_arr = _get("img")
+    if img_arr is not None and hasattr(img_arr, "shape"):
+        shape = img_arr.shape  # (H, W, C) for colour, (H, W) for gray
+        if len(shape) >= 2:
+            height = int(shape[0])
+            width = int(shape[1])
     if width == 0 or height == 0:
-        img_arr = _get("img")
-        if img_arr is not None and hasattr(img_arr, "shape"):
-            # numpy shape is (H, W, C) for colour, (H, W) for gray
-            shape = img_arr.shape
-            if len(shape) >= 2:
-                height = int(shape[0])
-                width = int(shape[1])
+        width = true_width
+        height = true_height
 
     # Build OcrLine list, dropping low-confidence rows.
     lines: list[OcrLine] = []

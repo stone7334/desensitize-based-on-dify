@@ -78,26 +78,50 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
       if (!parent)
         return
 
-      // 构造 bbox-host 容器，把 <img> 包进去
+      // 构造 bbox-host 容器，把 <img> 包进去。
+      //
+      // 关键：host 的尺寸必须 **精确等于** <img> 的 clientWidth/clientHeight，
+      // 否则 svg 覆盖层（viewBox="0 0 1000 1000" + preserveAspectRatio="none"）
+      // 把归一化 bbox 坐标映射到一个宽高比与图片不一致的矩形上，底部偏移最明显。
+      //
+      // 为什么不直接用 inline-block + 内容推断？
+      // 分段视图里 <img> 已经被 Markdown 组件包在一个 flex 容器里
+      // （DIV.flex.flex-wrap），inline-block 放在 flex 容器中会变成 flex item，
+      // 宽度被 flex 布局影响，不再由子元素尺寸决定。同时 inline-block 默认
+      // line-height 还会在底部多出几像素的行高间隙。两者叠加导致 host 尺寸
+      // 与 img 尺寸偏差几个像素，bbox 映射就歪了。
+      //
+      // 解决：在 apply() 里用 JS 把 host 的 width/height 强制设为 img 的精确像素值，
+      // host 的 line-height 清零，img 显式设为 block 消除 inline 基线间距。
       const host = document.createElement('div')
       host.dataset.bboxHost = 'y'
       host.style.position = 'relative'
       host.style.display = 'inline-block'
       host.style.maxWidth = '100%'
       host.style.overflow = 'visible'
+      host.style.lineHeight = '0'
 
       parent.insertBefore(host, img)
       host.appendChild(img)
+      // 消除 inline 基线对 inline-block 容器高度的额外贡献
+      img.style.display = 'block'
 
       const apply = () => {
         if (cancelled)
           return
         if (!host.isConnected)
           return
-        const w = img.clientWidth
-        const h = img.clientHeight
+        // 用 getBoundingClientRect 拿到图片实际渲染尺寸（含 border），
+        // 不能用 clientWidth/clientHeight —— 某些 Markdown 样式给 <img> 加了
+        // 2px border，clientWidth 只算 content 区，导致 host/svg 比图片小一圈。
+        const rect = img.getBoundingClientRect()
+        const w = Math.round(rect.width)
+        const h = Math.round(rect.height)
         if (w < 5 || h < 5)
           return
+        // 强制 host 尺寸 = img 实际渲染尺寸，不受 flex 容器 / inline-block 行高影响
+        host.style.width = `${w}px`
+        host.style.height = `${h}px`
         matches.forEach(({ entity, color, polygon }, i) => {
           // Use an SVG overlay with viewBox 0-1000 so polygon coordinates
           // map directly to the normalised bbox values.  This correctly
@@ -199,8 +223,11 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
         if (!parent)
           return
         Array.from(host.children).forEach((child) => {
-          if (child instanceof HTMLImageElement)
+          if (child instanceof HTMLImageElement) {
+            // 还原 img 的 display，避免污染原 Markdown 布局
+            child.style.removeProperty('display')
             parent.insertBefore(child, host)
+          }
         })
         host.remove()
       })
