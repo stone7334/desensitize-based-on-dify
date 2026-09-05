@@ -6,6 +6,7 @@ import { BboxEntitiesProvider } from '@/app/components/base/image-gallery/bbox-e
 import {
   bboxToPolygon,
   getEntityColor,
+  maskedImageUrl,
   pickMaskRects,
   useMaskMode,
   uuidOf,
@@ -16,6 +17,12 @@ import {
 //   不参与 Markdown renderer 的 customComponents，而是在普通 Markdown 输出
 //   的图片 DOM 渲染完成后，用原生 DOM 操作把每张 <img> 包进一个 relative 容
 //   器，再按 entity.image_bbox 的 0-1000 归一化坐标叠彩色矩形。
+//
+// 显示优先级（所见即所得）：
+//   1. 烧录遮盖副本（后端 PIL 把遮盖画进像素，masked-image 接口）：有 bbox
+//      实体的图片优先把 src 换成副本地址，整图即最终遮盖效果，不再叠加 SVG。
+//   2. SVG overlay（下方的全部画框逻辑，保留作兜底）：副本加载失败（404 等）
+//      时回退原图并叠加矢量遮盖；检测实体清空（清除检测结果）后还原原图。
 //
 // 遮盖方式（数据字典 imgmaskmode，与「图像检测模型设置」页共用同一配置，
 // 经 bbox-utils 的 useMaskMode / pickMaskRects 共享，与大图预览口径一致）：
@@ -29,7 +36,20 @@ import {
 //   </BboxLayer>
 // ===========================================================================
 
-type BboxMarkedImg = HTMLImageElement & { __bboxInjected?: boolean }
+type BboxMarkedImg = HTMLImageElement & {
+  __bboxInjected?: boolean
+  __bboxOriginalSrc?: string
+  __bboxMaskedActive?: boolean
+  __bboxMaskedFailed?: boolean
+  __bboxMaskedSeq?: number
+}
+
+type BboxMatch = {
+  entity: SensitiveEntity
+  color: string
+  polygon: number[][]
+  maskRects: [number, number, number, number][] | null
+}
 
 type Props = {
   entities?: SensitiveEntity[]
@@ -44,7 +64,7 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
 
   // uuid -> 带 bbox 的 entities[]（不包含 image_bbox 的直接丢，画不了）
   const bboxByUuid = useMemo(() => {
-    const map = new Map<string, { entity: SensitiveEntity, color: string, polygon: number[][], maskRects: [number, number, number, number][] | null }[]>()
+    const map = new Map<string, BboxMatch[]>()
     for (const e of entities ?? []) {
       if (!e.image_url)
         continue
@@ -72,22 +92,9 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
       handler: (ev: Event) => void
     }> = []
 
-    const injectOne = (img: HTMLImageElement) => {
-      if (cancelled)
-        return
-      const marked = img as BboxMarkedImg
-      if (marked.__bboxInjected === true)
-        return
-      marked.__bboxInjected = true
-
-      const src = img.currentSrc || img.src
-      if (!src)
-        return
-      const imgUuid = uuidOf(src)
-      const matches = bboxByUuid.get(imgUuid) ?? []
-      if (matches.length === 0)
-        return
-
+    // —— 优先级 2（兜底）：SVG overlay 注入（原有画框逻辑，保持不变）——
+    // 烧录遮盖副本加载失败（404 等）时回退到本路径，在原图上叠加矢量遮盖。
+    const applyOverlay = (img: HTMLImageElement, matches: BboxMatch[]) => {
       const parent = img.parentElement
       if (!parent)
         return
@@ -222,6 +229,80 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
       }
     }
 
+    const injectOne = (img: HTMLImageElement) => {
+      if (cancelled)
+        return
+      const marked = img as BboxMarkedImg
+      if (marked.__bboxInjected === true)
+        return
+      marked.__bboxInjected = true
+
+      const src = img.currentSrc || img.src
+      if (!src)
+        return
+      const imgUuid = uuidOf(src)
+      const matches = bboxByUuid.get(imgUuid) ?? []
+
+      // 记录原始 src（file-preview 签名地址），供「还原原图」与重新探测使用。
+      // 注意：探测成功后 img.src 会被切成 masked-image，那时再基于当前 src
+      // 重新生成 masked URL 会匹配不到 file-preview 段，所以统一用原始 src。
+      if (!marked.__bboxOriginalSrc)
+        marked.__bboxOriginalSrc = src
+      const originalSrc = marked.__bboxOriginalSrc
+
+      if (matches.length === 0) {
+        // 实体清空（清除检测结果后 refetch）：该图当前显示的若是烧录副本，
+        // 还原为原图，让用户重新看到未遮盖的原始图片。
+        if (marked.__bboxMaskedActive) {
+          marked.__bboxMaskedActive = false
+          img.src = originalSrc
+        }
+        return
+      }
+
+      // —— 优先级 1：烧录遮盖副本直显（所见即所得）——
+      // 用一个「脱离 DOM 的探针 Image」预加载 masked 地址：只有探针确认加载
+      // 成功（200 且是图片）才把【可见 img】的 src 切过去；探针失败（404 /
+      // 签名失效 / 后端未重启）则完全不动可见 img 的 src（它始终是能正常显示
+      // 的原图），改为走 SVG overlay 兜底。这样可见图片在任何情况下都不会
+      // 出现裂图 / 空白。
+      const maskedUrl = maskedImageUrl(originalSrc)
+      if (maskedUrl && !marked.__bboxMaskedFailed) {
+        const seq = (marked.__bboxMaskedSeq ?? 0) + 1
+        marked.__bboxMaskedSeq = seq
+
+        const probe = new Image()
+        const onProbeLoad = () => {
+          if (seq !== marked.__bboxMaskedSeq || cancelled)
+            return
+          probe.onload = null
+          probe.onerror = null
+          // 确认副本可用：切换可见 img 的 src（探针已缓存该图，切换即时显示）
+          marked.__bboxMaskedActive = true
+          img.src = maskedUrl
+        }
+        const onProbeError = () => {
+          if (seq !== marked.__bboxMaskedSeq || cancelled)
+            return
+          probe.onload = null
+          probe.onerror = null
+          // 副本不可用：标记失败；若可见图当前是副本先还原原图，再叠加 SVG 遮盖兜底
+          marked.__bboxMaskedFailed = true
+          if (marked.__bboxMaskedActive) {
+            marked.__bboxMaskedActive = false
+            img.src = originalSrc
+          }
+          applyOverlay(img, matches)
+        }
+        probe.onload = onProbeLoad
+        probe.onerror = onProbeError
+        probe.src = maskedUrl
+        return
+      }
+
+      applyOverlay(img, matches)
+    }
+
     imgs.forEach(injectOne)
 
     // MutationObserver：兜底 Markdown 内部异步渲染的 <img>
@@ -275,6 +356,9 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
         const marked = img as BboxMarkedImg
         delete marked.__bboxInjected
         img.removeAttribute('data-bbox-touched')
+        // 新一轮注入允许重新尝试烧录副本（比如上一轮 404 后重新检测出
+        // 了实体、服务端已重烧副本；或遮盖方式切换需要按新模式重取）
+        delete marked.__bboxMaskedFailed
       })
     }
   }, [bboxByUuid, maskMode])

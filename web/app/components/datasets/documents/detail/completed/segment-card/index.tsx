@@ -17,7 +17,9 @@ import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Badge from '@/app/components/base/badge'
 import Divider from '@/app/components/base/divider'
-import ImageList from '@/app/components/datasets/common/image-list'
+// 暂时隐藏分段卡片底部的附件缩略图条：它与正文里的内联（遮盖）图重复显示
+// 同一张图片。需要恢复时，取消下面三处注释（import / images useMemo / 渲染行）。
+// import ImageList from '@/app/components/datasets/common/image-list'
 import { ChunkingMode } from '@/models/datasets'
 import { formatNumber } from '@/utils/format'
 import { formatTime, isAfter } from '@/utils/time'
@@ -83,7 +85,7 @@ const SegmentCard: FC<ISegmentCardProps> = ({
     child_chunks = [],
     created_at,
     updated_at,
-    attachments = [],
+    // attachments = [], // 暂时隐藏附件缩略图条，attachments 不再使用（恢复时取消注释）
   } = detail as Required<ISegmentCardProps>['detail']
   const [showModal, setShowModal] = useState(false)
   const docForm = useDocumentContext(s => s.docForm)
@@ -161,15 +163,16 @@ const SegmentCard: FC<ISegmentCardProps> = ({
     return isParentChildMode ? t('segment.parentChunk', { ns: 'datasetDocuments' }) : t('segment.chunk', { ns: 'datasetDocuments' })
   }, [isParentChildMode, t])
 
-  const images = useMemo(() => {
-    return attachments.map(attachment => ({
-      name: attachment.name,
-      mimeType: attachment.mime_type,
-      sourceUrl: attachment.source_url,
-      size: attachment.size,
-      extension: attachment.extension,
-    }))
-  }, [attachments])
+  // 暂时隐藏附件缩略图条（见上方 import 处说明）。恢复时取消注释：
+  // const images = useMemo(() => {
+  //   return attachments.map(attachment => ({
+  //     name: attachment.name,
+  //     mimeType: attachment.mime_type,
+  //     sourceUrl: attachment.source_url,
+  //     size: attachment.size,
+  //     extension: attachment.extension,
+  //   }))
+  // }, [attachments])
 
   if (loading)
     return <ParentChunkCardSkeleton />
@@ -310,7 +313,9 @@ const SegmentCard: FC<ISegmentCardProps> = ({
         isFullDocMode={isFullDocMode}
         className={contentOpacity}
       />
-      {images.length > 0 && <ImageList images={images} size="md" className="py-1" />}
+      {/* 暂时隐藏附件缩略图条：与正文内联（遮盖）图重复显示同一张图片。
+          恢复时取消本处及上方 import、images useMemo、attachments 解构的注释。 */}
+      {/* {images.length > 0 && <ImageList images={images} size="md" className="py-1" />} */}
       {
         summary && (
           <SummaryLabel summary={summary} className="mt-2" />

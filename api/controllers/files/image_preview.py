@@ -4,6 +4,7 @@ from uuid import UUID
 from flask import Response, request
 from flask_restx import Resource
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from werkzeug.exceptions import NotFound
 
 import services
@@ -12,6 +13,9 @@ from controllers.common.file_response import enforce_download_for_html
 from controllers.common.schema import register_schema_models
 from controllers.files import files_ns
 from extensions.ext_database import db
+from graphon.file import helpers as file_helpers
+from internal.image_mask.burn_in import get_or_burn_masked_image
+from models.model import UploadFile
 from services.account_service import TenantService
 from services.file_service import FileService
 
@@ -142,6 +146,53 @@ class FilePreviewApi(Resource):
         )
 
         return response
+
+
+@files_ns.route("/<uuid:file_id>/masked-image")
+class MaskedImageApi(Resource):
+    """Burned masked copy of a detected image — signed public access.
+
+    This lives under the ``files`` blueprint (not the console blueprint) on
+    purpose: the markdown ``<img>`` tag that renders detected images requests
+    ``/files/<id>/file-preview?...&sign=...`` directly in the browser, which
+    sends NO Authorization header.  A console-login endpoint would therefore
+    401 and the image would break.  We instead reuse the exact same signed-URL
+    mechanism as ``file-preview`` (``verify_tool_file_signature`` / HMAC, the
+    ``file-preview|`` signed payload is path-independent) so the signature on
+    the existing preview URL authorizes this endpoint too.
+
+    Returns the burned PNG, or 404 when no masked copy is available — the
+    frontend treats 404 as "fall back to the original image + SVG overlay".
+    """
+
+    @files_ns.doc("get_masked_image")
+    @files_ns.doc(
+        description="Retrieve the burned (mask-painted) copy of a detected image. "
+        "Reuses the file-preview signed parameters.",
+    )
+    def get(self, file_id: UUID):
+        file_id_str = str(file_id)
+        args = FileSignatureQuery.model_validate(request.args.to_dict(flat=True))
+
+        # Same signature guard as file-preview (HMAC + access timeout).
+        result = file_helpers.verify_file_signature(
+            upload_file_id=file_id_str,
+            timestamp=args.timestamp,
+            nonce=args.nonce,
+            sign=args.sign,
+        )
+        if not result:
+            raise NotFound("File not found or signature is invalid")
+
+        upload_file = db.session.scalar(select(UploadFile).where(UploadFile.id == file_id_str).limit(1))
+        if not upload_file:
+            raise NotFound("File not found or signature is invalid")
+
+        png = get_or_burn_masked_image(file_id_str, str(upload_file.tenant_id or ""))
+        if not png:
+            raise NotFound("masked image not found")
+
+        return Response(png, mimetype="image/png", headers={"Cache-Control": "no-store"})
 
 
 @files_ns.route("/workspaces/<uuid:workspace_id>/webapp-logo")

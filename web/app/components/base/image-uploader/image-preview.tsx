@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useHotkeys } from 'react-hotkeys-hook'
 import { useTranslation } from 'react-i18next'
 import { downloadUrl } from '@/utils/download'
-import { bboxToPolygon, getEntityColor, pickMaskRects, useMaskMode, uuidOf } from '../image-gallery/bbox-utils'
+import { bboxToPolygon, getEntityColor, maskedImageUrl, pickMaskRects, useMaskMode, uuidOf } from '../image-gallery/bbox-utils'
 
 type ImagePreviewProps = {
   url: string
@@ -201,6 +201,18 @@ const ImagePreview: FC<ImagePreviewProps> = ({
     })
   }, [entities, url])
 
+  // 烧录遮盖副本直显（所见即所得）：有 bbox 实体的图片优先加载后端烧录副本
+  // （遮盖已画进像素）；加载失败（404 等）回退原图并走下方 SVG overlay 兜底
+  // （原有画框逻辑保留，不删）。
+  const maskedSrc = useMemo(() => maskedImageUrl(url), [url])
+  const [maskedState, setMaskedState] = useState<{ url: string, failed: boolean }>({ url: '', failed: false })
+  // 切换图片（上一张/下一张）时重置回退标记，重新尝试副本
+  // （React 认可的「渲染期按 props 变化调整 state」模式，避免 effect 里 setState）
+  if (maskedState.url !== url)
+    setMaskedState({ url, failed: false })
+  const maskedError = maskedState.url === url ? maskedState.failed : false
+  const useMasked = !!maskedSrc && !maskedError && currentBboxEntities.length > 0
+
   return (
     <Dialog
       open
@@ -230,7 +242,12 @@ const ImagePreview: FC<ImagePreviewProps> = ({
             <img
               ref={imgRef}
               alt={title}
-              src={isBase64(url) ? `data:image/png;base64,${url}` : url}
+              src={isBase64(url) ? `data:image/png;base64,${url}` : useMasked ? maskedSrc! : url}
+              onError={() => {
+                // 烧录副本加载失败 → 回退原图 + overlay 兜底
+                if (useMasked)
+                  setMaskedState({ url, failed: true })
+              }}
               className="block max-h-full max-w-full"
               style={{
                 transform: `scale(${scale}) translate(${position.x}px, ${position.y}px)`,
@@ -238,7 +255,7 @@ const ImagePreview: FC<ImagePreviewProps> = ({
               }}
               data-testid="image-preview-image"
             />
-            {currentBboxEntities.map((entity, i) => {
+            {!useMasked && currentBboxEntities.map((entity, i) => {
               const polygon = bboxToPolygon(entity.image_bbox)
               if (!polygon)
                 return null

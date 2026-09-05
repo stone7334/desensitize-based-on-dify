@@ -28,6 +28,7 @@ from graphon.model_runtime.errors.invoke import (
     InvokeAuthorizationError,
     InvokeServerUnavailableError,
 )
+from internal.image_mask.burn_in import delete_masked_copies
 from internal.memprivacy.memprivacy_infer import (
     apply_segment_token_usage,
     record_failed_segment_usage,
@@ -662,6 +663,13 @@ def _run_image_detection(seg: DocumentSegment, tenant_id: str, *, mode: str = "1
                 "PP-OCRv6" if engine == "ocr" else "Qwen2-VL",
                 url, seg.id,
             )
+        # Any burned masked copy of this image is now potentially stale
+        # (entities changed, or the attempt failed while old results remain).
+        # Drop the cache so the next view re-burns from the stored results —
+        # see internal/image_mask/burn_in.py for the lazy-burn contract.
+        m = _FILE_PREVIEW_URL_RE.search(url)
+        if m:
+            delete_masked_copies(m.group(1))
 
     # Merge into dict keyed by source engine — preserves results from other
     # engines that may have been run previously.
@@ -1415,10 +1423,20 @@ class DatasetClearSensitiveApi(Resource):
         if clear_image:
             engine = request.args.get("engine") or get_image_detection_engine()
             source_key = ENGINE_TO_SOURCE_KEY.get(engine, engine)
+            cleared_image_uuids: set[str] = set()
 
             for seg in segments:
                 existing = _normalize_image_ents(seg.sensitive_entities_image)
                 if source_key in existing:
+                    # Remember which images lose their entities so their
+                    # burned masked copies can be dropped below — otherwise
+                    # the UI would keep showing a mask that no longer has
+                    # detection results behind it.
+                    for ent in existing[source_key]:
+                        if isinstance(ent, dict):
+                            m = _FILE_PREVIEW_URL_RE.search(ent.get("image_url") or "")
+                            if m:
+                                cleared_image_uuids.add(m.group(1))
                     del existing[source_key]
                     seg.sensitive_entities_image = existing or None
                 usage = seg.detection_token_usage
@@ -1426,6 +1444,12 @@ class DatasetClearSensitiveApi(Resource):
                     usage = dict(usage)
                     del usage["image"]
                     seg.detection_token_usage = usage or None
+
+            # Burned copies are keyed by image uuid — deleting them makes the
+            # masked-image endpoint 404 so the frontend falls back to the
+            # original image (plus SVG overlay when entities reappear).
+            for image_uuid in cleared_image_uuids:
+                delete_masked_copies(image_uuid)
 
         db.session.commit()
         return {"message": "Detection results cleared", "mode": mode}, 200

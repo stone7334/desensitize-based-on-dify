@@ -7,6 +7,7 @@
  *   - bboxToPolygon:  bbox → 四点多边形（SVG polygon 渲染）
  *   - bboxToAABB:     bbox → 轴对齐两点（列表文本展示）
  *   - normaliseImageUrl / uuidOf: 图片 URL 归一化与 uuid 提取
+ *   - maskedImageUrl: 烧录遮盖副本地址（「界面直显烧录图」所见即所得）
  */
 import type { SensitiveEntity } from '@/models/datasets'
 import { useEffect, useState } from 'react'
@@ -53,6 +54,33 @@ export function normaliseImageUrl(input: string): string {
 export function uuidOf(input: string): string {
   const m = /\/files\/([0-9a-fA-F-]{36})\//.exec(normaliseImageUrl(input))
   return m ? m[1] : normaliseImageUrl(input)
+}
+
+/**
+ * 烧录遮盖副本（后端 PIL 直接把遮盖画进像素）的地址。
+ *
+ * 「界面直显烧录图（所见即所得）」用：有 bbox 实体的图片优先显示该地址，
+ * 加载失败（404 = 无可用副本 / 签名失效 / 服务未就绪）时回退原图 + SVG overlay。
+ *
+ * 关键：markdown 里的 <img> 是直接请求 /files/<id>/file-preview?timestamp&nonce&sign
+ * 这个「签名公开」地址（<img> 标签不带登录 Authorization 头，所以不能走 console
+ * 登录接口）。这里在**原始 src 字符串上**只把路径末段 file-preview 替换成
+ * masked-image，完整保留 origin（开发环境前端 :3000 / 后端 :5001 不同源时尤其
+ * 重要——若改成相对路径会打到前端 dev server 上拿不到图）、路径前缀与签名 query
+ * （timestamp/nonce/sign，后端签名内容与路径无关，同一套签名可直接验签）。
+ * 非 file-preview 的 /files/ 图片（base64、外链、其他路径）返回 null，
+ * 调用方应直接走原地址。
+ *
+ * 追加的 &t= 时间戳：同一 <img> 元素在遮盖方式切换 / 重新检测后会重新探测，
+ * 服务端此时会按新配置重烧副本；不加时间戳浏览器认为 URL 未变化，不会重新请求。
+ */
+export function maskedImageUrl(input: string): string | null {
+  // 仅处理 .../files/<uuid>/file-preview（绝对或相对 URL 均可）
+  if (!/\/files\/[0-9a-f-]{36}\/file-preview/i.test(input))
+    return null
+  const replaced = input.replace(/\/file-preview/i, '/masked-image')
+  const sep = replaced.includes('?') ? '&' : '?'
+  return `${replaced}${sep}t=${Date.now()}`
 }
 
 /**
