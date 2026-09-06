@@ -256,6 +256,15 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
       color: '#c2410c',
     },
   },
+  账号: {
+    labelKey: 'ner.type.accountId',
+    dotColor: 'bg-[#0e7490]',
+    style: {
+      background: 'linear-gradient(135deg, #cffafe, #a5f3fc)',
+      color: '#0e7490',
+    },
+  },
+  // 历史检测数据使用的旧中文标签，与“账号”同色同名展示
   账号标识: {
     labelKey: 'ner.type.accountId',
     dotColor: 'bg-[#0e7490]',
@@ -265,11 +274,11 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
     },
   },
   用户名: {
-    labelKey: 'ner.type.username',
-    dotColor: 'bg-[#4338ca]',
+    labelKey: 'ner.type.accountId',
+    dotColor: 'bg-[#0e7490]',
     style: {
-      background: 'linear-gradient(135deg, #e0e7ff, #c7d2fe)',
-      color: '#4338ca',
+      background: 'linear-gradient(135deg, #cffafe, #a5f3fc)',
+      color: '#0e7490',
     },
   },
   网络标识: {
@@ -354,6 +363,7 @@ export default function SensitiveEntityList({ className, datasetId, documentId }
       prob: e.prob,
       source: e.source,
       privacy_level: e.privacy_level,
+      image_url: e.image_url,
     }))
   }, [allEntitiesRaw])
 
@@ -519,6 +529,15 @@ export default function SensitiveEntityList({ className, datasetId, documentId }
                               #分段-
                               {String(ent.segmentPosition).padStart(2, '0')}
                             </span>
+                            {ent.image_url && (
+                              <span
+                                className="inline-flex items-center gap-x-0.5 rounded bg-[#eff4ff] px-1.5 py-0.5 system-xs-medium text-[#1d4ed8]"
+                                title={tDocNs('ner.source.image')}
+                              >
+                                <span className="i-ri-image-line inline-block size-3" />
+                                {tDocNs('ner.source.image')}
+                              </span>
+                            )}
                             {ent.source === 'regex' && (
                               <span className="rounded bg-black/5 px-1.5 py-0.5 system-xs-medium text-text-tertiary">
                                 {tDocNs('ner.source.regex')}

@@ -225,6 +225,14 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
       color: '#c2410c',
     },
   },
+  账号: {
+    labelKey: 'ner.type.accountId',
+    style: {
+      background: 'linear-gradient(135deg, #cffafe, #a5f3fc)',
+      color: '#0e7490',
+    },
+  },
+  // 历史检测数据使用的旧中文标签，与“账号”同色同名展示
   账号标识: {
     labelKey: 'ner.type.accountId',
     style: {
@@ -233,10 +241,10 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
     },
   },
   用户名: {
-    labelKey: 'ner.type.username',
+    labelKey: 'ner.type.accountId',
     style: {
-      background: 'linear-gradient(135deg, #e0e7ff, #c7d2fe)',
-      color: '#4338ca',
+      background: 'linear-gradient(135deg, #cffafe, #a5f3fc)',
+      color: '#0e7490',
     },
   },
   网络标识: {

@@ -89,6 +89,8 @@ export type FlattenedSensitiveEntity = {
   prob?: number
   source?: string
   privacy_level?: string | null
+  /** Set for image-detection entities (Qwen2-VL / PP-OCRv6) — the image they were found on */
+  image_url?: string | null
 }
 
 export type FetchSensitiveEntitiesResponse = {
@@ -157,6 +159,77 @@ export function saveMemprivacyPrompt(content: string): Promise<{ success: boolea
   return post<{ success: boolean }>('/inner/raner/memprivacy-prompt', { body: { content } })
 }
 
+// MemPrivacy configurable detection scope (text modes 2/3): taxonomy rows
+// (28 factory types + admin-defined custom ones) live in the
+// memprivacy_scope_types table. Every row is editable from the settings
+// screen; custom rows can be deleted, factory rows are disabled via checkbox.
+export type MpScopeType = {
+  id: string
+  code: string
+  privacy_level: string
+  label_en: string
+  label_zh: string
+  group: string
+  rule: string
+  aliases: string[]
+  is_builtin: boolean
+  enabled: boolean
+}
+
+export type FetchMpScopeResponse = {
+  configured: boolean
+  types: MpScopeType[]
+  total: number
+}
+
+export function fetchMemprivacyScope(): Promise<FetchMpScopeResponse> {
+  return get<FetchMpScopeResponse>('/inner/raner/memprivacy-scope')
+}
+
+export type SaveMpScopeResponse = {
+  success: boolean
+  configured: boolean
+  enabled_count: number
+}
+
+export function saveMemprivacyScope(codes: string[]): Promise<SaveMpScopeResponse> {
+  return post<SaveMpScopeResponse>('/inner/raner/memprivacy-scope', { body: { codes } })
+}
+
+export type CreateMemprivacyCustomTypeRequest = {
+  label_en: string
+  label_zh: string
+  privacy_level: string
+  group?: string
+  rule?: string
+  aliases?: string[]
+}
+
+export function createMemprivacyCustomType(
+  data: CreateMemprivacyCustomTypeRequest,
+): Promise<{ id: string, code: string, label_en: string }> {
+  return post<{ id: string, code: string, label_en: string }>(
+    '/inner/raner/memprivacy-custom-types',
+    { body: data },
+  )
+}
+
+export type UpdateMemprivacyScopeTypeRequest = Partial<CreateMemprivacyCustomTypeRequest>
+
+export function updateMemprivacyScopeType(
+  id: string,
+  data: UpdateMemprivacyScopeTypeRequest,
+): Promise<{ id: string, code: string, label_en: string, label_zh: string }> {
+  return put<{ id: string, code: string, label_en: string, label_zh: string }>(
+    `/inner/raner/memprivacy-custom-types/${id}`,
+    { body: data },
+  )
+}
+
+export function deleteMemprivacyScopeType(id: string): Promise<void> {
+  return del<void>(`/inner/raner/memprivacy-custom-types/${id}`)
+}
+
 /**
  * Fetch the current PII detection mode from code_dictionary table.
  * Returns '1' for RaNER+regex mode, '2' for MemPrivacy mode.
@@ -164,8 +237,9 @@ export function saveMemprivacyPrompt(content: string): Promise<{ success: boolea
 export async function fetchCurrentPiiMode(): Promise<string> {
   try {
     const res = await fetchCodeDictionary('piimodeselect')
-    if (res.entries && res.entries.length > 0)
-      return res.entries[0].code_name
+    const first = res.entries?.[0]
+    if (first)
+      return first.code_name
     return '1' // default to RaNER mode
   }
   catch {
@@ -176,8 +250,9 @@ export async function fetchCurrentPiiMode(): Promise<string> {
 export async function fetchCurrentImageDetectEngine(): Promise<string> {
   try {
     const res = await fetchCodeDictionary('imgdetectengine')
-    if (res.entries && res.entries.length > 0)
-      return res.entries[0].code_name === 'ocr' ? 'ocr' : 'vl'
+    const first = res.entries?.[0]
+    if (first)
+      return first.code_name === 'ocr' ? 'ocr' : 'vl'
     return 'vl' // default to Qwen2-VL
   }
   catch {

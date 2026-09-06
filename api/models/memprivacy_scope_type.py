@@ -1,0 +1,87 @@
+from datetime import datetime
+
+import sqlalchemy as sa
+from sqlalchemy import DateTime, func
+from sqlalchemy.orm import Mapped, mapped_column
+
+from libs.uuid_utils import uuidv7
+
+from .base import TypeBase
+from .types import LongText, StringUUID
+
+
+class MemprivacyScopeType(TypeBase):
+    """Full MemPrivacy sensitive-type taxonomy persisted in the database.
+
+    Replaces the previous split where the 28 builtin type definitions lived
+    only in a Python constant and the ``mpscope`` ``code_dictionary`` rows
+    stored just the enabled flags. Now every type
+    (builtin seed rows ``is_builtin=True`` plus admin-defined custom rows) is
+    a real row, so the settings screen can create/edit/delete types and the
+    detector reads the whole taxonomy from this table:
+
+    - ``code``       — canonical short code (builtin ``P2xx/P3xx/P4xx``,
+                       custom ``C0xx``); the identity used by scope checks.
+    - ``label_en``   — the English tag the model emits (and the alias
+                       normaliser maps variants onto).
+    - ``label_zh``   — Chinese display name stored on detected entities.
+    - ``group_name`` — theme group shown in the settings table ("group" is a
+                       reserved SQL word, hence the column name).
+    - ``rule``       — one-line detection summary (settings display) and, for
+                       custom types, injected into the prompt so the model
+                       knows what to extract.
+    - ``aliases``    — comma-separated variant labels the model may emit
+                       instead of ``label_en``.
+    - ``enabled``    — the per-type checkbox of the detection-scope feature
+                       (replaces the ``mpscope`` code_dictionary rows).
+    - ``is_builtin`` — builtin rows cannot be deleted (only edited); custom
+                       rows can be deleted outright.
+
+    Loaded per detection *task* (not per segment) via
+    ``internal.memprivacy.memprivacy_infer.load_memprivacy_scope_context``.
+    Seeded by Alembic migration with the 28 factory types; there is no
+    hardcoded runtime fallback — a database failure raises so the detection
+    task surfaces the error instead of silently returning partial results.
+    """
+
+    __tablename__ = "memprivacy_scope_types"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="memprivacy_scope_type_pkey"),
+        sa.UniqueConstraint("code", name="memprivacy_scope_type_code_unique"),
+        sa.Index("memprivacy_scope_type_label_en_idx", "label_en"),
+        sa.Index("memprivacy_scope_type_sort_idx", "sort_order"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        StringUUID,
+        primary_key=True,
+        init=False,
+        insert_default=lambda: str(uuidv7()),
+        default_factory=lambda: str(uuidv7()),
+    )
+    code: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    privacy_level: Mapped[str] = mapped_column(sa.String(8), nullable=False)
+    label_en: Mapped[str] = mapped_column(sa.String(255), nullable=False)
+    label_zh: Mapped[str] = mapped_column(sa.String(255), nullable=False)
+    group_name: Mapped[str] = mapped_column(sa.String(255), nullable=False, default="")
+    rule: Mapped[str] = mapped_column(LongText, nullable=False, default="")
+    aliases: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
+    is_builtin: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, server_default=sa.text("false"), default=False
+    )
+    sort_order: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    enabled: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, server_default=sa.text("true"), default=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp(), init=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+        init=False,
+    )

@@ -41,6 +41,20 @@ Key invariants & gotchas
   never ``str.format`` — so arbitrary braces/JSON examples in the template
   are safe. ``prompts/detect.default.txt`` is the factory backup powering
   the console "reset to default" action and is never written at runtime.
+- **Table-driven detection taxonomy**: the sensitive-type definitions (28
+  factory types plus admin-defined custom ones) live in the
+  ``memprivacy_scope_types`` table (see ``models/memprivacy_scope_type.py``)
+  and are read per detection *task* via
+  :func:`load_memprivacy_scope_context`. The settings screen manages the
+  table (GET/POST /inner/raner/memprivacy-scope for the enabled flags,
+  POST/PUT/DELETE /inner/raner/memprivacy-custom-types for type CRUD), so
+  edits take effect on the next task without a restart. Factory seed data
+  lives only in the Alembic migration ``e7b2c9d4f1a8`` — there is no runtime
+  copy. The restriction is enforced twice: a whitelist block injected into
+  the prompt and a post-filter on the model output. Unknown model output
+  types fail OPEN (kept). A database failure while loading the taxonomy
+  raises :class:`ScopeContextError` — the detection task reports the error
+  instead of silently degrading. RaNER/regex mode is unaffected.
 """
 
 import json
@@ -124,7 +138,7 @@ def save_detection_prompt_file(content: str) -> None:
     _PROMPT_FILE.write_text(content, encoding="utf-8")
 
 
-def _build_prompt_messages(text: str) -> list:
+def _build_prompt_messages(text: str, scope_ctx: "MemprivacyScopeContext") -> list:
     """Build the prompt messages for MemPrivacy following the official reference.
 
     The prompt template (``prompts/detect.txt``, synced with
@@ -138,6 +152,15 @@ def _build_prompt_messages(text: str) -> list:
     - ``{input_dialogue_content}`` — the dialogue text, JSON-serialised so
       the model sees a clear boundary between instructions and data.
 
+    ``scope_ctx`` is the task-level taxonomy snapshot (see
+    :func:`load_memprivacy_scope_context`). Its ``instruction_block`` is
+    injected immediately before the ``# Input`` section and may contain:
+
+    - a whitelist restricting extraction to the enabled types (only when the
+      selection is narrower than the full taxonomy), and/or
+    - definitions of the admin-defined custom types so the model can emit
+      their tags.
+
     The official reference implementation (MemTensor/MemPrivacy README and
     ``src/`` writer function) concatenates ``system_prompt + query`` and
     sends the result as a **single user message** — the Qwen3 chat template
@@ -149,6 +172,16 @@ def _build_prompt_messages(text: str) -> list:
     braces in the template's JSON examples need no escaping.
     """
     template = _load_prompt_template()
+
+    scope_block = scope_ctx.instruction_block
+    if scope_block:
+        if _SCOPE_ANCHOR in template:
+            template = template.replace(_SCOPE_ANCHOR, f"{scope_block}{_SCOPE_ANCHOR}", 1)
+        else:
+            # Customised prompt with the anchor removed: append at the end so
+            # the scope restriction still reaches the model.
+            template = f"{template.rstrip()}\n\n{scope_block}"
+
     dialogue_content = json.dumps(
         {"role": "user", "content": text},
         ensure_ascii=False,
@@ -164,50 +197,187 @@ def _build_prompt_messages(text: str) -> list:
     ]
 
 
-# MemPrivacy English privacy_type labels -> Chinese display names.
-# Mirrors the ENTITY_TYPE_MAP pattern in raner_infer.py so the frontend
-# ENTITY_CONFIGS table can look up highlight styles by Chinese key.
-PRIVACY_TYPE_MAP = {
-    # PL4 (Confidential / Credentials)
-    "Real Name": "人名",
-    "Phone Number": "手机号码",
-    "Email": "邮箱",
-    "ID Number": "身份证号",
-    "Bank Card": "银行卡号",
-    "Financial Account": "银行卡号",
-    "IP Address": "IP地址",
-    "Address": "地名",
-    "Location": "地名",
-    "Workplace": "组织机构",
-    "Organization": "组织机构",
-    "Password": "密码",
-    "Verification Code": "验证码",
-    "Token": "令牌",
-    "API Key": "API密钥",
-    "Key": "密钥",
-    "Private Key": "私钥",
-    "Payment Security Code": "支付安全码",
-    "Database Connection String": "数据库连接串",
-    "Vulnerability Details": "漏洞详情",
-    "Business Secret": "商业机密",
-    # PL3 (Highly Sensitive PII)
-    "Medical Health": "医疗健康",
-    "Precise Location": "精确位置",
-    "Transaction Record": "交易记录",
-    "Assets/Income": "资产收入",
-    "Itinerary/Trajectory": "行程轨迹",
-    "Biometrics": "生物特征",
-    "Communication Content": "通信内容",
-    "Sensitive Identity": "敏感身份",
-    "Judicial Record": "司法记录",
-    # PL2 (Identifiable PII)
-    "Detailed Address": "详细地址",
-    "Account ID": "账号标识",
-    "Username": "用户名",
-    "Network Identifier": "网络标识",
-    "Identity Background": "身份背景",
-    "Relationship Info": "关系信息",
-}
+# ===========================================================================
+# Configurable detection taxonomy (MemPrivacy modes 2/3 only)
+# ===========================================================================
+# The runtime taxonomy lives in the ``memprivacy_scope_types`` table (28
+# factory rows seeded by Alembic ``e7b2c9d4f1a8`` plus any admin-defined
+# custom types created on the settings screen). Per detection *task* the
+# table is loaded once into a :class:`MemprivacyScopeContext` via
+# :func:`load_memprivacy_scope_context`, which drives:
+#   1. the settings UI checklist (GET/POST /inner/raner/memprivacy-scope),
+#   2. the prompt injection (whitelist + custom type definitions),
+#   3. post-filtering of model output (``_locate_and_normalize``).
+# The factory seed data lives ONLY in that migration — there is deliberately
+# no runtime copy of it, so an empty / broken table surfaces as
+# :class:`ScopeContextError` instead of silently degrading.
+#
+# ``aliases`` covers variant labels the model may emit instead of the canonical
+# English tag. Output whose ``privacy_type`` matches no known label/alias is a
+# genuinely unknown type and is KEPT (fail-open) so newly emerging sensitive
+# categories are never silently dropped.
+
+
+class ScopeContextError(RuntimeError):
+    """Raised when the detection taxonomy cannot be loaded from the database.
+
+    Deliberately NOT swallowed anywhere: per the product decision a taxonomy
+    outage must surface as an error on the detection task instead of silently
+    degrading to a partial / default type set.
+    """
+
+
+class MemprivacyScopeContext:
+    """Immutable per-task snapshot of the detection taxonomy.
+
+    Built once per detection task (document sweep / single request / image)
+    by :func:`load_memprivacy_scope_context` and passed down to every
+    segment-level ``memprivacy_predict`` call, so a batch never re-reads the
+    table per chunk.
+
+    Attributes:
+        types: taxonomy rows as dicts (``id``/``code``/``privacy_level``/
+            ``label_en``/``label_zh``/``group``/``rule``/``aliases``/
+            ``is_builtin``/``enabled``), ordered for the settings table.
+        alias_to_code: English label / alias variant -> canonical code.
+        code_to_zh: canonical code -> Chinese display name (stored on
+            detected entities' ``entity_type``).
+        enabled_codes: canonical codes whose checkbox is on.
+        scope_codes: every known canonical code (enabled or not).
+        instruction_block: prebuilt prompt fragment (whitelist when the
+            selection is narrower than the full taxonomy, plus definitions
+            of enabled custom types) injected before the ``# Input`` anchor.
+    """
+
+    __slots__ = (
+        "types",
+        "alias_to_code",
+        "code_to_zh",
+        "enabled_codes",
+        "scope_codes",
+        "instruction_block",
+    )
+
+    def __init__(self, rows: list) -> None:
+        self.types: list[dict[str, object]] = []
+        self.alias_to_code: dict[str, str] = {}
+        self.code_to_zh: dict[str, str] = {}
+        for r in rows:
+            aliases = [a.strip() for a in (r.aliases or "").split(",") if a.strip()]
+            self.types.append(
+                {
+                    "id": r.id,
+                    "code": r.code,
+                    "privacy_level": r.privacy_level,
+                    "label_en": r.label_en,
+                    "label_zh": r.label_zh,
+                    "group": r.group_name,
+                    "rule": r.rule,
+                    "aliases": aliases,
+                    "is_builtin": r.is_builtin,
+                    "enabled": r.enabled,
+                }
+            )
+            # Later rows never shadow earlier ones for the same label.
+            self.alias_to_code.setdefault(r.label_en, r.code)
+            for alias in aliases:
+                self.alias_to_code.setdefault(alias, r.code)
+            self.code_to_zh.setdefault(r.code, r.label_zh)
+
+        self.enabled_codes = frozenset(r.code for r in rows if r.enabled)
+        self.scope_codes = frozenset(r.code for r in rows)
+        self.instruction_block = self._build_instruction_block()
+
+    def _build_instruction_block(self) -> str:
+        blocks: list[str] = []
+
+        # 1) Whitelist: only injected when the selection is narrower than the
+        #    full taxonomy (the stock prompt already extracts everything).
+        if self.enabled_codes < self.scope_codes:
+            lines = [
+                "# Detection Scope (User-Configured Whitelist)",
+                "For THIS analysis only, extract information of EXACTLY the privacy types listed below. "
+                "Do NOT extract any other type even if it matches the PL2-PL4 rules above.",
+            ]
+            by_level: dict[str, list[str]] = {}
+            for t in self.types:
+                if t["code"] in self.enabled_codes:
+                    by_level.setdefault(str(t["privacy_level"]), []).append(str(t["label_en"]))
+            for level in ("PL4", "PL3", "PL2"):
+                labels = by_level.get(level)
+                if labels:
+                    lines.append(f"- {level}: {', '.join(labels)}")
+            blocks.append("\n".join(lines))
+
+        # 2) Custom type definitions: the stock prompt knows nothing about
+        #    admin-defined types, so teach the model their tags + rules.
+        custom = [
+            t
+            for t in self.types
+            if not t["is_builtin"] and t["code"] in self.enabled_codes and t["rule"]
+        ]
+        if custom:
+            lines = [
+                "# Custom Type Definitions (Admin-Configured)",
+                "Besides the standard PL2-PL4 types above, also extract the following "
+                "user-defined sensitive types when the content matches their description:",
+            ]
+            for t in custom:
+                lines.append(f"- `{t['label_en']}` (privacy level {t['privacy_level']}): {t['rule']}")
+            blocks.append("\n".join(lines))
+
+        if not blocks:
+            return ""
+        return "\n\n".join(blocks) + "\n\n"
+
+
+def load_memprivacy_scope_context() -> MemprivacyScopeContext:
+    """Load the taxonomy snapshot for one detection task.
+
+    Reads every ``memprivacy_scope_types`` row. Normal deployments are seeded
+    by Alembic ``e7b2c9d4f1a8``; there is no runtime re-seeding — an empty
+    table means the migration was skipped and is surfaced as an error.
+
+    Raises:
+        ScopeContextError: on any database failure or when the table ends up
+            empty — callers surface this as a task error (never a silent
+            fallback to a default taxonomy).
+    """
+    from sqlalchemy import select
+
+    from extensions.ext_database import db
+    from models.memprivacy_scope_type import MemprivacyScopeType
+
+    try:
+        rows = list(
+            db.session.scalars(
+                select(MemprivacyScopeType).order_by(
+                    MemprivacyScopeType.sort_order.asc(), MemprivacyScopeType.code.asc()
+                )
+            ).all()
+        )
+    except ScopeContextError:
+        raise
+    except Exception as e:
+        _logger.exception("Failed to load memprivacy scope taxonomy from database")
+        raise ScopeContextError(f"敏感信息类型配置加载失败（memprivacy_scope_types）：{e}") from e
+
+    if not rows:
+        raise ScopeContextError("敏感信息类型配置为空（memprivacy_scope_types 表无记录），请检查数据库迁移")
+
+    ctx = MemprivacyScopeContext(rows)
+    _logger.info(
+        "MemPrivacy taxonomy loaded: %d types (%d enabled, %d custom)",
+        len(ctx.scope_codes),
+        len(ctx.enabled_codes),
+        sum(1 for t in ctx.types if not t["is_builtin"]),
+    )
+    return ctx
+
+
+# Anchor in the prompt template where the scope whitelist block is inserted
+# (just before the runtime input section).
+_SCOPE_ANCHOR = "# Input"
 
 
 def _strip_think_block(content: str) -> str:
@@ -224,7 +394,11 @@ def _strip_think_block(content: str) -> str:
     ).strip()
 
 
-def _locate_and_normalize(text: str, raw_items: list[dict]) -> list[dict]:
+def _locate_and_normalize(
+    text: str,
+    raw_items: list[dict],
+    scope_ctx: "MemprivacyScopeContext",
+) -> list[dict]:
     """Convert raw model output into the RaNER-compatible entity schema.
 
     For each item the model returned, locate ``original_text`` inside the
@@ -233,6 +407,13 @@ def _locate_and_normalize(text: str, raw_items: list[dict]) -> list[dict]:
     scan the entire text and create a separate entity for every occurrence.
 
     Spans that cannot be found (hallucination / reformatting) are dropped.
+
+    ``scope_ctx`` applies the task's taxonomy snapshot: items whose
+    ``privacy_type`` canonicalises to a known code outside the enabled set
+    are dropped (post-filter safety net behind the prompt-level whitelist).
+    Types that match NO known code/alias are genuinely unknown categories
+    and are KEPT (fail-open) so new sensitive categories are never silently
+    lost.
 
     Adds ``source="memprivacy"`` and ``prob=None`` so the frontend can
     distinguish MemPrivacy entities from RaNER / regex ones, and carries
@@ -245,8 +426,13 @@ def _locate_and_normalize(text: str, raw_items: list[dict]) -> list[dict]:
         if not span:
             continue
 
-        raw_type = item.get("privacy_type", "")
-        cn_type = PRIVACY_TYPE_MAP.get(raw_type, raw_type or "其他")
+        raw_type = (item.get("privacy_type") or "").strip()
+        scope_code = scope_ctx.alias_to_code.get(raw_type)
+        if scope_code is not None and scope_code not in scope_ctx.enabled_codes:
+            _logger.debug("Dropping out-of-scope MemPrivacy entity type '%s' (code=%s)", raw_type, scope_code)
+            continue
+
+        cn_type = scope_ctx.code_to_zh.get(scope_code, raw_type) if scope_code else (raw_type or "其他")
 
         # Find ALL occurrences of this span in the input text.
         search_start = 0
@@ -315,6 +501,7 @@ def memprivacy_predict(
     tenant_id: str,
     mode: str = "2",
     return_metadata: bool = False,
+    scope_ctx: "MemprivacyScopeContext | None" = None,
 ) -> list[dict] | tuple[list[dict], dict]:
     """Detect sensitive information in ``text`` via MemPrivacy model.
 
@@ -325,6 +512,11 @@ def memprivacy_predict(
     The model is invoked through Dify's internal ``ModelManager``, which
     picks up the provider credentials that the admin configured in the
     "Model Provider" screen. No separate HTTP client is managed here.
+
+    ``scope_ctx`` is the task-level taxonomy snapshot; batch callers load it
+    once via :func:`load_memprivacy_scope_context` and pass it down so a
+    document sweep never re-reads the table per segment. ``None`` (default)
+    loads a fresh snapshot for this single call.
 
     Returns a list of entity dicts in the same schema as ``raner_predict``:
     ``{entity_text, entity_type, start, end, prob, source}``, plus the extra
@@ -376,7 +568,18 @@ def memprivacy_predict(
     except (TypeError, ValueError):
         context_size = None
 
-    prompt_messages = _build_prompt_messages(text)
+    # Task-level taxonomy snapshot (loaded once per task by batch callers;
+    # a bare single-call invocation loads its own snapshot here).
+    if scope_ctx is None:
+        scope_ctx = load_memprivacy_scope_context()
+    _logger.info(
+        "MemPrivacy detection scope: %d/%d types enabled (mode=%s)",
+        len(scope_ctx.enabled_codes),
+        len(scope_ctx.scope_codes),
+        mode,
+    )
+
+    prompt_messages = _build_prompt_messages(text, scope_ctx)
     _logger.debug("MemPrivacy prompt built (mode=%s, model=%s, text_len=%d)", mode, model_name, len(text))
 
     model_parameters = {
@@ -473,7 +676,7 @@ def memprivacy_predict(
         )
         raise ValueError("MemPrivacy returned non-array JSON")
 
-    entities = _locate_and_normalize(text, raw_items)
+    entities = _locate_and_normalize(text, raw_items, scope_ctx)
 
     _logger.info(
         "MemPrivacy detected %d/%d entities (dropped %d not found in text)",

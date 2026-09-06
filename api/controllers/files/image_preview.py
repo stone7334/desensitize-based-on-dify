@@ -162,7 +162,8 @@ class MaskedImageApi(Resource):
     the existing preview URL authorizes this endpoint too.
 
     Returns the burned PNG, or 404 when no masked copy is available — the
-    frontend treats 404 as "fall back to the original image + SVG overlay".
+    frontend treats 404 as an error state (placeholder with retry button),
+    and does NOT fall back to the original image.
     """
 
     @files_ns.doc("get_masked_image")

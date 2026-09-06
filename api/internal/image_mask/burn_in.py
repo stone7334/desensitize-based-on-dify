@@ -40,8 +40,8 @@ Key invariants
   ``controllers/console/datasets/datasets_segments.py::_resolve_sensitive_entities``),
   keeping the burned copy consistent with what the frontend would overlay.
 - Failures never propagate to callers that use this module as a cache layer —
-  a missing/broken copy must degrade to 404 (frontend falls back to the SVG
-  overlay), not raise.
+  a missing/broken copy must degrade to 404 (frontend shows an error
+  placeholder and does NOT fall back to the original image), not raise.
 """
 
 import io
@@ -354,8 +354,8 @@ def get_or_burn_masked_image(upload_file_id: str, tenant_id: str) -> bytes | Non
          DB, load the original bytes, burn, persist the copy, return it.
       4. No entities / burn failure: fall back to the *other* mode's cached
          copy (covers a mask-mode switch right after a decode failure), then
-         ``None`` — the caller must answer 404 so the frontend falls back to
-         the SVG overlay.
+         ``None`` — the caller must answer 404 so the frontend shows an error
+         placeholder (not the original image).
 
     Concurrency note: two simultaneous cold requests may both burn and both
     ``storage.save``; the writes are idempotent (same output) so no lock is

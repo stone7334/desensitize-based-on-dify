@@ -1,5 +1,6 @@
 import type { FC } from 'react'
 import type { SensitiveEntity } from '@/models/datasets'
+import { Button } from '@langgenius/dify-ui/button'
 import { Dialog, DialogContent } from '@langgenius/dify-ui/dialog'
 import { toast } from '@langgenius/dify-ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/tooltip'
@@ -9,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useHotkeys } from 'react-hotkeys-hook'
 import { useTranslation } from 'react-i18next'
 import { downloadUrl } from '@/utils/download'
-import { bboxToPolygon, getEntityColor, maskedImageUrl, pickMaskRects, useMaskMode, uuidOf } from '../image-gallery/bbox-utils'
+import { bboxToPolygon, maskedImageUrl, uuidOf } from '../image-gallery/bbox-utils'
 
 type ImagePreviewProps = {
   url: string
@@ -44,9 +45,6 @@ const ImagePreview: FC<ImagePreviewProps> = ({
   const imgRef = useRef<HTMLImageElement>(null)
   const dragStartRef = useRef({ x: 0, y: 0 })
   const [isCopied, setIsCopied] = useState(false)
-  // 遮盖方式（与设置页「图片敏感信息遮盖方式」及缩略图 BboxLayer 口径一致）
-  const maskMode = useMaskMode()
-
   const openInNewTab = () => {
     // Open in a new window, considering the case when the page is inside an iframe
     if (url.startsWith('http') || url.startsWith('https')) {
@@ -202,16 +200,15 @@ const ImagePreview: FC<ImagePreviewProps> = ({
   }, [entities, url])
 
   // 烧录遮盖副本直显（所见即所得）：有 bbox 实体的图片优先加载后端烧录副本
-  // （遮盖已画进像素）；加载失败（404 等）回退原图并走下方 SVG overlay 兜底
-  // （原有画框逻辑保留，不删）。
-  const maskedSrc = useMemo(() => maskedImageUrl(url), [url])
-  const [maskedState, setMaskedState] = useState<{ url: string, failed: boolean }>({ url: '', failed: false })
-  // 切换图片（上一张/下一张）时重置回退标记，重新尝试副本
-  // （React 认可的「渲染期按 props 变化调整 state」模式，避免 effect 里 setState）
-  if (maskedState.url !== url)
-    setMaskedState({ url, failed: false })
-  const maskedError = maskedState.url === url ? maskedState.failed : false
-  const useMasked = !!maskedSrc && !maskedError && currentBboxEntities.length > 0
+  // （遮盖已画进像素）；加载失败（404 等）显示报错占位，不回退原图。
+  const [retryKey, setRetryKey] = useState(0)
+  const maskedSrc = useMemo(() => maskedImageUrl(url), [url, retryKey])
+  const [failedUrl, setFailedUrl] = useState<string>('')
+  // 切换图片（上一张/下一张）时重置失败标记，重新尝试遮盖图
+  if (failedUrl && failedUrl !== url)
+    setFailedUrl('')
+  const maskedError = failedUrl === url
+  const useMasked = !!maskedSrc && currentBboxEntities.length > 0
 
   return (
     <Dialog
@@ -239,72 +236,46 @@ const ImagePreview: FC<ImagePreviewProps> = ({
           style={{ cursor: scale > 1 ? 'move' : 'default' }}
         >
           <div className="relative inline-block max-h-full max-w-full">
-            <img
-              ref={imgRef}
-              alt={title}
-              src={isBase64(url) ? `data:image/png;base64,${url}` : useMasked ? maskedSrc! : url}
-              onError={() => {
-                // 烧录副本加载失败 → 回退原图 + overlay 兜底
-                if (useMasked)
-                  setMaskedState({ url, failed: true })
-              }}
-              className="block max-h-full max-w-full"
-              style={{
-                transform: `scale(${scale}) translate(${position.x}px, ${position.y}px)`,
-                transition: isDragging ? 'none' : 'transform 0.2s ease-in-out',
-              }}
-              data-testid="image-preview-image"
-            />
-            {!useMasked && currentBboxEntities.map((entity, i) => {
-              const polygon = bboxToPolygon(entity.image_bbox)
-              if (!polygon)
-                return null
-              const color = getEntityColor(entity.entity_type)
-              const points = polygon.map(p => `${p[0]},${p[1]}`).join(' ')
-              // 「黑色方块遮盖」：逐字黑块优先，无逐字数据回退整框填黑
-              const maskRects = maskMode === 'blackout' ? pickMaskRects(entity) : null
-              return (
-                <svg
-                  key={`${entity.entity_type}-${i}`}
-                  viewBox="0 0 1000 1000"
-                  preserveAspectRatio="none"
-                  style={{
-                    position: 'absolute',
-                    left: 0,
-                    top: 0,
-                    width: '100%',
-                    height: '100%',
-                    pointerEvents: 'none',
-                    zIndex: 3,
-                    transform: `scale(${scale}) translate(${position.x}px, ${position.y}px)`,
-                    transition: isDragging ? 'none' : 'transform 0.2s ease-in-out',
-                  }}
-                >
-                  <title>{`${entity.entity_type}${entity.prob != null ? ` · ${Math.round(entity.prob * 100)}%` : ''}`}</title>
-                  {maskRects && maskRects.length > 0
-                    ? maskRects.map(([x1, y1, x2, y2]) => (
-                        <rect
-                          key={`${x1}-${y1}-${x2}`}
-                          x={x1}
-                          y={y1}
-                          width={x2 - x1}
-                          height={y2 - y1}
-                          fill="#000"
-                        />
-                      ))
-                    : (
-                        <polygon
-                          points={points}
-                          fill={maskMode === 'blackout' ? '#000' : `${color}22`}
-                          stroke={maskMode === 'blackout' ? 'none' : color}
-                          strokeWidth="3"
-                          strokeLinejoin="round"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      )}
-                </svg>
-              )
-            })}
+            {maskedError
+              ? (
+                  <div
+                    className="flex flex-col items-center justify-center gap-3 rounded-lg border border-[#fda29b] bg-[#fff5f5] px-8 py-12 text-center"
+                    style={{ minWidth: '300px', minHeight: '200px' }}
+                  >
+                    <span className="i-ri-error-warning-line text-3xl text-[#f04438]" />
+                    <span className="text-sm text-[#d92d20]">{t('operation.maskedImageLoadFailed', { ns: 'common' })}</span>
+                    <Button
+                      variant="secondary"
+                      tone="destructive"
+                      size="small"
+                      className="mt-1"
+                      onClick={() => {
+                        setFailedUrl('')
+                        setRetryKey(k => k + 1)
+                      }}
+                    >
+                      {t('operation.retry', { ns: 'common' })}
+                    </Button>
+                  </div>
+                )
+              : (
+                  <img
+                    ref={imgRef}
+                    alt={title}
+                    src={isBase64(url) ? `data:image/png;base64,${url}` : useMasked ? maskedSrc! : url}
+                    onError={() => {
+                    // 遮盖图加载失败 → 显示报错占位，不回退原图
+                      if (useMasked)
+                        setFailedUrl(url)
+                    }}
+                    className="block max-h-full max-w-full"
+                    style={{
+                      transform: `scale(${scale}) translate(${position.x}px, ${position.y}px)`,
+                      transition: isDragging ? 'none' : 'transform 0.2s ease-in-out',
+                    }}
+                    data-testid="image-preview-image"
+                  />
+                )}
           </div>
         </div>
         <Tooltip>

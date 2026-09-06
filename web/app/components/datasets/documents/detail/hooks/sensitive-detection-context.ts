@@ -12,6 +12,8 @@ export type FlattenedSensitiveEntity = {
   prob?: number
   source?: string
   privacy_level?: string | null
+  /** Set for image-detection entities (Qwen2-VL / PP-OCRv6) — the image they were found on */
+  image_url?: string | null
 }
 
 export type TargetEntityLocation = {

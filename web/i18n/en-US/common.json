@@ -512,6 +512,7 @@
   "operation.learnMore": "Learn More",
   "operation.lineBreak": "Line break",
   "operation.log": "Log",
+  "operation.maskedImageLoadFailed": "Masked image failed to load. Please refresh and retry.",
   "operation.more": "More",
   "operation.no": "No",
   "operation.noSearchCount": "0 {{content}}",

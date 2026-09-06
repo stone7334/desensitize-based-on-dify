@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useTranslation } from '#i18n'
 import Form from '@/app/components/datasets/settings/form'
 import ImageDetectionSection from '@/app/components/datasets/settings/form/components/image-detection-section'
+import MemprivacyScopeSection from '@/app/components/datasets/settings/form/components/memprivacy-scope-section'
 import SensitiveModelSection from '@/app/components/datasets/settings/form/components/sensitive-model-section'
 
 const Settings = () => {
@@ -52,6 +53,7 @@ const Settings = () => {
         {activeTab === 'settings2' && (
           <div className="px-20 pt-4 pb-8">
             <SensitiveModelSection />
+            <MemprivacyScopeSection />
           </div>
         )}
         {activeTab === 'settings3' && (

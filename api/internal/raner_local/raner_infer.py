@@ -470,7 +470,13 @@ def regex_pii_extract(text: str):
     return res
 
 
-def get_all_sensitive_info(text: str, mode: str = "1", tenant_id: str | None = None, return_metadata: bool = False):
+def get_all_sensitive_info(
+    text: str,
+    mode: str = "1",
+    tenant_id: str | None = None,
+    return_metadata: bool = False,
+    scope_ctx=None,
+):
     """合并敏感信息检测结果，根据 mode 选择检测通道。
 
     Args:
@@ -485,6 +491,11 @@ def get_all_sensitive_info(text: str, mode: str = "1", tenant_id: str | None = N
         tenant_id: 当前租户 ID，MemPrivacy 模式下必需（用于通过 ModelManager
             获取模型实例）。RaNER 模式下忽略此参数。
         return_metadata: 是否返回 token 使用量等元数据。
+        scope_ctx: MemPrivacy 任务级类型表快照
+            (``internal.memprivacy.memprivacy_infer.MemprivacyScopeContext``)。
+            批量调用方应在任务开始时通过 ``load_memprivacy_scope_context()``
+            加载一次并传下来，避免每个分段重复读表；``None`` 时由单次调用
+            自行加载。RaNER 模式下忽略此参数。
 
     返回的实体 dict schema 两种模式一致：``entity_text`` / ``entity_type`` /
     ``start`` / ``end`` / ``prob`` / ``source``；MemPrivacy 模式额外携带
@@ -496,7 +507,9 @@ def get_all_sensitive_info(text: str, mode: str = "1", tenant_id: str | None = N
         _logger.info("Routing to MemPrivacy mode=%s (tenant_id=%s)", mode, tenant_id)
         from internal.memprivacy.memprivacy_infer import memprivacy_predict
 
-        return memprivacy_predict(text, tenant_id=tenant_id or "", mode=mode, return_metadata=return_metadata)
+        return memprivacy_predict(
+            text, tenant_id=tenant_id or "", mode=mode, return_metadata=return_metadata, scope_ctx=scope_ctx
+        )
 
     _logger.info("Routing to RaNER+regex mode")
     ner_ents = raner_predict(text)

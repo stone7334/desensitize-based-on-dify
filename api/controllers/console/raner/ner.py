@@ -12,7 +12,7 @@ from uuid import UUID
 from flask import Response, request, stream_with_context
 from flask_restx import Resource, fields
 from pydantic import BaseModel, Field
-from sqlalchemy import select, type_coerce, update
+from sqlalchemy import or_, select, type_coerce, update
 from sqlalchemy.dialects.postgresql import JSONB
 from werkzeug.exceptions import Forbidden, NotFound
 
@@ -30,7 +30,9 @@ from graphon.model_runtime.errors.invoke import (
 )
 from internal.image_mask.burn_in import delete_masked_copies
 from internal.memprivacy.memprivacy_infer import (
+    ScopeContextError,
     apply_segment_token_usage,
+    load_memprivacy_scope_context,
     record_failed_segment_usage,
 )
 from internal.memprivacy.memprivacy_infer import (
@@ -405,6 +407,10 @@ class NerApi(Resource):
                 # silently returning an empty result.
                 logger.exception("Model service unavailable during NER extraction")
                 raise
+            except ScopeContextError as e:
+                # Taxonomy outage must surface, never degrade to "no entities".
+                logger.exception("Detection taxonomy unavailable during NER extraction")
+                raise InternalServerError(str(e))
             except Exception:
                 logger.exception("Combined NER extraction failed")
                 all_ents = []
@@ -419,6 +425,9 @@ class NerApi(Resource):
             except (InvokeAuthorizationError, InvokeServerUnavailableError):
                 logger.exception("Model service unavailable during NER extraction")
                 raise
+            except ScopeContextError as e:
+                logger.exception("Detection taxonomy unavailable during NER extraction")
+                raise InternalServerError(str(e))
             except Exception:
                 logger.exception("Combined NER extraction failed")
                 all_ents = []
@@ -433,6 +442,9 @@ class NerApi(Resource):
             except (InvokeAuthorizationError, InvokeServerUnavailableError):
                 logger.exception("Model service unavailable during MemPrivacy detection")
                 raise
+            except ScopeContextError as e:
+                logger.exception("Detection taxonomy unavailable during MemPrivacy detection")
+                raise InternalServerError(str(e))
             except Exception:
                 logger.exception("MemPrivacy detection failed")
                 all_ents = []
@@ -462,7 +474,11 @@ class NerApi(Resource):
         }, 200
 
 
-def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int, int, int]:
+def _detect_and_persist_segments(
+    document_id: str,
+    tenant_id: str,
+    scope_ctx=None,
+) -> tuple[int, int, int]:
     """Detect sensitive entities in all completed segments of a document and
     write the entity list (type + start/end offsets) to the segment.
 
@@ -481,6 +497,10 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
     Args:
         document_id: Document whose segments should be annotated.
         tenant_id: Tenant scope for the segment query.
+        scope_ctx: MemPrivacy taxonomy snapshot loaded ONCE by the caller
+            (``load_memprivacy_scope_context``) for the whole task — the
+            per-segment loop must not re-read the table for every chunk.
+            ``None`` for RaNER mode.
 
     Returns:
         ``(updated, failed, total)`` — segments with entity data written,
@@ -500,6 +520,10 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
     _, _, get_all_sensitive_info = _get_raner_funcs()
     mode = get_current_pii_mode()
     image_enabled = get_image_detection_enabled()
+    if mode in ("2", "3") and scope_ctx is None:
+        # Defensive: callers are expected to preload (so a taxonomy outage
+        # surfaces before any work starts), but keep single-call semantics.
+        scope_ctx = load_memprivacy_scope_context()
 
     # ---- Step 1 prep: clear text-mode column for ALL segments of this doc ---
     if mode == "3":
@@ -537,7 +561,9 @@ def _detect_and_persist_segments(document_id: str, tenant_id: str) -> tuple[int,
         started = time.perf_counter()
         try:
             # ---- Step 1: text-mode detection (existing) --------------------
-            ents, metadata = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id, return_metadata=True)
+            ents, metadata = get_all_sensitive_info(
+                raw, mode=mode, tenant_id=tenant_id, return_metadata=True, scope_ctx=scope_ctx
+            )
             if mode == "3":
                 seg.sensitive_entities_memprivacy_17b = ents or None
             elif mode == "2":
@@ -591,6 +617,27 @@ def _normalize_image_ents(raw):
     if isinstance(raw, dict):
         return raw
     return {}
+
+
+def _segment_image_entities(seg) -> list:
+    """Return image-detection entities for the *currently selected* engine.
+
+    ``sensitive_entities_image`` is a dict keyed by engine source (see
+    :data:`ENGINE_TO_SOURCE_KEY`). Only the entry matching the image engine
+    the user currently has selected is returned — this mirrors the merge
+    the segment-list endpoint performs in
+    ``controllers/console/datasets/datasets_segments.py._resolve_sensitive_entities``
+    (``sensitive_entities = text_ents + image_ents``), so the "all entities"
+    endpoint counts exactly the entities the user can see rendered on the
+    segment cards (bbox overlay on the image), regardless of the active
+    text-detection mode (RaNER/MemPrivacy).
+    """
+    raw_image = seg.sensitive_entities_image
+    if not isinstance(raw_image, dict):
+        return []
+    engine = get_image_detection_engine()
+    source_key = ENGINE_TO_SOURCE_KEY.get(engine, engine)
+    return raw_image.get(source_key) or []
 
 
 def _run_image_detection(seg: DocumentSegment, tenant_id: str, *, mode: str = "1") -> None:
@@ -732,14 +779,28 @@ class DatasetSensitiveDetectSaveApi(Resource):
         if not current_user.is_dataset_editor:
             raise Forbidden()
 
+        mode = get_current_pii_mode()
+
+        # Taxonomy snapshot for the whole task — loaded ONCE before the sweep
+        # so a taxonomy outage surfaces as an error instead of silently
+        # failing every segment (or worse, degrading to a default type set).
+        scope_ctx = None
+        if mode in ("2", "3"):
+            scope_ctx = load_memprivacy_scope_context()
+
         try:
-            updated, failed, total = _detect_and_persist_segments(document_id_str, current_tenant_id)
+            updated, failed, total = _detect_and_persist_segments(
+                document_id_str, current_tenant_id, scope_ctx=scope_ctx
+            )
         except ValueError as e:
             raise ModelNotConfiguredError(str(e))
+        except ScopeContextError as e:
+            logger.exception("Detection taxonomy unavailable during batch detection")
+            raise InternalServerError(str(e))
         return {"updated": updated, "failed": failed, "total": total}, 200
 
 
-def _stream_detect_and_persist(document_id: str, tenant_id: str):
+def _stream_detect_and_persist(document_id: str, tenant_id: str, scope_ctx=None):
     """Generator that detects sensitive entities segment-by-segment and yields
     SSE-formatted progress events.
 
@@ -797,7 +858,9 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str):
         raw = seg.content
         started = time.perf_counter()
         try:
-            ents, metadata = get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id, return_metadata=True)
+            ents, metadata = get_all_sensitive_info(
+                raw, mode=mode, tenant_id=tenant_id, return_metadata=True, scope_ctx=scope_ctx
+            )
             if mode == "3":
                 seg.sensitive_entities_memprivacy_17b = ents or None
             elif mode == "2":
@@ -903,20 +966,30 @@ class DatasetSensitiveDetectSaveStreamApi(Resource):
         # Pre-check model availability BEFORE constructing the streaming
         # Response so that model-availability errors surface as a proper
         # 400 JSON response instead of an SSE stream.
+        scope_ctx = None
         try:
             if mode in ("2", "3"):
                 from internal.memprivacy.memprivacy_infer import _ensure_model_available
 
                 _ensure_model_available(tenant_id=current_tenant_id, mode=mode)
+                # Taxonomy snapshot for the whole task — loaded once here so
+                # a taxonomy outage surfaces as a JSON error instead of
+                # killing the stream mid-flight.
+                scope_ctx = load_memprivacy_scope_context()
             else:
                 from internal.raner_local.raner_infer import _ensure_raner_available
 
                 _ensure_raner_available()
         except ValueError as e:
             raise ModelNotConfiguredError(str(e))
+        except ScopeContextError as e:
+            logger.exception("Detection taxonomy unavailable before streaming task")
+            raise InternalServerError(str(e))
 
         return Response(
-            stream_with_context(_stream_detect_and_persist(document_id_str, current_tenant_id)),
+            stream_with_context(
+                _stream_detect_and_persist(document_id_str, current_tenant_id, scope_ctx=scope_ctx)
+            ),
             mimetype="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -1174,6 +1247,280 @@ class MemprivacyPromptApi(Resource):
             return {"error": "Prompt file is not writable"}, 500
 
         return {"success": True}, 200
+
+
+@console_ns.route("/inner/raner/memprivacy-scope")
+class MemprivacyScopeApi(Resource):
+    """Read/write the MemPrivacy detection taxonomy (text modes 2/3).
+
+    The full taxonomy — the 28 factory Standard Type Tags plus any
+    admin-defined custom types — lives in the ``memprivacy_scope_types``
+    table (``models/memprivacy_scope_type.py``), which is the single source
+    of truth at runtime. GET returns every row with its ``enabled`` flag
+    (the settings-table checkbox); POST persists the checkbox state in bulk.
+    Custom type CRUD lives in ``MemprivacyCustomTypesApi`` /
+    ``MemprivacyCustomTypeApi`` below.
+
+    Detection-time enforcement lives in ``memprivacy_infer``: the enabled set
+    is injected into the prompt as a whitelist block AND applied as a
+    post-filter on model output. RaNER/regex mode (mode 1) is unaffected.
+    """
+
+    @console_ns.doc("get_memprivacy_scope")
+    @console_ns.doc(description="Get the MemPrivacy detection taxonomy with per-type enabled flags")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        """Return all scope types (factory + custom) with their enabled state."""
+        from internal.memprivacy.memprivacy_infer import load_memprivacy_scope_context
+
+        ctx = load_memprivacy_scope_context()
+
+        types = [
+            {
+                "id": str(t["id"]) if t["id"] else "",
+                "code": str(t["code"]),
+                "privacy_level": str(t["privacy_level"]),
+                "label_en": str(t["label_en"]),
+                "label_zh": str(t["label_zh"]),
+                "group": str(t["group"]),
+                "rule": str(t["rule"]),
+                "aliases": list(t["aliases"]),
+                "is_builtin": bool(t["is_builtin"]),
+                "enabled": bool(t["enabled"]),
+            }
+            for t in ctx.types
+        ]
+
+        # ``configured`` kept for frontend compatibility; the taxonomy is now
+        # always table-driven so it is always true.
+        return {"configured": True, "types": types, "total": len(types)}, 200
+
+    @console_ns.doc("save_memprivacy_scope")
+    @console_ns.doc(description="Persist the enabled MemPrivacy detection-scope type codes")
+    @console_ns.expect(
+        console_ns.model(
+            "SaveMemprivacyScopeRequest",
+            {
+                "codes": fields.List(
+                    fields.String(),
+                    required=True,
+                    description="Canonical scope codes (e.g. 'P401') that are enabled",
+                ),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self):
+        """Persist checkbox state onto the ``memprivacy_scope_types`` rows."""
+        from internal.memprivacy.memprivacy_infer import load_memprivacy_scope_context
+        from models.memprivacy_scope_type import MemprivacyScopeType
+
+        data = request.json or {}
+        codes = data.get("codes")
+        if not isinstance(codes, list):
+            return {"error": "codes must be a list of scope type codes"}, 400
+
+        # Load once: guarantees the table is seeded and gives the valid set.
+        ctx = load_memprivacy_scope_context()
+        selected = {str(c).strip() for c in codes}
+
+        rows = db.session.scalars(select(MemprivacyScopeType)).all()
+        enabled_count = 0
+        for row in rows:
+            row.enabled = row.code in selected
+            if row.enabled:
+                enabled_count += 1
+        db.session.commit()
+
+        return {"success": True, "configured": True, "enabled_count": enabled_count}, 200
+
+
+@console_ns.route("/inner/raner/memprivacy-custom-types")
+class MemprivacyCustomTypesApi(Resource):
+    """Create admin-defined sensitive types for the MemPrivacy taxonomy.
+
+    Custom rows get a generated ``C0xx`` code (isolated from the builtin
+    ``P2xx/P3xx/P4xx`` space) and are inserted with ``enabled=True`` so they
+    appear pre-checked in the scope table. Their ``rule`` text is injected
+    into the detection prompt (see ``MemprivacyScopeContext``) so the model
+    knows the tag; the label/aliases feed the output normaliser.
+    """
+
+    @console_ns.doc("create_memprivacy_custom_type")
+    @console_ns.doc(description="Create a custom sensitive type")
+    @console_ns.expect(
+        console_ns.model(
+            "CreateMemprivacyCustomTypeRequest",
+            {
+                "label_en": fields.String(required=True, description="English tag the model emits"),
+                "label_zh": fields.String(required=True, description="Chinese display name"),
+                "privacy_level": fields.String(required=True, description="PL2 / PL3 / PL4"),
+                "group": fields.String(required=False, description="Theme group in the settings table"),
+                "rule": fields.String(required=False, description="Detection summary injected into the prompt"),
+                "aliases": fields.List(fields.String(), required=False, description="Variant labels"),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self):
+        """Create a custom type row."""
+        from sqlalchemy import func as sa_func
+
+        from models.memprivacy_scope_type import MemprivacyScopeType
+
+        data = request.json or {}
+        label_en = str(data.get("label_en") or "").strip()
+        label_zh = str(data.get("label_zh") or "").strip()
+        privacy_level = str(data.get("privacy_level") or "").strip().upper()
+
+        if not label_en or not label_zh:
+            return {"error": "label_en and label_zh are required"}, 400
+        if privacy_level not in {"PL2", "PL3", "PL4"}:
+            return {"error": "privacy_level must be one of PL2, PL3, PL4"}, 400
+
+        # The English tag doubles as the output normaliser key: it must not
+        # collide with any existing tag or alias.
+        existing_labels = {
+            row.label_en.casefold()
+            for row in db.session.scalars(select(MemprivacyScopeType)).all()
+        }
+        if label_en.casefold() in existing_labels:
+            return {"error": f"A type with the tag '{label_en}' already exists"}, 409
+
+        aliases = [str(a).strip() for a in (data.get("aliases") or []) if str(a).strip()]
+
+        # Next free C-number: scan existing custom codes (C001, C002, ...).
+        max_num = 0
+        for code in db.session.scalars(
+            select(MemprivacyScopeType.code).where(MemprivacyScopeType.code.like("C%"))
+        ).all():
+            suffix = str(code)[1:]
+            if suffix.isdigit():
+                max_num = max(max_num, int(suffix))
+        code = f"C{max_num + 1:03d}"
+
+        max_sort = db.session.scalar(sa.select(sa_func.max(MemprivacyScopeType.sort_order))) or 0
+
+        row = MemprivacyScopeType(
+            code=code,
+            privacy_level=privacy_level,
+            label_en=label_en,
+            label_zh=label_zh,
+            group_name=str(data.get("group") or "").strip(),
+            rule=str(data.get("rule") or "").strip(),
+            aliases=",".join(aliases),
+            is_builtin=False,
+            sort_order=int(max_sort) + 1,
+            enabled=True,
+        )
+        db.session.add(row)
+        db.session.commit()
+
+        return {"id": str(row.id), "code": row.code, "label_en": row.label_en}, 201
+
+
+@console_ns.route("/inner/raner/memprivacy-custom-types/<type_id>")
+class MemprivacyCustomTypeApi(Resource):
+    """Edit / delete a taxonomy row.
+
+    PUT is allowed for BOTH builtin and custom rows (the admin can rename,
+    regroup or re-describe factory types — the taxonomy is fully
+    table-driven). DELETE is restricted to custom rows: factory types are
+    part of the product's detection contract and cannot be removed, only
+    disabled via the scope checkbox.
+    """
+
+    @console_ns.doc("update_memprivacy_custom_type")
+    @console_ns.doc(description="Update a sensitive type (builtin or custom)")
+    @console_ns.expect(
+        console_ns.model(
+            "UpdateMemprivacyCustomTypeRequest",
+            {
+                "label_en": fields.String(required=False),
+                "label_zh": fields.String(required=False),
+                "privacy_level": fields.String(required=False),
+                "group": fields.String(required=False),
+                "rule": fields.String(required=False),
+                "aliases": fields.List(fields.String(), required=False),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def put(self, type_id: str):
+        """Update a taxonomy row."""
+        from models.memprivacy_scope_type import MemprivacyScopeType
+
+        row = db.session.get(MemprivacyScopeType, type_id)
+        if not row:
+            return {"error": "Type not found"}, 404
+
+        data = request.json or {}
+
+        if "privacy_level" in data:
+            level = str(data["privacy_level"] or "").strip().upper()
+            if level not in {"PL2", "PL3", "PL4"}:
+                return {"error": "privacy_level must be one of PL2, PL3, PL4"}, 400
+            row.privacy_level = level
+
+        if "label_en" in data:
+            new_label = str(data["label_en"] or "").strip()
+            if not new_label:
+                return {"error": "label_en cannot be empty"}, 400
+            clash = (
+                db.session.query(MemprivacyScopeType)
+                .filter(
+                    MemprivacyScopeType.id != row.id,
+                    sa.func.lower(MemprivacyScopeType.label_en) == new_label.casefold(),
+                )
+                .first()
+            )
+            if clash:
+                return {"error": f"A type with the tag '{new_label}' already exists"}, 409
+            row.label_en = new_label
+
+        if "label_zh" in data:
+            new_zh = str(data["label_zh"] or "").strip()
+            if not new_zh:
+                return {"error": "label_zh cannot be empty"}, 400
+            row.label_zh = new_zh
+
+        if "group" in data:
+            row.group_name = str(data["group"] or "").strip()
+        if "rule" in data:
+            row.rule = str(data["rule"] or "").strip()
+        if "aliases" in data:
+            aliases = [str(a).strip() for a in (data.get("aliases") or []) if str(a).strip()]
+            row.aliases = ",".join(aliases)
+
+        db.session.commit()
+        return {"id": str(row.id), "code": row.code, "label_en": row.label_en, "label_zh": row.label_zh}, 200
+
+    @console_ns.doc("delete_memprivacy_custom_type")
+    @console_ns.doc(description="Delete a custom sensitive type")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def delete(self, type_id: str):
+        """Delete a custom taxonomy row (builtin rows are protected)."""
+        from models.memprivacy_scope_type import MemprivacyScopeType
+
+        row = db.session.get(MemprivacyScopeType, type_id)
+        if not row:
+            return {"error": "Type not found"}, 404
+        if row.is_builtin:
+            return {"error": "Builtin types cannot be deleted — disable them via the scope checkbox instead"}, 403
+
+        db.session.delete(row)
+        db.session.commit()
+        return {"message": "Type deleted successfully"}, 204
 
 
 @console_ns.route("/inner/raner/sensitive-regex-rules")
@@ -1470,10 +1817,18 @@ class DatasetSensitiveEntitiesApi(Resource):
 
         The source column is selected by the current PII detection mode:
         - mode ``"1"`` (RaNER + regex): reads ``sensitive_entities``
-        - mode ``"2"`` (MemPrivacy):   reads ``sensitive_entities_memprivacy``
+        - mode ``"2"`` (MemPrivacy 4B): reads ``sensitive_entities_memprivacy``
+        - mode ``"3"`` (MemPrivacy 1.7B): reads ``sensitive_entities_memprivacy_17b``
 
-        Only segments that have already been processed for the active mode
-        (i.e. have a non-null column for that mode) are included.
+        In addition, image-detection entities from ``sensitive_entities_image``
+        (for the currently selected image engine — Qwen2-VL or PP-OCRv6) are
+        appended in the exact same order as the segment-list merge
+        (``text_ents + image_ents``, see
+        ``controllers/console/datasets/datasets_segments.py._resolve_sensitive_entities``)
+        so ``entity_index`` stays aligned with the merged array the segment
+        cards render. Image entities carry ``image_url`` so the frontend can
+        badge them; segments that contain image entities only (no text hits)
+        are included as well.
         """
         current_user, current_tenant_id = current_account_with_tenant()
 
@@ -1511,17 +1866,24 @@ class DatasetSensitiveEntitiesApi(Resource):
                 DocumentSegment.tenant_id == current_tenant_id,
                 DocumentSegment.enabled == True,
                 DocumentSegment.status == SegmentStatus.COMPLETED,
-                target_column.isnot(None),
+                or_(
+                    target_column.isnot(None),
+                    DocumentSegment.sensitive_entities_image.isnot(None),
+                ),
             )
             .order_by(DocumentSegment.position.asc())
         ).all()
 
         entities = []
         for seg in segments:
-            seg_entities = getattr(seg, target_attr)
-            if not seg_entities:
+            text_ents = getattr(seg, target_attr) or []
+            image_ents = _segment_image_entities(seg)
+            if not text_ents and not image_ents:
                 continue
-            for idx, ent in enumerate(seg_entities):
+            # Ordering MUST match the segment-list merge (text first, image
+            # second) so entity_index points at the same entity in the merged
+            # ``sensitive_entities`` array the segment cards render.
+            for idx, ent in enumerate(list(text_ents) + list(image_ents)):
                 entities.append({
                     "segment_id": seg.id,
                     "segment_position": seg.position,
@@ -1533,6 +1895,7 @@ class DatasetSensitiveEntitiesApi(Resource):
                     "prob": ent.get("prob"),
                     "source": ent.get("source"),
                     "privacy_level": ent.get("privacy_level"),
+                    "image_url": ent.get("image_url"),
                 })
 
         return {
@@ -1600,18 +1963,25 @@ class BatchSensitiveDetectSaveStreamApi(Resource):
 
         mode = get_current_pii_mode()
 
-        # Pre-check model availability before constructing the stream
+        # Pre-check model availability + load the taxonomy snapshot ONCE for
+        # the whole multi-document batch, before constructing the stream so
+        # outages surface as JSON errors instead of killing the SSE mid-flight.
+        scope_ctx = None
         try:
             if mode in ("2", "3"):
                 from internal.memprivacy.memprivacy_infer import _ensure_model_available
 
                 _ensure_model_available(tenant_id=current_tenant_id, mode=mode)
+                scope_ctx = load_memprivacy_scope_context()
             else:
                 from internal.raner_local.raner_infer import _ensure_raner_available
 
                 _ensure_raner_available()
         except ValueError as e:
             raise ModelNotConfiguredError(str(e))
+        except ScopeContextError as e:
+            logger.exception("Detection taxonomy unavailable before batch stream")
+            raise InternalServerError(str(e))
 
         # Validate all document IDs exist in this dataset
         for doc_id in document_ids:
@@ -1642,7 +2012,9 @@ class BatchSensitiveDetectSaveStreamApi(Resource):
 
                 # Run per-document detection using the existing generator
                 batch_aborted = False
-                for event_line in _stream_detect_and_persist(doc_id, current_tenant_id):
+                for event_line in _stream_detect_and_persist(
+                    doc_id, current_tenant_id, scope_ctx=scope_ctx
+                ):
                     # Parse the inner event to enrich with doc-level progress
                     try:
                         inner_json = event_line.strip()
@@ -1743,7 +2115,9 @@ class SensitiveEntitiesSummaryApi(Resource):
             target_column = DocumentSegment.sensitive_entities
             target_attr = "sensitive_entities"
 
-        # Get all completed segments with non-null entities for current mode
+        # Get all completed segments with entities for current mode OR image
+        # entities for the currently selected image engine, so image-only hits
+        # are counted the same way the all-entities endpoint lists them.
         segments = db.session.scalars(
             select(DocumentSegment)
             .where(
@@ -1751,7 +2125,10 @@ class SensitiveEntitiesSummaryApi(Resource):
                 DocumentSegment.tenant_id == current_tenant_id,
                 DocumentSegment.enabled == True,
                 DocumentSegment.status == SegmentStatus.COMPLETED,
-                target_column.isnot(None),
+                or_(
+                    target_column.isnot(None),
+                    DocumentSegment.sensitive_entities_image.isnot(None),
+                ),
             )
         ).all()
 
@@ -1761,7 +2138,9 @@ class SensitiveEntitiesSummaryApi(Resource):
         total_entities = 0
 
         for seg in segments:
-            seg_entities = getattr(seg, target_attr)
+            # text entities for the active PII mode + image entities for the
+            # currently selected image engine (same merge as segment cards)
+            seg_entities = (getattr(seg, target_attr) or []) + _segment_image_entities(seg)
             if not seg_entities:
                 continue
             doc_id = seg.document_id
@@ -2103,17 +2482,23 @@ class BatchLocalFileDetectStreamApi(Resource):
         mode: str = data.get("mode") or get_current_pii_mode()
 
         # ---- Pre-check model availability (identical pattern to existing API)
+        scope_ctx = None
         try:
             if mode in {"2", "3"}:
                 from internal.memprivacy.memprivacy_infer import _ensure_model_available
 
                 _ensure_model_available(tenant_id=current_tenant_id, mode=mode)
+                # Taxonomy snapshot ONCE for the whole batch (see stream API).
+                scope_ctx = load_memprivacy_scope_context()
             else:
                 from internal.raner_local.raner_infer import _ensure_raner_available
 
                 _ensure_raner_available()
         except ValueError as e:
             raise ModelNotConfiguredError(str(e))
+        except ScopeContextError as e:
+            logger.exception("Detection taxonomy unavailable before local-file batch")
+            raise InternalServerError(str(e))
 
         # ---- Validate each file early: extension + existence + within whitelist
         validated: list[tuple[str, str]] = []  # (normalized_path, ext)
@@ -2303,7 +2688,9 @@ class BatchLocalFileDetectStreamApi(Resource):
                     # ---- Stage F: reuse existing detection generator
                     file_updated_count = 0
                     file_failed_count = 0
-                    for event_line in _stream_detect_and_persist(doc_id, current_tenant_id):
+                    for event_line in _stream_detect_and_persist(
+                        doc_id, current_tenant_id, scope_ctx=scope_ctx
+                    ):
                         try:
                             inner_json = event_line.strip()
                             inner_json = inner_json.removeprefix("data: ")

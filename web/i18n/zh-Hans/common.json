@@ -512,6 +512,7 @@
   "operation.learnMore": "了解更多",
   "operation.lineBreak": "换行",
   "operation.log": "日志",
+  "operation.maskedImageLoadFailed": "遮盖图片加载失败，请刷新重试",
   "operation.more": "更多",
   "operation.no": "否",
   "operation.noSearchCount": "0 个 {{content}}",
