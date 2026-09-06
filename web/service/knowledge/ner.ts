@@ -170,15 +170,44 @@ export type MpScopeType = {
   label_en: string
   label_zh: string
   group: string
+  group_en: string
   rule: string
+  rule_en: string
+  rule_note_en: string
   aliases: string[]
   is_builtin: boolean
   enabled: boolean
 }
 
+export type MpPromptLevel = {
+  level: string
+  heading_en: string
+  heading_tag_en: string
+  definition_en: string
+  core_standard_en: string
+  bullet_sep: string
+  is_customized: boolean
+}
+
+// Read-only skeleton sections (detect.skeleton.txt fragments shown in the
+// settings UI for reference; they are not editable there). Together they
+// cover every skeleton line except the three {{PLx_SECTION}} tokens, which
+// are edited via the level modals and the type tables.
+export type MpStaticSections = {
+  role_task: string
+  core_principles: string
+  pl1_negatives: string
+  granularity: string
+  output_format: string
+  few_shot: string
+  input_anchor: string
+}
+
 export type FetchMpScopeResponse = {
   configured: boolean
   types: MpScopeType[]
+  levels: MpPromptLevel[]
+  static_sections?: Partial<MpStaticSections>
   total: number
 }
 
@@ -201,7 +230,10 @@ export type CreateMemprivacyCustomTypeRequest = {
   label_zh: string
   privacy_level: string
   group?: string
+  group_en?: string
   rule?: string
+  rule_en?: string
+  rule_note_en?: string
   aliases?: string[]
 }
 
@@ -228,6 +260,36 @@ export function updateMemprivacyScopeType(
 
 export function deleteMemprivacyScopeType(id: string): Promise<void> {
   return del<void>(`/inner/raner/memprivacy-custom-types/${id}`)
+}
+
+// --- structured prompt assembly (detect.txt rendered from the tables) ---
+
+export type MpPromptDiffResponse = {
+  identical: boolean
+  diff: string
+  assembled: string
+  current: string
+}
+
+export function fetchMemprivacyPromptDiff(): Promise<MpPromptDiffResponse> {
+  return get<MpPromptDiffResponse>('/inner/raner/memprivacy-prompt/diff')
+}
+
+export type UpdateMpPromptLevelRequest = {
+  heading_en?: string
+  heading_tag_en?: string
+  definition_en?: string
+  core_standard_en?: string
+}
+
+export function updateMemprivacyPromptLevel(
+  level: string,
+  data: UpdateMpPromptLevelRequest,
+): Promise<{ success: boolean, level: string }> {
+  return put<{ success: boolean, level: string }>(
+    `/inner/raner/memprivacy-prompt-levels/${level}`,
+    { body: data },
+  )
 }
 
 /**

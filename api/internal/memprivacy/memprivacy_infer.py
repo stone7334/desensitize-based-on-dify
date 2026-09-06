@@ -50,7 +50,7 @@ Key invariants & gotchas
   POST/PUT/DELETE /inner/raner/memprivacy-custom-types for type CRUD), so
   edits take effect on the next task without a restart. Factory seed data
   lives only in the Alembic migration ``e7b2c9d4f1a8`` — there is no runtime
-  copy. The restriction is enforced twice: a whitelist block injected into
+  copy. The restriction is enforced twice: a detection-scope block injected into
   the prompt and a post-filter on the model output. Unknown model output
   types fail OPEN (kept). A database failure while loading the taxonomy
   raises :class:`ScopeContextError` — the detection task reports the error
@@ -145,10 +145,13 @@ def _build_prompt_messages(text: str, scope_ctx: "MemprivacyScopeContext") -> li
     MemTensor/MemPrivacy ``src/prompts/extract_privacy.txt``) carries two
     placeholders:
 
-    - ``{real_name}`` — the user's verified real full name, used by the
-      model to decide whether a name in the dialogue is the user's own
+    - ``{real_name}`` — the data subject's real full name, used by the
+      model to decide whether a name in the dialogue is the subject's own
       (tagged ``Real Name``) or a third party's (tagged
-      ``Third-Party Identifiable Info``).
+      ``Third-Party Identifiable Info``). Detection input is
+      arbitrary-origin text with no known data subject, so this is filled
+      with an empty string and every detected name is classified as
+      third-party info.
     - ``{input_dialogue_content}`` — the dialogue text, JSON-serialised so
       the model sees a clear boundary between instructions and data.
 
@@ -156,8 +159,8 @@ def _build_prompt_messages(text: str, scope_ctx: "MemprivacyScopeContext") -> li
     :func:`load_memprivacy_scope_context`). Its ``instruction_block`` is
     injected immediately before the ``# Input`` section and may contain:
 
-    - a whitelist restricting extraction to the enabled types (only when the
-      selection is narrower than the full taxonomy), and/or
+    - a detection-scope section restricting extraction to the enabled types
+      (only when the selection is narrower than the full taxonomy), and/or
     - definitions of the admin-defined custom types so the model can emit
       their tags.
 
@@ -187,9 +190,13 @@ def _build_prompt_messages(text: str, scope_ctx: "MemprivacyScopeContext") -> li
         ensure_ascii=False,
         indent=2,
     )
+    # Detection input is arbitrary-origin text with no known data subject, so
+    # the real-name field is left empty: the model then classifies every name
+    # in the text as third-party identifiable info (P208). Names are still
+    # detected either way — P201/P208 are both in-scope PL2 types.
     full_prompt = (
         template
-        .replace(_PLACEHOLDER_REAL_NAME, "用户")
+        .replace(_PLACEHOLDER_REAL_NAME, "")
         .replace(_PLACEHOLDER_DIALOGUE, dialogue_content)
     )
     return [
@@ -206,7 +213,7 @@ def _build_prompt_messages(text: str, scope_ctx: "MemprivacyScopeContext") -> li
 # table is loaded once into a :class:`MemprivacyScopeContext` via
 # :func:`load_memprivacy_scope_context`, which drives:
 #   1. the settings UI checklist (GET/POST /inner/raner/memprivacy-scope),
-#   2. the prompt injection (whitelist + custom type definitions),
+#   2. the prompt injection (detection scope + custom type definitions),
 #   3. post-filtering of model output (``_locate_and_normalize``).
 # The factory seed data lives ONLY in that migration — there is deliberately
 # no runtime copy of it, so an empty / broken table surfaces as
@@ -237,14 +244,15 @@ class MemprivacyScopeContext:
 
     Attributes:
         types: taxonomy rows as dicts (``id``/``code``/``privacy_level``/
-            ``label_en``/``label_zh``/``group``/``rule``/``aliases``/
+            ``label_en``/``label_zh``/``group``/``group_en``/``rule``/
+            ``rule_en``/``rule_note_en``/``aliases``/
             ``is_builtin``/``enabled``), ordered for the settings table.
         alias_to_code: English label / alias variant -> canonical code.
         code_to_zh: canonical code -> Chinese display name (stored on
             detected entities' ``entity_type``).
         enabled_codes: canonical codes whose checkbox is on.
         scope_codes: every known canonical code (enabled or not).
-        instruction_block: prebuilt prompt fragment (whitelist when the
+        instruction_block: prebuilt prompt fragment (detection scope when the
             selection is narrower than the full taxonomy, plus definitions
             of enabled custom types) injected before the ``# Input`` anchor.
     """
@@ -272,7 +280,10 @@ class MemprivacyScopeContext:
                     "label_en": r.label_en,
                     "label_zh": r.label_zh,
                     "group": r.group_name,
+                    "group_en": r.group_en,
                     "rule": r.rule,
+                    "rule_en": r.rule_en,
+                    "rule_note_en": r.rule_note_en,
                     "aliases": aliases,
                     "is_builtin": r.is_builtin,
                     "enabled": r.enabled,
@@ -291,11 +302,11 @@ class MemprivacyScopeContext:
     def _build_instruction_block(self) -> str:
         blocks: list[str] = []
 
-        # 1) Whitelist: only injected when the selection is narrower than the
-        #    full taxonomy (the stock prompt already extracts everything).
+        # 1) Detection scope: only injected when the selection is narrower
+        #    than the full taxonomy (the stock prompt already extracts everything).
         if self.enabled_codes < self.scope_codes:
             lines = [
-                "# Detection Scope (User-Configured Whitelist)",
+                "# Detection Scope",
                 "For THIS analysis only, extract information of EXACTLY the privacy types listed below. "
                 "Do NOT extract any other type even if it matches the PL2-PL4 rules above.",
             ]
@@ -375,7 +386,7 @@ def load_memprivacy_scope_context() -> MemprivacyScopeContext:
     return ctx
 
 
-# Anchor in the prompt template where the scope whitelist block is inserted
+# Anchor in the prompt template where the detection-scope block is inserted
 # (just before the runtime input section).
 _SCOPE_ANCHOR = "# Input"
 
@@ -410,7 +421,8 @@ def _locate_and_normalize(
 
     ``scope_ctx`` applies the task's taxonomy snapshot: items whose
     ``privacy_type`` canonicalises to a known code outside the enabled set
-    are dropped (post-filter safety net behind the prompt-level whitelist).
+    are dropped (post-filter safety net behind the prompt-level detection-scope
+    restriction).
     Types that match NO known code/alias are genuinely unknown categories
     and are KEPT (fail-open) so new sensitive categories are never silently
     lost.

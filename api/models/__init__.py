@@ -55,6 +55,7 @@ from .enums import (
 )
 from .execution_extra_content import ExecutionExtraContent, HumanInputContent
 from .human_input import HumanInputForm
+from .memprivacy_prompt_level import MemprivacyPromptLevel
 from .memprivacy_scope_type import MemprivacyScopeType
 from .model import (
     AccountTrialAppRecord,
@@ -200,6 +201,7 @@ __all__ = [
     "InstalledApp",
     "InvitationCode",
     "LoadBalancingModelConfig",
+    "MemprivacyPromptLevel",
     "MemprivacyScopeType",
     "Message",
     "MessageAgentThought",

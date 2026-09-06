@@ -15,6 +15,7 @@ const Settings = () => {
   const tabs = [
     { key: 'settings1', label: '基础参数' },
     { key: 'settings2', label: '文本检测模型设置' },
+    { key: 'settings4', label: '模型敏感信息范围' },
     { key: 'settings3', label: '图像检测模型设置' },
   ]
 
@@ -53,6 +54,10 @@ const Settings = () => {
         {activeTab === 'settings2' && (
           <div className="px-20 pt-4 pb-8">
             <SensitiveModelSection />
+          </div>
+        )}
+        {activeTab === 'settings4' && (
+          <div className="px-20 pt-4 pb-8">
             <MemprivacyScopeSection />
           </div>
         )}

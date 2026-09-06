@@ -73,6 +73,22 @@ logger = logging.getLogger(__name__)
 LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xls", "xlsx", "csv"}
 
 
+def _rewrite_memprivacy_prompt_safe() -> None:
+    """Re-assemble ``detect.txt`` from the structured tables after an edit.
+
+    Invoked after builtin-type / level text edits so the on-disk prompt the
+    model loads stays in sync with the settings table. Failures are logged but
+    never fail the CRUD request — the settings tables are the source of truth,
+    and the raw prompt editor in the model settings tab can repair the file.
+    """
+    try:
+        from internal.memprivacy.prompt_assembler import rewrite_detection_prompt
+
+        rewrite_detection_prompt()
+    except Exception:
+        logger.exception("Failed to re-assemble detect.txt after structured-prompt edit")
+
+
 def _get_local_file_browse_roots() -> list[str]:
     """Return the allowed root paths for local file browsing.
 
@@ -1249,6 +1265,79 @@ class MemprivacyPromptApi(Resource):
         return {"success": True}, 200
 
 
+@console_ns.route("/inner/raner/memprivacy-prompt/diff")
+class MemprivacyPromptDiffApi(Resource):
+    """Compare the table-driven prompt assembly with the on-disk detect.txt.
+
+    Powers the settings screen's "compare with prompt" button: ``identical``
+    is true when the structured tables assemble to exactly the file the model
+    currently loads; otherwise ``diff`` carries a unified diff and ``assembled``
+    the full rendered text (which the UI can persist via the existing
+    ``/inner/raner/memprivacy-prompt`` save endpoint).
+    """
+
+    @console_ns.doc("diff_memprivacy_prompt")
+    @console_ns.doc(description="Diff detect.txt against the table-assembled prompt")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        from internal.memprivacy.prompt_assembler import PromptAssemblyError, diff_detection_prompt
+
+        try:
+            result = diff_detection_prompt()
+        except PromptAssemblyError as e:
+            return {"error": str(e)}, 500
+        return result, 200
+
+
+@console_ns.route("/inner/raner/memprivacy-prompt-levels/<string:level>")
+class MemprivacyPromptLevelApi(Resource):
+    """Edit one Privacy Level section's English text (heading/definition/core).
+
+    Saves to ``memprivacy_prompt_levels`` and re-assembles detect.txt so the
+    change reaches the model on the next detection run (no restart).
+    """
+
+    @console_ns.doc("update_memprivacy_prompt_level")
+    @console_ns.doc(description="Update a Privacy Level section's English prompt text")
+    @console_ns.expect(
+        console_ns.model(
+            "UpdateMemprivacyPromptLevelRequest",
+            {
+                "heading_en": fields.String(required=False, description="Heading text after 'PLx: '"),
+                "heading_tag_en": fields.String(required=False, description="Trailing parenthetical"),
+                "definition_en": fields.String(required=False, description="Definition line body"),
+                "core_standard_en": fields.String(required=False, description="Core Standard line body"),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def put(self, level: str):
+        from models.memprivacy_prompt_level import MemprivacyPromptLevel
+
+        level = (level or "").strip().upper()
+        row = db.session.get(MemprivacyPromptLevel, level)
+        if not row:
+            return {"error": "Level not found"}, 404
+
+        data = request.json or {}
+        editable = ("heading_en", "heading_tag_en", "definition_en", "core_standard_en")
+        for col in editable:
+            if col in data:
+                value = str(data[col] or "").strip()
+                if not value:
+                    return {"error": f"{col} cannot be empty"}, 400
+                setattr(row, col, value)
+        row.is_customized = True
+
+        db.session.commit()
+        _rewrite_memprivacy_prompt_safe()
+        return {"success": True, "level": row.level}, 200
+
+
 @console_ns.route("/inner/raner/memprivacy-scope")
 class MemprivacyScopeApi(Resource):
     """Read/write the MemPrivacy detection taxonomy (text modes 2/3).
@@ -1262,7 +1351,7 @@ class MemprivacyScopeApi(Resource):
     ``MemprivacyCustomTypeApi`` below.
 
     Detection-time enforcement lives in ``memprivacy_infer``: the enabled set
-    is injected into the prompt as a whitelist block AND applied as a
+    is injected into the prompt as a detection-scope block AND applied as a
     post-filter on model output. RaNER/regex mode (mode 1) is unaffected.
     """
 
@@ -1274,6 +1363,7 @@ class MemprivacyScopeApi(Resource):
     def get(self):
         """Return all scope types (factory + custom) with their enabled state."""
         from internal.memprivacy.memprivacy_infer import load_memprivacy_scope_context
+        from models.memprivacy_prompt_level import MemprivacyPromptLevel
 
         ctx = load_memprivacy_scope_context()
 
@@ -1285,7 +1375,10 @@ class MemprivacyScopeApi(Resource):
                 "label_en": str(t["label_en"]),
                 "label_zh": str(t["label_zh"]),
                 "group": str(t["group"]),
+                "group_en": str(t.get("group_en") or ""),
                 "rule": str(t["rule"]),
+                "rule_en": str(t.get("rule_en") or ""),
+                "rule_note_en": str(t.get("rule_note_en") or ""),
                 "aliases": list(t["aliases"]),
                 "is_builtin": bool(t["is_builtin"]),
                 "enabled": bool(t["enabled"]),
@@ -1293,9 +1386,42 @@ class MemprivacyScopeApi(Resource):
             for t in ctx.types
         ]
 
+        # Privacy Level section English text (structured prompt assembly).
+        levels = [
+            {
+                "level": row.level,
+                "heading_en": row.heading_en,
+                "heading_tag_en": row.heading_tag_en,
+                "definition_en": row.definition_en,
+                "core_standard_en": row.core_standard_en,
+                "bullet_sep": row.bullet_sep,
+                "is_customized": bool(row.is_customized),
+            }
+            for row in db.session.scalars(select(MemprivacyPromptLevel)).all()
+        ]
+        levels.sort(key=operator.itemgetter("level"), reverse=True)
+
+        # Read-only skeleton sections (core principles / PL1 negatives /
+        # granularity rules / few-shot example) shown in the settings UI for
+        # reference. Missing skeleton markers degrade to an empty dict so the
+        # taxonomy management above still loads.
+        static_sections: dict[str, str] = {}
+        try:
+            from internal.memprivacy.prompt_assembler import read_static_sections
+
+            static_sections = read_static_sections()
+        except Exception:
+            logger.exception("Failed to read static prompt sections for settings UI")
+
         # ``configured`` kept for frontend compatibility; the taxonomy is now
         # always table-driven so it is always true.
-        return {"configured": True, "types": types, "total": len(types)}, 200
+        return {
+            "configured": True,
+            "types": types,
+            "levels": levels,
+            "static_sections": static_sections,
+            "total": len(types),
+        }, 200
 
     @console_ns.doc("save_memprivacy_scope")
     @console_ns.doc(description="Persist the enabled MemPrivacy detection-scope type codes")
@@ -1360,7 +1486,10 @@ class MemprivacyCustomTypesApi(Resource):
                 "label_zh": fields.String(required=True, description="Chinese display name"),
                 "privacy_level": fields.String(required=True, description="PL2 / PL3 / PL4"),
                 "group": fields.String(required=False, description="Theme group in the settings table"),
-                "rule": fields.String(required=False, description="Detection summary injected into the prompt"),
+                "group_en": fields.String(required=False, description="English group label rendered into the prompt"),
+                "rule": fields.String(required=False, description="Chinese detection summary"),
+                "rule_en": fields.String(required=False, description="English rule fragment rendered into the prompt"),
+                "rule_note_en": fields.String(required=False, description="Optional *[Note]* sub-bullet"),
                 "aliases": fields.List(fields.String(), required=False, description="Variant labels"),
             },
         )
@@ -1413,7 +1542,10 @@ class MemprivacyCustomTypesApi(Resource):
             label_en=label_en,
             label_zh=label_zh,
             group_name=str(data.get("group") or "").strip(),
+            group_en=(str(data.get("group_en") or "").strip() or None),
             rule=str(data.get("rule") or "").strip(),
+            rule_en=(str(data.get("rule_en") or "").strip() or None),
+            rule_note_en=(str(data.get("rule_note_en") or "").strip() or None),
             aliases=",".join(aliases),
             is_builtin=False,
             sort_order=int(max_sort) + 1,
@@ -1446,7 +1578,10 @@ class MemprivacyCustomTypeApi(Resource):
                 "label_zh": fields.String(required=False),
                 "privacy_level": fields.String(required=False),
                 "group": fields.String(required=False),
+                "group_en": fields.String(required=False),
                 "rule": fields.String(required=False),
+                "rule_en": fields.String(required=False),
+                "rule_note_en": fields.String(required=False),
                 "aliases": fields.List(fields.String(), required=False),
             },
         )
@@ -1494,13 +1629,22 @@ class MemprivacyCustomTypeApi(Resource):
 
         if "group" in data:
             row.group_name = str(data["group"] or "").strip()
+        if "group_en" in data:
+            row.group_en = str(data["group_en"] or "").strip() or None
         if "rule" in data:
             row.rule = str(data["rule"] or "").strip()
+        if "rule_en" in data:
+            row.rule_en = str(data["rule_en"] or "").strip() or None
+        if "rule_note_en" in data:
+            row.rule_note_en = str(data["rule_note_en"] or "").strip() or None
         if "aliases" in data:
             aliases = [str(a).strip() for a in (data.get("aliases") or []) if str(a).strip()]
             row.aliases = ",".join(aliases)
 
         db.session.commit()
+        # Builtin text fields are assembled into detect.txt; keep the file in
+        # sync (no-op for pure custom rows — the assembled text is unchanged).
+        _rewrite_memprivacy_prompt_safe()
         return {"id": str(row.id), "code": row.code, "label_en": row.label_en, "label_zh": row.label_zh}, 200
 
     @console_ns.doc("delete_memprivacy_custom_type")

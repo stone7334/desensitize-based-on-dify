@@ -27,9 +27,21 @@ class MemprivacyScopeType(TypeBase):
     - ``label_zh``   — Chinese display name stored on detected entities.
     - ``group_name`` — theme group shown in the settings table ("group" is a
                        reserved SQL word, hence the column name).
-    - ``rule``       — one-line detection summary (settings display) and, for
-                       custom types, injected into the prompt so the model
-                       knows what to extract.
+    - ``group_en``   — English group label rendered into the prompt's
+                       Classification Rules bullets (builtin rows seeded from
+                       factory prompt; empty falls back to no label).
+    - ``rule``       — one-line Chinese detection summary (settings display)
+                       and, for custom types, injected into the prompt so the
+                       model knows what to extract.
+    - ``rule_en``    — English rule fragment rendered into the prompt manual:
+                       fragments of types sharing a ``group_name`` are joined
+                       into one Classification Rules bullet. Builtin rows are
+                       seeded from the factory prompt (so the assembled
+                       ``detect.txt`` is byte-identical to the factory file);
+                       custom types leave this empty and are taught via the
+                       runtime custom-definitions block instead.
+    - ``rule_note_en`` — optional ``*[Note]*`` sub-bullet rendered right after
+                       the group's bullet (factory prompt ships one on P303).
     - ``aliases``    — comma-separated variant labels the model may emit
                        instead of ``label_en``.
     - ``enabled``    — the per-type checkbox of the detection-scope feature
@@ -64,7 +76,10 @@ class MemprivacyScopeType(TypeBase):
     label_en: Mapped[str] = mapped_column(sa.String(255), nullable=False)
     label_zh: Mapped[str] = mapped_column(sa.String(255), nullable=False)
     group_name: Mapped[str] = mapped_column(sa.String(255), nullable=False, default="")
+    group_en: Mapped[str | None] = mapped_column(sa.String(255), nullable=True, default=None)
     rule: Mapped[str] = mapped_column(LongText, nullable=False, default="")
+    rule_en: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
+    rule_note_en: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     aliases: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     is_builtin: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, server_default=sa.text("false"), default=False

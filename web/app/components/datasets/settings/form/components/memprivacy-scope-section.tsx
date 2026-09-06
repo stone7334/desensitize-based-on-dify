@@ -1,5 +1,5 @@
 'use client'
-import type { MpScopeType } from '@/service/knowledge/ner'
+import type { MpPromptDiffResponse, MpPromptLevel, MpScopeType, MpStaticSections } from '@/service/knowledge/ner'
 import {
   AlertDialog,
   AlertDialogActions,
@@ -11,41 +11,85 @@ import {
 } from '@langgenius/dify-ui/alert-dialog'
 import { Button } from '@langgenius/dify-ui/button'
 import { Checkbox } from '@langgenius/dify-ui/checkbox'
+import { cn } from '@langgenius/dify-ui/cn'
+import { Dialog, DialogContent, DialogTitle } from '@langgenius/dify-ui/dialog'
 import { Input } from '@langgenius/dify-ui/input'
+import { Textarea } from '@langgenius/dify-ui/textarea'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   createMemprivacyCustomType,
   deleteMemprivacyScopeType,
+  fetchMemprivacyPromptDiff,
   fetchMemprivacyScope,
+  saveMemprivacyPrompt,
   saveMemprivacyScope,
+  updateMemprivacyPromptLevel,
   updateMemprivacyScopeType,
 } from '@/service/knowledge/ner'
 
 // MemPrivacy 文本检测（模式 2/3）的敏感信息类型管理清单。
 // 类型定义（28 个内置类型 + 管理员自定义类型）持久化在 memprivacy_scope_types
 // 表，是检测时的唯一数据源（任务级加载一次）；勾选状态对应行内 enabled 字段。
-// 所有类型（内置 + 自定义）均可在表格中行内编辑（分组/名称/Tag/规则）；
-// 自定义类型可删除，内置类型只能通过勾选停用。每张分级表头部提供"+"按钮
-// 用于在该级别下新增自定义类型（编号自动生成 C001…）。
+// 级别（PL4/3/2）的英文标题/定义/核心标准存在 memprivacy_prompt_levels 表。
+// 后端 prompt_assembler 用这两张表渲染 detect.txt：保存级别/类型文案后会同步
+// 重组写回 detect.txt；「与 prompt 比对」可查看界面配置与当前 detect.txt 的
+// 差异并一键覆盖。自定义类型可删除，内置类型只能通过勾选停用。
 // 正则+RaNER 模式（mode=1）与图像检测不受影响。
 
 const LEVEL_GROUPS = ['PL4', 'PL3', 'PL2'] as const
 
 type EditableScopeType = MpScopeType & { isNew?: boolean }
 
+type TypeFormState = {
+  id?: string
+  privacy_level: string
+  label_en: string
+  label_zh: string
+  group: string
+  group_en: string
+  rule: string
+  rule_en: string
+  rule_note_en: string
+  is_builtin: boolean
+  isNew: boolean
+}
+
+const blankTypeForm = (level: string): TypeFormState => ({
+  privacy_level: level,
+  label_en: '',
+  label_zh: '',
+  group: '',
+  group_en: '',
+  rule: '',
+  rule_en: '',
+  rule_note_en: '',
+  is_builtin: false,
+  isNew: true,
+})
+
 const MemprivacyScopeSection = () => {
   const { t } = useTranslation()
   const [types, setTypes] = useState<EditableScopeType[]>([])
+  const [levels, setLevels] = useState<MpPromptLevel[]>([])
+  const [staticSections, setStaticSections] = useState<Partial<MpStaticSections>>({})
+  const [staticOpen, setStaticOpen] = useState(false)
   const [checkedCodes, setCheckedCodes] = useState<Set<string>>(new Set())
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
-  // 行内编辑：editingId 指向正在编辑的行（含新增的临时行）；编辑既有行时
-  // 先快照原值，取消时还原，避免整表刷新丢失未保存的勾选状态。
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [editSnapshot, setEditSnapshot] = useState<MpScopeType | null>(null)
-  const [rowSaving, setRowSaving] = useState(false)
+  // 类型编辑弹窗（含新增）
+  const [typeForm, setTypeForm] = useState<TypeFormState | null>(null)
+  const [formSaving, setFormSaving] = useState(false)
+  // 级别英文文案编辑弹窗
+  const [levelForm, setLevelForm] = useState<MpPromptLevel | null>(null)
+  const [levelSaving, setLevelSaving] = useState(false)
+  // 与 detect.txt 比对弹窗
+  const [diffOpen, setDiffOpen] = useState(false)
+  const [diffLoading, setDiffLoading] = useState(false)
+  const [diffData, setDiffData] = useState<MpPromptDiffResponse | null>(null)
+  const [overwriting, setOverwriting] = useState(false)
+  // 删除确认
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
 
@@ -53,6 +97,8 @@ const MemprivacyScopeSection = () => {
     fetchMemprivacyScope()
       .then((res) => {
         setTypes(res.types ?? [])
+        setLevels(res.levels ?? [])
+        setStaticSections(res.static_sections ?? {})
         setCheckedCodes(new Set((res.types ?? []).filter(item => item.enabled).map(item => item.code)))
       })
       .catch(() => {
@@ -107,49 +153,72 @@ const MemprivacyScopeSection = () => {
       .finally(() => setSaving(false))
   }, [checkedCodes, t])
 
-  const updateRowField = <K extends keyof MpScopeType>(id: string, field: K, value: MpScopeType[K]) => {
-    setTypes(prev => prev.map(item => item.id === id ? { ...item, [field]: value } : item))
+  // ---- 类型新增/编辑弹窗 ----
+  const openAddType = (level: string) => {
+    setTypeForm(blankTypeForm(level))
   }
 
-  const handleStartEdit = (row: MpScopeType) => {
-    if (editingId !== null)
+  const openEditType = (row: MpScopeType) => {
+    setTypeForm({
+      id: row.id,
+      privacy_level: row.privacy_level,
+      label_en: row.label_en,
+      label_zh: row.label_zh,
+      group: row.group,
+      group_en: row.group_en ?? '',
+      rule: row.rule,
+      rule_en: row.rule_en ?? '',
+      rule_note_en: row.rule_note_en ?? '',
+      is_builtin: row.is_builtin,
+      isNew: false,
+    })
+  }
+
+  const updateFormField = <K extends keyof TypeFormState>(field: K, value: TypeFormState[K]) => {
+    setTypeForm(prev => prev ? { ...prev, [field]: value } : prev)
+  }
+
+  const handleSaveTypeForm = useCallback(async () => {
+    if (!typeForm)
       return
-    setEditingId(row.id)
-    setEditSnapshot({ ...row })
-  }
-
-  const handleCancelEdit = useCallback(() => {
-    if (editingId) {
-      const row = types.find(item => item.id === editingId)
-      if (row?.isNew)
-        setTypes(prev => prev.filter(item => item.id !== editingId))
-      else if (editSnapshot)
-        setTypes(prev => prev.map(item => item.id === editingId ? { ...editSnapshot } : item))
-    }
-    setEditingId(null)
-    setEditSnapshot(null)
-  }, [editingId, editSnapshot, types])
-
-  const handleSaveRow = useCallback(async (row: EditableScopeType) => {
-    const labelEn = row.label_en.trim()
-    const labelZh = row.label_zh.trim()
+    const labelEn = typeForm.label_en.trim()
+    const labelZh = typeForm.label_zh.trim()
     if (!labelEn || !labelZh) {
       toast.error(t('form.mpScope.requiredFields', { ns: 'datasetSettings' }))
       return
     }
-    setRowSaving(true)
+    setFormSaving(true)
     try {
-      if (row.isNew) {
+      const payload = {
+        label_en: labelEn,
+        label_zh: labelZh,
+        group: typeForm.group.trim(),
+        group_en: typeForm.group_en.trim(),
+        rule: typeForm.rule.trim(),
+        rule_en: typeForm.rule_en.trim(),
+        rule_note_en: typeForm.rule_note_en.trim(),
+      }
+      if (typeForm.isNew) {
         const res = await createMemprivacyCustomType({
-          label_en: labelEn,
-          label_zh: labelZh,
-          privacy_level: row.privacy_level,
-          group: row.group.trim(),
-          rule: row.rule.trim(),
+          ...payload,
+          privacy_level: typeForm.privacy_level,
         })
-        setTypes(prev => prev.map(item => item.id === row.id
-          ? { ...item, id: res.id, code: res.code, label_en: res.label_en, isNew: false }
-          : item))
+        const newRow: MpScopeType = {
+          id: res.id,
+          code: res.code,
+          privacy_level: typeForm.privacy_level,
+          label_en: res.label_en,
+          label_zh: labelZh,
+          group: payload.group,
+          group_en: payload.group_en,
+          rule: payload.rule,
+          rule_en: payload.rule_en,
+          rule_note_en: payload.rule_note_en,
+          aliases: [],
+          is_builtin: false,
+          enabled: true,
+        }
+        setTypes(prev => [...prev, newRow])
         setCheckedCodes((prev) => {
           const next = new Set(prev)
           next.add(res.code)
@@ -158,47 +227,98 @@ const MemprivacyScopeSection = () => {
         toast.success(t('form.mpScope.createSuccess', { ns: 'datasetSettings' }))
       }
       else {
-        await updateMemprivacyScopeType(row.id, {
-          label_en: labelEn,
-          label_zh: labelZh,
-          group: row.group.trim(),
-          rule: row.rule.trim(),
-        })
+        await updateMemprivacyScopeType(typeForm.id!, payload)
+        setTypes(prev => prev.map((item) => {
+          if (item.id !== typeForm.id)
+            return item
+          return {
+            ...item,
+            label_en: labelEn,
+            label_zh: labelZh,
+            group: payload.group,
+            group_en: payload.group_en,
+            rule: payload.rule,
+            rule_en: payload.rule_en,
+            rule_note_en: payload.rule_note_en,
+          }
+        }))
         toast.success(t('form.mpScope.updateSuccess', { ns: 'datasetSettings' }))
       }
-      setEditingId(null)
-      setEditSnapshot(null)
+      setTypeForm(null)
     }
     catch (error: unknown) {
       const err = error as { message?: string }
       toast.error(err?.message || t('form.mpScope.rowSaveError', { ns: 'datasetSettings' }))
     }
     finally {
-      setRowSaving(false)
+      setFormSaving(false)
     }
+  }, [t, typeForm])
+
+  // ---- 级别英文文案弹窗 ----
+  const openLevelEdit = (level: MpPromptLevel) => {
+    setLevelForm({ ...level })
+  }
+
+  const handleSaveLevelForm = useCallback(async () => {
+    if (!levelForm)
+      return
+    setLevelSaving(true)
+    try {
+      await updateMemprivacyPromptLevel(levelForm.level, {
+        heading_en: levelForm.heading_en.trim(),
+        heading_tag_en: levelForm.heading_tag_en.trim(),
+        definition_en: levelForm.definition_en.trim(),
+        core_standard_en: levelForm.core_standard_en.trim(),
+      })
+      setLevels(prev => prev.map(item => item.level === levelForm.level
+        ? { ...levelForm, heading_en: levelForm.heading_en.trim(), heading_tag_en: levelForm.heading_tag_en.trim(), definition_en: levelForm.definition_en.trim(), core_standard_en: levelForm.core_standard_en.trim(), is_customized: true }
+        : item))
+      toast.success(t('form.mpScope.levelUpdateSuccess', { ns: 'datasetSettings' }))
+      setLevelForm(null)
+    }
+    catch (error: unknown) {
+      const err = error as { message?: string }
+      toast.error(err?.message || t('form.mpScope.levelUpdateError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setLevelSaving(false)
+    }
+  }, [levelForm, t])
+
+  // ---- 与 detect.txt 比对 ----
+  const openDiff = useCallback(() => {
+    setDiffOpen(true)
+    setDiffLoading(true)
+    setDiffData(null)
+    fetchMemprivacyPromptDiff()
+      .then((res) => {
+        setDiffData(res)
+      })
+      .catch(() => {
+        toast.error(t('form.mpScope.diffError', { ns: 'datasetSettings' }))
+      })
+      .finally(() => setDiffLoading(false))
   }, [t])
 
-  const handleAddType = useCallback((level: string) => {
-    if (editingId !== null)
+  const handleOverwrite = useCallback(async () => {
+    if (!diffData)
       return
-    const newId = `new-${Date.now()}`
-    const newRow: EditableScopeType = {
-      id: newId,
-      code: '',
-      privacy_level: level,
-      label_en: '',
-      label_zh: '',
-      group: '',
-      rule: '',
-      aliases: [],
-      is_builtin: false,
-      enabled: true,
-      isNew: true,
+    setOverwriting(true)
+    try {
+      await saveMemprivacyPrompt(diffData.assembled)
+      toast.success(t('form.mpScope.overwriteSuccess', { ns: 'datasetSettings' }))
+      const fresh = await fetchMemprivacyPromptDiff()
+      setDiffData(fresh)
     }
-    setTypes(prev => [...prev, newRow])
-    setEditingId(newId)
-    setEditSnapshot(null)
-  }, [editingId])
+    catch (error: unknown) {
+      const err = error as { message?: string }
+      toast.error(err?.message || t('form.mpScope.overwriteError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setOverwriting(false)
+    }
+  }, [diffData, t])
 
   const handleDelete = useCallback(async () => {
     if (!deleteConfirmId)
@@ -235,6 +355,8 @@ const MemprivacyScopeSection = () => {
     [types, checkedCodes],
   )
 
+  const diffLines = useMemo(() => (diffData?.diff ?? '').split('\n'), [diffData])
+
   return (
     <>
       <div className="mt-6 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
@@ -242,7 +364,7 @@ const MemprivacyScopeSection = () => {
         {t('form.mpScope.title', { ns: 'datasetSettings' })}
       </div>
       <div className="mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
-        {/* 顶部：说明 + 计数/全选/清空 */}
+        {/* 顶部：说明 + 计数/全选/清空/比对 */}
         <div className="flex items-start justify-between gap-6">
           <p className="text-xs leading-5 text-text-tertiary">
             {t('form.mpScope.description', { ns: 'datasetSettings' })}
@@ -256,6 +378,10 @@ const MemprivacyScopeSection = () => {
             </Button>
             <Button variant="ghost-accent" size="small" onClick={clearAll}>
               {t('form.mpScope.clearAll', { ns: 'datasetSettings' })}
+            </Button>
+            <Button variant="secondary" size="small" onClick={openDiff}>
+              <i className="i-ri-file-diff-line mr-1 size-3.5" />
+              {t('form.mpScope.comparePrompt', { ns: 'datasetSettings' })}
             </Button>
           </div>
         </div>
@@ -273,13 +399,14 @@ const MemprivacyScopeSection = () => {
             : level === 'PL3'
               ? t('form.mpScope.corePl3', { ns: 'datasetSettings' })
               : t('form.mpScope.corePl2', { ns: 'datasetSettings' })
+          const levelRow = levels.find(item => item.level === level)
           const groupTypes = types.filter(item => item.privacy_level === level)
           const groupChecked = groupTypes.filter(item => checkedCodes.has(item.code)).length
           const groupAll = groupChecked === groupTypes.length && groupTypes.length > 0
           const groupSome = groupChecked > 0 && !groupAll
           return (
             <div key={level} className="mt-4">
-              {/* 分级标题行：组三态复选框 + 计数 + 核心标准 + 添加类型 */}
+              {/* 分级标题行：组三态复选框 + 计数 + 核心标准 + 级别英文编辑 + 添加类型 */}
               <div className="flex items-center justify-between gap-4">
                 <label className="flex cursor-pointer items-center gap-x-2">
                   <Checkbox
@@ -304,8 +431,17 @@ const MemprivacyScopeSection = () => {
                   <Button
                     variant="ghost"
                     size="small"
-                    onClick={() => handleAddType(level)}
-                    disabled={editingId !== null}
+                    onClick={() => levelRow && openLevelEdit(levelRow)}
+                    disabled={!levelRow}
+                    title={t('form.mpScope.editLevel', { ns: 'datasetSettings' })}
+                    className="shrink-0 px-1"
+                  >
+                    <i className="i-ri-translate-2 size-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="small"
+                    onClick={() => openAddType(level)}
                     title={t('form.mpScope.addType', { ns: 'datasetSettings' })}
                     className="shrink-0 px-1"
                   >
@@ -313,7 +449,7 @@ const MemprivacyScopeSection = () => {
                   </Button>
                 </div>
               </div>
-              {/* 类型明细表：整行点击切换勾选，复选框仅作视觉呈现；操作列支持行内编辑/删除 */}
+              {/* 类型明细表：整行点击切换勾选，复选框仅作视觉呈现；操作列支持编辑/删除 */}
               <div className="mt-2 overflow-x-auto rounded-lg border border-components-panel-border">
                 <table className="w-full table-auto text-left text-sm">
                   <thead className="bg-components-input-bg-normal">
@@ -342,17 +478,14 @@ const MemprivacyScopeSection = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {groupTypes.map((item, idx) => {
+                    {groupTypes.map((item) => {
                       const checked = checkedCodes.has(item.code)
-                      const isFirstOfGroup = idx === 0 || groupTypes[idx - 1]?.group !== item.group
-                      const isEditing = editingId === item.id
                       const isBeingDeleted = deletingId === item.id
-                      const inputDisabled = rowSaving
                       return (
                         <tr
                           key={item.id}
-                          className={`border-t border-divider-subtle ${isEditing ? '' : 'cursor-pointer hover:bg-components-panel-bg-blur'}`}
-                          onClick={isEditing ? undefined : () => toggleOne(item.code, !checked)}
+                          className="cursor-pointer border-t border-divider-subtle hover:bg-components-panel-bg-blur"
+                          onClick={() => toggleOne(item.code, !checked)}
                         >
                           <td className="w-10 px-3 py-1 text-center">
                             <span className="pointer-events-none inline-flex">
@@ -360,127 +493,51 @@ const MemprivacyScopeSection = () => {
                             </span>
                           </td>
                           <td className="w-28 border-l border-divider-subtle px-3 py-1 align-middle text-xs text-text-tertiary">
-                            {isEditing
-                              ? (
-                                  <Input
-                                    value={item.group}
-                                    onChange={e => updateRowField(item.id, 'group', e.target.value)}
-                                    disabled={inputDisabled}
-                                    placeholder={t('form.mpScope.groupPlaceholder', { ns: 'datasetSettings' })}
-                                    className="h-6 w-full text-xs"
-                                  />
-                                )
-                              : isFirstOfGroup
-                                ? item.group
-                                : ''}
+                            {item.group}
                           </td>
                           <td className="w-14 px-3 py-1 align-middle font-mono text-xs text-text-secondary">{item.code || '—'}</td>
                           <td className="w-28 px-3 py-1 align-middle text-sm whitespace-nowrap text-text-primary">
-                            {isEditing
-                              ? (
-                                  <Input
-                                    value={item.label_zh}
-                                    onChange={e => updateRowField(item.id, 'label_zh', e.target.value)}
-                                    disabled={inputDisabled}
-                                    placeholder={t('form.mpScope.namePlaceholder', { ns: 'datasetSettings' })}
-                                    className="h-6 w-full text-xs"
-                                  />
-                                )
-                              : item.label_zh}
+                            {item.label_zh}
                           </td>
                           <td className="w-44 px-3 py-1 align-middle text-xs text-text-secondary">
-                            {isEditing
-                              ? (
-                                  <Input
-                                    value={item.label_en}
-                                    onChange={e => updateRowField(item.id, 'label_en', e.target.value)}
-                                    disabled={inputDisabled}
-                                    placeholder={t('form.mpScope.tagPlaceholder', { ns: 'datasetSettings' })}
-                                    className="h-6 w-full font-mono text-xs"
-                                  />
-                                )
-                              : item.label_en}
+                            {item.label_en}
                           </td>
                           <td className="px-3 py-1 align-middle text-xs leading-4 text-text-tertiary">
-                            {isEditing
-                              ? (
-                                  <Input
-                                    value={item.rule}
-                                    onChange={e => updateRowField(item.id, 'rule', e.target.value)}
-                                    disabled={inputDisabled}
-                                    placeholder={t('form.mpScope.rulePlaceholder', { ns: 'datasetSettings' })}
-                                    className="h-6 w-full text-xs"
-                                  />
-                                )
-                              : item.rule}
+                            {item.rule}
                           </td>
                           <td className="w-14 border-l border-divider-subtle px-3 py-1 text-center align-middle">
-                            {isEditing
-                              ? (
-                                  <div className="flex justify-center gap-1">
+                            <div className="flex justify-center gap-1">
+                              <Button
+                                variant="ghost"
+                                size="small"
+                                className="px-1"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  openEditType(item)
+                                }}
+                                title={t('form.mpScope.edit', { ns: 'datasetSettings' })}
+                              >
+                                <i className="i-ri-edit-line size-4" />
+                              </Button>
+                              {!item.is_builtin
+                                ? (
                                     <Button
                                       variant="ghost"
+                                      tone="destructive"
                                       size="small"
                                       className="px-1"
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        handleSaveRow(item)
+                                        setDeleteConfirmId(item.id)
                                       }}
-                                      disabled={rowSaving}
-                                      title={t('form.mpScope.save', { ns: 'datasetSettings' })}
+                                      disabled={isBeingDeleted}
+                                      title={t('form.mpScope.delete', { ns: 'datasetSettings' })}
                                     >
-                                      <i className="i-ri-check-line size-4" />
+                                      <i className="i-ri-delete-bin-line size-4" />
                                     </Button>
-                                    <Button
-                                      variant="ghost"
-                                      size="small"
-                                      className="px-1"
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        handleCancelEdit()
-                                      }}
-                                      disabled={rowSaving}
-                                      title={t('form.mpScope.cancel', { ns: 'datasetSettings' })}
-                                    >
-                                      <i className="i-ri-close-line size-4" />
-                                    </Button>
-                                  </div>
-                                )
-                              : (
-                                  <div className="flex justify-center gap-1">
-                                    <Button
-                                      variant="ghost"
-                                      size="small"
-                                      className="px-1"
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        handleStartEdit(item)
-                                      }}
-                                      disabled={editingId !== null}
-                                      title={t('form.mpScope.edit', { ns: 'datasetSettings' })}
-                                    >
-                                      <i className="i-ri-edit-line size-4" />
-                                    </Button>
-                                    {!item.is_builtin
-                                      ? (
-                                          <Button
-                                            variant="ghost"
-                                            tone="destructive"
-                                            size="small"
-                                            className="px-1"
-                                            onClick={(e) => {
-                                              e.stopPropagation()
-                                              setDeleteConfirmId(item.id)
-                                            }}
-                                            disabled={isBeingDeleted || editingId !== null}
-                                            title={t('form.mpScope.delete', { ns: 'datasetSettings' })}
-                                          >
-                                            <i className="i-ri-delete-bin-line size-4" />
-                                          </Button>
-                                        )
-                                      : null}
-                                  </div>
-                                )}
+                                  )
+                                : null}
+                            </div>
                           </td>
                         </tr>
                       )
@@ -504,7 +561,293 @@ const MemprivacyScopeSection = () => {
             {t('form.mpScope.save', { ns: 'datasetSettings' })}
           </Button>
         </div>
+
+        {/* 只读固定段落：detect.txt 骨架中不走结构化编辑的 4 段，仅展示，默认折叠 */}
+        {loaded && Object.keys(staticSections).length > 0 && (
+          <div className="mt-4 overflow-hidden rounded-lg border border-components-panel-border">
+            <button
+              type="button"
+              className="flex w-full items-center gap-x-2 px-3 py-2 text-left hover:bg-state-base-hover"
+              onClick={() => setStaticOpen(prev => !prev)}
+              aria-expanded={staticOpen}
+            >
+              <i className="i-ri-lock-line size-3.5 shrink-0 text-text-tertiary" />
+              <span className="grow system-xs-semibold text-text-primary">
+                {t('form.mpScope.staticTitle', { ns: 'datasetSettings' })}
+              </span>
+              <span
+                className={cn(
+                  'i-ri-arrow-down-s-line size-3.5 shrink-0 text-text-tertiary transition-transform duration-200',
+                  !staticOpen && '-rotate-90',
+                )}
+              />
+            </button>
+            {staticOpen && (
+              <div className="border-t border-divider-subtle">
+                <p className="px-3 pt-2.5 text-[11px] leading-4 text-text-tertiary">
+                  {t('form.mpScope.staticHint', { ns: 'datasetSettings' })}
+                </p>
+                {([
+                  ['role_task', t('form.mpScope.staticRoleTask', { ns: 'datasetSettings' })],
+                  ['core_principles', t('form.mpScope.staticCorePrinciples', { ns: 'datasetSettings' })],
+                  ['pl1_negatives', t('form.mpScope.staticPl1Negatives', { ns: 'datasetSettings' })],
+                  ['granularity', t('form.mpScope.staticGranularity', { ns: 'datasetSettings' })],
+                  ['output_format', t('form.mpScope.staticOutputFormat', { ns: 'datasetSettings' })],
+                  ['few_shot', t('form.mpScope.staticFewShot', { ns: 'datasetSettings' })],
+                  ['input_anchor', t('form.mpScope.staticInputAnchor', { ns: 'datasetSettings' })],
+                ] as const).map(([key, title]) => {
+                  const text = staticSections[key]
+                  if (!text)
+                    return null
+                  return (
+                    <div key={key} className="px-3 pt-2 pb-3">
+                      <div className="mb-1 system-xs-medium text-text-secondary">{title}</div>
+                      <pre className="max-h-72 overflow-auto rounded-lg bg-components-input-bg-normal p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap text-text-secondary">{text}</pre>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* 类型新增/编辑弹窗 */}
+      <Dialog
+        open={typeForm !== null}
+        onOpenChange={open => !open && setTypeForm(null)}
+      >
+        <DialogContent className="max-w-xl">
+          <DialogTitle className="title-2xl-semi-bold text-text-primary">
+            {typeForm?.isNew
+              ? t('form.mpScope.addTypeTitle', { ns: 'datasetSettings' })
+              : t('form.mpScope.editTypeTitle', { ns: 'datasetSettings' })}
+          </DialogTitle>
+          {typeForm && (
+            <div className="mt-4 flex flex-col gap-3 px-1 pb-2">
+              <div className="grid grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('form.mpScope.fieldNameZh', { ns: 'datasetSettings' })}
+                  </span>
+                  <Input
+                    value={typeForm.label_zh}
+                    onChange={e => updateFormField('label_zh', e.target.value)}
+                    placeholder={t('form.mpScope.namePlaceholder', { ns: 'datasetSettings' })}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('form.mpScope.fieldTagEn', { ns: 'datasetSettings' })}
+                  </span>
+                  <Input
+                    value={typeForm.label_en}
+                    onChange={e => updateFormField('label_en', e.target.value)}
+                    placeholder={t('form.mpScope.tagPlaceholder', { ns: 'datasetSettings' })}
+                    className="font-mono"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('form.mpScope.fieldGroupZh', { ns: 'datasetSettings' })}
+                  </span>
+                  <Input
+                    value={typeForm.group}
+                    onChange={e => updateFormField('group', e.target.value)}
+                    placeholder={t('form.mpScope.groupPlaceholder', { ns: 'datasetSettings' })}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('form.mpScope.fieldGroupEn', { ns: 'datasetSettings' })}
+                  </span>
+                  <Input
+                    value={typeForm.group_en}
+                    onChange={e => updateFormField('group_en', e.target.value)}
+                    placeholder={t('form.mpScope.groupEnPlaceholder', { ns: 'datasetSettings' })}
+                    className="font-mono"
+                  />
+                </label>
+              </div>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldRuleZh', { ns: 'datasetSettings' })}
+                </span>
+                <Textarea
+                  value={typeForm.rule}
+                  onValueChange={value => updateFormField('rule', value)}
+                  placeholder={t('form.mpScope.rulePlaceholder', { ns: 'datasetSettings' })}
+                  rows={2}
+                  className="text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldRuleEn', { ns: 'datasetSettings' })}
+                </span>
+                <Textarea
+                  value={typeForm.rule_en}
+                  onValueChange={value => updateFormField('rule_en', value)}
+                  placeholder={t('form.mpScope.ruleEnPlaceholder', { ns: 'datasetSettings' })}
+                  rows={2}
+                  className="text-xs"
+                />
+                <span className="text-[11px] leading-4 text-text-tertiary">
+                  {t('form.mpScope.ruleEnHint', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldNoteEn', { ns: 'datasetSettings' })}
+                </span>
+                <Textarea
+                  value={typeForm.rule_note_en}
+                  onValueChange={value => updateFormField('rule_note_en', value)}
+                  placeholder={t('form.mpScope.noteEnPlaceholder', { ns: 'datasetSettings' })}
+                  rows={2}
+                  className="text-xs"
+                />
+                <span className="text-[11px] leading-4 text-text-tertiary">
+                  {t('form.mpScope.noteEnHint', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+              <div className="mt-2 flex justify-end gap-2">
+                <Button variant="secondary" size="small" onClick={() => setTypeForm(null)}>
+                  {t('form.mpScope.cancel', { ns: 'datasetSettings' })}
+                </Button>
+                <Button variant="primary" size="small" loading={formSaving} onClick={handleSaveTypeForm}>
+                  {t('form.mpScope.save', { ns: 'datasetSettings' })}
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* 级别英文文案编辑弹窗 */}
+      <Dialog
+        open={levelForm !== null}
+        onOpenChange={open => !open && setLevelForm(null)}
+      >
+        <DialogContent className="max-w-2xl">
+          <DialogTitle className="title-2xl-semi-bold text-text-primary">
+            {t('form.mpScope.levelEditTitle', { ns: 'datasetSettings', level: levelForm?.level ?? '' })}
+          </DialogTitle>
+          {levelForm && (
+            <div className="mt-4 flex flex-col gap-3 px-1 pb-2">
+              <p className="text-xs leading-5 text-text-tertiary">
+                {t('form.mpScope.levelEditHint', { ns: 'datasetSettings' })}
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('form.mpScope.levelFieldHeading', { ns: 'datasetSettings' })}
+                  </span>
+                  <Input
+                    value={levelForm.heading_en}
+                    onChange={e => setLevelForm({ ...levelForm, heading_en: e.target.value })}
+                    className="font-mono text-xs"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('form.mpScope.levelFieldTag', { ns: 'datasetSettings' })}
+                  </span>
+                  <Input
+                    value={levelForm.heading_tag_en}
+                    onChange={e => setLevelForm({ ...levelForm, heading_tag_en: e.target.value })}
+                    className="font-mono text-xs"
+                  />
+                </label>
+              </div>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.levelFieldDefinition', { ns: 'datasetSettings' })}
+                </span>
+                <Textarea
+                  value={levelForm.definition_en}
+                  onValueChange={value => setLevelForm({ ...levelForm, definition_en: value })}
+                  rows={3}
+                  className="text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.levelFieldCore', { ns: 'datasetSettings' })}
+                </span>
+                <Textarea
+                  value={levelForm.core_standard_en}
+                  onValueChange={value => setLevelForm({ ...levelForm, core_standard_en: value })}
+                  rows={2}
+                  className="text-xs"
+                />
+              </label>
+              <div className="mt-2 flex justify-end gap-2">
+                <Button variant="secondary" size="small" onClick={() => setLevelForm(null)}>
+                  {t('form.mpScope.cancel', { ns: 'datasetSettings' })}
+                </Button>
+                <Button variant="primary" size="small" loading={levelSaving} onClick={handleSaveLevelForm}>
+                  {t('form.mpScope.save', { ns: 'datasetSettings' })}
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* 与 detect.txt 比对弹窗 */}
+      <Dialog
+        open={diffOpen}
+        onOpenChange={open => !open && setDiffOpen(false)}
+      >
+        <DialogContent className="max-w-3xl">
+          <DialogTitle className="title-2xl-semi-bold text-text-primary">
+            {t('form.mpScope.diffTitle', { ns: 'datasetSettings' })}
+          </DialogTitle>
+          <div className="mt-3 flex flex-col gap-3 px-1 pb-2">
+            {diffLoading && (
+              <div className="py-8 text-center text-xs text-text-tertiary">
+                {t('form.mpScope.diffLoading', { ns: 'datasetSettings' })}
+              </div>
+            )}
+            {!diffLoading && diffData?.identical && (
+              <div className="flex items-center gap-2 rounded-lg bg-util-colors-green-green-50 px-3 py-2 text-xs text-util-colors-green-green-600">
+                <i className="i-ri-checkbox-circle-line size-4" />
+                {t('form.mpScope.diffIdentical', { ns: 'datasetSettings' })}
+              </div>
+            )}
+            {!diffLoading && diffData && !diffData.identical && (
+              <>
+                <p className="text-xs leading-5 text-text-tertiary">
+                  {t('form.mpScope.diffDiffer', { ns: 'datasetSettings' })}
+                </p>
+                <pre className="max-h-96 overflow-auto rounded-lg bg-components-input-bg-normal p-3 font-mono text-[11px] leading-5">
+                  {diffLines.map((line, idx) => {
+                    const cls = line.startsWith('+') && !line.startsWith('+++')
+                      ? 'text-util-colors-green-green-600'
+                      : line.startsWith('-') && !line.startsWith('---')
+                        ? 'text-util-colors-red-red-600'
+                        : line.startsWith('@')
+                          ? 'text-util-colors-blue-blue-600'
+                          : 'text-text-tertiary'
+                    return (
+                      <div key={idx} className={cls}>{line || ' '}</div>
+                    )
+                  })}
+                </pre>
+                <div className="flex justify-end gap-2">
+                  <Button variant="secondary" size="small" onClick={() => setDiffOpen(false)}>
+                    {t('form.mpScope.close', { ns: 'datasetSettings' })}
+                  </Button>
+                  <Button variant="primary" size="small" loading={overwriting} onClick={handleOverwrite}>
+                    {t('form.mpScope.diffOverwrite', { ns: 'datasetSettings' })}
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* 删除确认（仅自定义类型可删除） */}
       <AlertDialog
