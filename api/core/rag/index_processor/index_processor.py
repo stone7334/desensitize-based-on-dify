@@ -1,6 +1,7 @@
 import concurrent.futures
 import datetime
 import logging
+import re
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -9,16 +10,53 @@ from flask import current_app
 from sqlalchemy import delete, func, select, update
 
 from core.db.session_factory import session_factory
+from core.rag.datasource.vdb.vector_factory import Vector
 from core.rag.index_processor.constant.index_type import IndexTechniqueType
 from core.rag.index_processor.index_processor_base import SummaryIndexSettingDict
 from core.workflow.nodes.knowledge_index.exc import KnowledgeIndexNodeError
 from core.workflow.nodes.knowledge_index.protocols import IndexingResultDict, Preview, PreviewItem, QaPreview
-from models.dataset import Dataset, Document, DocumentSegment
+from models.dataset import (
+    ChildChunk,
+    Dataset,
+    Document,
+    DocumentSegment,
+    DocumentSegmentSummary,
+    SegmentAttachmentBinding,
+)
 
 from .index_processor_factory import IndexProcessorFactory
 from .processor.paragraph_index_processor import ParagraphIndexProcessor
 
 logger = logging.getLogger(__name__)
+
+# image_url stored in ``sensitive_entities_image`` entity dicts points at the
+# original image's preview endpoint; the uuid is the storage key of the burned
+# masked copies (``image_mask/<uuid>_<mode>.png``, see
+# ``internal/image_mask/burn_in.py``).
+_FILE_PREVIEW_URL_RE = re.compile(r"/files/([0-9a-f-]{36})/file-preview")
+
+
+def _extract_masked_image_uuids(sensitive_entities_image: Any) -> set[str]:
+    """Collect the original-image uuids referenced by one segment's
+    ``sensitive_entities_image`` column.
+
+    The column is a dict keyed by detection-engine source; each value is a
+    list of entity dicts that may carry an ``image_url``. Mirrors the
+    extraction in ``controllers/console/raner/ner.py`` (clear-sensitive) so
+    both paths resolve exactly the same image set.
+    """
+    if not isinstance(sensitive_entities_image, dict):
+        return set()
+    uuids: set[str] = set()
+    for entities in sensitive_entities_image.values():
+        if not isinstance(entities, list):
+            continue
+        for ent in entities:
+            if isinstance(ent, dict):
+                m = _FILE_PREVIEW_URL_RE.search(ent.get("image_url") or "")
+                if m:
+                    uuids.add(m.group(1))
+    return uuids
 
 
 class IndexProcessor:
@@ -86,16 +124,39 @@ class IndexProcessor:
                 if segments:
                     index_node_ids = [segment.index_node_id for segment in segments if segment.index_node_id]
 
-        indexing_start_at = time.perf_counter()
-        # delete from vector index
+        # Best-effort cleanup of vector / keyword / summary indexes left over
+        # from the previous run. Wrapped in try/except (mirrors
+        # ``tasks/clean_document_task.py``) so a transient vector-backend
+        # failure cannot abort the relational purge below and leave duplicate
+        # segments behind.
         if index_node_ids:
-            index_processor.clean(dataset, index_node_ids, with_keywords=True, delete_child_chunks=True)
+            try:
+                index_processor.clean(
+                    dataset,
+                    index_node_ids,
+                    with_keywords=True,
+                    delete_child_chunks=True,
+                    delete_summaries=True,
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to clean vector/keyword index before re-indexing "
+                    "(dataset_id=%s, original_document_id=%s). Continuing with relational data cleanup.",
+                    dataset_id,
+                    original_document_id,
+                )
 
-        with session_factory.create_session() as session, session.begin():
-            if index_node_ids:
-                segment_delete_stmt = delete(DocumentSegment).where(DocumentSegment.document_id == original_document_id)
-                session.execute(segment_delete_stmt)
+        # Unconditionally purge everything the previous run produced before
+        # re-indexing. Must NOT be gated on ``index_node_ids`` or on the
+        # vector-cleanup success above: every (re)index creates segments with
+        # brand-new index_node_ids, and sensitive-detection results
+        # (``sensitive_entities*`` / ``detection_token_usage``) live on the
+        # segment rows themselves, so leaving the old rows in place duplicates
+        # every chunk and keeps the stale detection results.
+        if original_document_id:
+            self.cleanup_document_before_reindex(dataset, original_document_id)
 
+        indexing_start_at = time.perf_counter()
         index_processor.index(dataset, document, chunks)
         indexing_end_at = time.perf_counter()
 
@@ -141,6 +202,123 @@ class IndexProcessor:
             "display_status": "completed",
         }
         return result
+
+    @staticmethod
+    def cleanup_document_before_reindex(dataset: Dataset, document_id: str) -> None:
+        """
+        Drop every artifact of a document's previous (re)segmentation run so a
+        new run cannot append duplicate chunks or keep stale detection data.
+
+        Shared by both re-index entry points: the pipeline knowledge-index node
+        (``index_and_clean``) and ``tasks/document_indexing_update_task.py``.
+        Order matters: attachment ids / masked-image uuids are read from the
+        relational rows first, then the vector / storage side is cleaned
+        best-effort, and only then are the relational rows purged.
+
+        Cleaned artifacts:
+
+        * multimodal attachment vectors – keyed by the attachment's upload file
+          id, which ``index_processor.clean`` never touches (it only removes
+          segment / child-chunk index_node_ids). Referenced-type files keep the
+          same id across runs and are simply re-created (same id = upsert), so
+          deleting their vectors is safe; downloaded-type attachments get a new
+          id per run, making this the only step that removes the orphans.
+        * burned masked copies – object-storage copies keyed by the original
+          image uuid (``internal/image_mask/burn_in.py``), not tied to segments;
+          without this they would outlive the detection results they were
+          generated from when images no longer appear in the new chunking.
+        * relational rows – ``segment_attachment_bindings``, ``child_chunks``,
+          ``document_segment_summaries`` and ``document_segments``; deleting the
+          segments also wipes the sensitive-detection columns
+          (``sensitive_entities*`` / ``detection_token_usage``). None of these
+          tables has a DB-level ON DELETE CASCADE, mirroring
+          ``tasks/clean_document_task.py``.
+
+        Attachment *files* (``UploadFile`` rows and storage blobs) are kept on
+        purpose: markdown-referenced images are part of the document's source
+        content and cannot be told apart from per-run downloads here; only
+        their vectors / burned copies are cleaned.
+
+        Vector and storage failures are logged and swallowed (a transient
+        backend hiccup must not abort re-indexing); a failure of the relational
+        purge itself propagates to the caller so the new run never starts on
+        top of stale rows.
+
+        Runs on its own ``session_factory`` session so it is usable from both
+        Flask request contexts and Celery tasks.
+        """
+        dataset_id = dataset.id
+
+        with session_factory.create_session() as session:
+            attachment_ids = list(
+                session.scalars(
+                    select(SegmentAttachmentBinding.attachment_id).where(
+                        SegmentAttachmentBinding.dataset_id == dataset_id,
+                        SegmentAttachmentBinding.document_id == document_id,
+                    )
+                ).all()
+            )
+            segments = session.scalars(
+                select(DocumentSegment).where(
+                    DocumentSegment.dataset_id == dataset_id,
+                    DocumentSegment.document_id == document_id,
+                )
+            ).all()
+            masked_image_uuids: set[str] = set()
+            for segment in segments:
+                masked_image_uuids |= _extract_masked_image_uuids(segment.sensitive_entities_image)
+
+        if attachment_ids and dataset.indexing_technique == IndexTechniqueType.HIGH_QUALITY:
+            try:
+                Vector(dataset).delete_by_ids(attachment_ids)
+            except Exception:
+                logger.exception(
+                    "Failed to delete stale multimodal attachment vectors before re-indexing "
+                    "(dataset_id=%s, document_id=%s, attachment_count=%d).",
+                    dataset_id,
+                    document_id,
+                    len(attachment_ids),
+                )
+
+        if masked_image_uuids:
+            from internal.image_mask.burn_in import delete_masked_copies
+
+            for image_uuid in masked_image_uuids:
+                try:
+                    delete_masked_copies(image_uuid)
+                except Exception:
+                    logger.exception("Failed to delete masked copy for image %s.", image_uuid)
+
+        with session_factory.create_session() as session, session.begin():
+            session.execute(
+                delete(SegmentAttachmentBinding).where(
+                    SegmentAttachmentBinding.dataset_id == dataset_id,
+                    SegmentAttachmentBinding.document_id == document_id,
+                )
+            )
+            session.execute(
+                delete(ChildChunk).where(
+                    ChildChunk.dataset_id == dataset_id,
+                    ChildChunk.document_id == document_id,
+                )
+            )
+            session.execute(
+                delete(DocumentSegmentSummary).where(
+                    DocumentSegmentSummary.dataset_id == dataset_id,
+                    DocumentSegmentSummary.document_id == document_id,
+                )
+            )
+            session.execute(
+                delete(DocumentSegment).where(
+                    DocumentSegment.dataset_id == dataset_id,
+                    DocumentSegment.document_id == document_id,
+                )
+            )
+        logger.info(
+            "Purged stale segments and related rows for re-indexing (dataset_id=%s, document_id=%s)",
+            dataset_id,
+            document_id,
+        )
 
     def get_preview_output(
         self,

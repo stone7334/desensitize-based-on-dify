@@ -1382,6 +1382,7 @@ class MemprivacyScopeApi(Resource):
                 "aliases": list(t["aliases"]),
                 "is_builtin": bool(t["is_builtin"]),
                 "enabled": bool(t["enabled"]),
+                "ui_disabled": bool(t.get("ui_disabled") or False),
             }
             for t in ctx.types
         ]
@@ -1457,7 +1458,12 @@ class MemprivacyScopeApi(Resource):
         rows = db.session.scalars(select(MemprivacyScopeType)).all()
         enabled_count = 0
         for row in rows:
-            row.enabled = row.code in selected
+            # ui_disabled types are permanently retired: force them off
+            # regardless of what the client sends.
+            if row.ui_disabled:
+                row.enabled = False
+            else:
+                row.enabled = row.code in selected
             if row.enabled:
                 enabled_count += 1
         db.session.commit()
@@ -1534,7 +1540,7 @@ class MemprivacyCustomTypesApi(Resource):
                 max_num = max(max_num, int(suffix))
         code = f"C{max_num + 1:03d}"
 
-        max_sort = db.session.scalar(sa.select(sa_func.max(MemprivacyScopeType.sort_order))) or 0
+        max_sort = db.session.scalar(select(sa_func.max(MemprivacyScopeType.sort_order))) or 0
 
         row = MemprivacyScopeType(
             code=code,
@@ -1596,6 +1602,8 @@ class MemprivacyCustomTypeApi(Resource):
         row = db.session.get(MemprivacyScopeType, type_id)
         if not row:
             return {"error": "Type not found"}, 404
+        if row.ui_disabled:
+            return {"error": "This type is permanently disabled and cannot be edited"}, 403
 
         data = request.json or {}
 
@@ -1613,7 +1621,7 @@ class MemprivacyCustomTypeApi(Resource):
                 db.session.query(MemprivacyScopeType)
                 .filter(
                     MemprivacyScopeType.id != row.id,
-                    sa.func.lower(MemprivacyScopeType.label_en) == new_label.casefold(),
+                    db.func.lower(MemprivacyScopeType.label_en) == new_label.casefold(),
                 )
                 .first()
             )
@@ -1659,6 +1667,8 @@ class MemprivacyCustomTypeApi(Resource):
         row = db.session.get(MemprivacyScopeType, type_id)
         if not row:
             return {"error": "Type not found"}, 404
+        if row.ui_disabled:
+            return {"error": "This type is permanently disabled and cannot be deleted"}, 403
         if row.is_builtin:
             return {"error": "Builtin types cannot be deleted — disable them via the scope checkbox instead"}, 403
 
@@ -2034,6 +2044,7 @@ class DatasetSensitiveEntitiesApi(Resource):
                     "entity_index": idx,
                     "entity_text": ent.get("entity_text", ""),
                     "entity_type": ent.get("entity_type", ""),
+                    "code": ent.get("code"),
                     "start": ent.get("start", 0),
                     "end": ent.get("end", 0),
                     "prob": ent.get("prob"),

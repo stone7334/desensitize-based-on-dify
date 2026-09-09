@@ -123,7 +123,7 @@ const MemprivacyScopeSection = () => {
     setCheckedCodes((prev) => {
       const next = new Set(prev)
       types
-        .filter(item => item.privacy_level === level)
+        .filter(item => item.privacy_level === level && !item.ui_disabled)
         .forEach((item) => {
           if (checked)
             next.add(item.code)
@@ -135,7 +135,7 @@ const MemprivacyScopeSection = () => {
   }, [types])
 
   const selectAll = useCallback(() => {
-    setCheckedCodes(new Set(types.map(item => item.code)))
+    setCheckedCodes(new Set(types.filter(item => !item.ui_disabled).map(item => item.code)))
   }, [types])
 
   const clearAll = useCallback(() => {
@@ -144,7 +144,11 @@ const MemprivacyScopeSection = () => {
 
   const handleSave = useCallback(() => {
     setSaving(true)
-    saveMemprivacyScope(Array.from(checkedCodes))
+    // ui_disabled types are never sent (backend forces them off anyway).
+    const enabledCodes = Array.from(checkedCodes).filter(code =>
+      !types.find(item => item.code === code)?.ui_disabled,
+    )
+    saveMemprivacyScope(enabledCodes)
       .then(() => {
         toast.success(t('form.mpScope.saveSuccess', { ns: 'datasetSettings' }))
       })
@@ -160,6 +164,8 @@ const MemprivacyScopeSection = () => {
   }
 
   const openEditType = (row: MpScopeType) => {
+    if (row.ui_disabled)
+      return
     setTypeForm({
       id: row.id,
       privacy_level: row.privacy_level,
@@ -350,9 +356,9 @@ const MemprivacyScopeSection = () => {
 
   const deleteTarget = types.find(item => item.id === deleteConfirmId)
 
-  const total = types.length
+  const total = types.filter(item => !item.ui_disabled).length
   const checkedCount = useMemo(
-    () => types.filter(item => checkedCodes.has(item.code)).length,
+    () => types.filter(item => !item.ui_disabled && checkedCodes.has(item.code)).length,
     [types, checkedCodes],
   )
 
@@ -416,8 +422,9 @@ const MemprivacyScopeSection = () => {
               : t('form.mpScope.corePl2', { ns: 'datasetSettings' })
           const levelRow = levels.find(item => item.level === level)
           const groupTypes = types.filter(item => item.privacy_level === level)
-          const groupChecked = groupTypes.filter(item => checkedCodes.has(item.code)).length
-          const groupAll = groupChecked === groupTypes.length && groupTypes.length > 0
+          const activeTypes = groupTypes.filter(item => !item.ui_disabled)
+          const groupChecked = activeTypes.filter(item => checkedCodes.has(item.code)).length
+          const groupAll = groupChecked === activeTypes.length && activeTypes.length > 0
           const groupSome = groupChecked > 0 && !groupAll
           return (
             <div key={level} className="mt-4">
@@ -496,15 +503,21 @@ const MemprivacyScopeSection = () => {
                     {groupTypes.map((item) => {
                       const checked = checkedCodes.has(item.code)
                       const isBeingDeleted = deletingId === item.id
+                      const locked = !!item.ui_disabled
                       return (
                         <tr
                           key={item.id}
-                          className="cursor-pointer border-t border-divider-subtle hover:bg-components-panel-bg-blur"
-                          onClick={() => toggleOne(item.code, !checked)}
+                          className={cn(
+                            'border-t border-divider-subtle',
+                            locked
+                              ? 'cursor-not-allowed opacity-40'
+                              : 'cursor-pointer hover:bg-components-panel-bg-blur',
+                          )}
+                          onClick={() => !locked && toggleOne(item.code, !checked)}
                         >
                           <td className="w-10 px-3 py-1 text-center">
                             <span className="pointer-events-none inline-flex">
-                              <Checkbox checked={checked} aria-label={item.label_zh || item.label_en} />
+                              <Checkbox checked={checked && !locked} disabled={locked} aria-label={item.label_zh || item.label_en} />
                             </span>
                           </td>
                           <td className="w-28 border-l border-divider-subtle px-3 py-1 align-middle text-xs text-text-tertiary">
@@ -513,6 +526,11 @@ const MemprivacyScopeSection = () => {
                           <td className="w-14 px-3 py-1 align-middle font-mono text-xs text-text-secondary">{item.code || '—'}</td>
                           <td className="w-28 px-3 py-1 align-middle text-sm whitespace-nowrap text-text-primary">
                             {item.label_zh}
+                            {locked && (
+                              <span className="ml-2 rounded bg-[#f3f4f6] px-1.5 py-0.5 text-[10px] text-text-tertiary">
+                                已停用
+                              </span>
+                            )}
                           </td>
                           <td className="w-44 px-3 py-1 align-middle text-xs text-text-secondary">
                             {item.label_en}
@@ -526,11 +544,12 @@ const MemprivacyScopeSection = () => {
                                 variant="ghost"
                                 size="small"
                                 className="px-1"
+                                disabled={locked}
                                 onClick={(e) => {
                                   e.stopPropagation()
                                   openEditType(item)
                                 }}
-                                title={t('form.mpScope.edit', { ns: 'datasetSettings' })}
+                                title={locked ? '该类型已停用，不可编辑' : t('form.mpScope.edit', { ns: 'datasetSettings' })}
                               >
                                 <i className="i-ri-edit-line size-4" />
                               </Button>
@@ -541,12 +560,12 @@ const MemprivacyScopeSection = () => {
                                       tone="destructive"
                                       size="small"
                                       className="px-1"
+                                      disabled={locked || isBeingDeleted}
                                       onClick={(e) => {
                                         e.stopPropagation()
                                         setDeleteConfirmId(item.id)
                                       }}
-                                      disabled={isBeingDeleted}
-                                      title={t('form.mpScope.delete', { ns: 'datasetSettings' })}
+                                      title={locked ? '该类型已停用，不可删除' : t('form.mpScope.delete', { ns: 'datasetSettings' })}
                                     >
                                       <i className="i-ri-delete-bin-line size-4" />
                                     </Button>

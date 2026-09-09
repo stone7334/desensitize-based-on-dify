@@ -184,7 +184,10 @@ def assemble_detection_prompt() -> str:
     builtin_rows = list(
         db.session.scalars(
             select(MemprivacyScopeType)
-            .where(MemprivacyScopeType.is_builtin.is_(True))
+            .where(
+                MemprivacyScopeType.is_builtin.is_(True),
+                MemprivacyScopeType.ui_disabled.is_(False),
+            )
             .order_by(MemprivacyScopeType.sort_order)
         ).all()
     )

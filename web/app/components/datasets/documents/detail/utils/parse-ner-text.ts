@@ -11,6 +11,7 @@
 export type NerToken = {
   text: string
   type?: string
+  code?: string | null
   prob?: number
   source?: string
   privacy_level?: string | null
@@ -19,6 +20,7 @@ export type NerToken = {
 export type SensitiveEntityInput = {
   entity_text: string
   entity_type: string
+  code?: string | null
   start: number
   end: number
   prob?: number
@@ -54,7 +56,7 @@ export function buildTokensFromEntities(text: string, entities: SensitiveEntityI
       continue
     if (ent.start > cursor)
       tokens.push({ text: text.slice(cursor, ent.start) })
-    tokens.push({ text: ent.entity_text, type: ent.entity_type, prob: ent.prob, source: ent.source, privacy_level: ent.privacy_level })
+    tokens.push({ text: ent.entity_text, type: ent.entity_type, code: ent.code, prob: ent.prob, source: ent.source, privacy_level: ent.privacy_level })
     cursor = ent.end
   }
 

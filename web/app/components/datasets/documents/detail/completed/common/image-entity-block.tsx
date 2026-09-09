@@ -1,50 +1,17 @@
 'use client'
-import type { CSSProperties, FC } from 'react'
+import type { FC } from 'react'
 import type { SensitiveEntity } from '@/models/datasets'
 import { useTranslation } from 'react-i18next'
 import { bboxToAABB, uuidOf } from '@/app/components/base/image-gallery/bbox-utils'
-
-/**
- * 敏感信息类型配色 — 保持跟 NerHighlightText 一致。
- * 键名 = 后端返回的 entity_type 精确字符串。
- */
-type EntityConfig = {
-  labelKey: string
-  style: CSSProperties
-}
-
-const ENTITY_CONFIGS: Record<string, EntityConfig> = {
-  人名: { labelKey: 'ner.type.person', style: { background: 'linear-gradient(135deg, #ece0ff, #ddc9fd)', color: '#5b21b6' } },
-  组织机构: { labelKey: 'ner.type.organization', style: { background: 'linear-gradient(135deg, #dcfce7, #bbf7d0)', color: '#15803d' } },
-  地名: { labelKey: 'ner.type.location', style: { background: 'linear-gradient(135deg, #fbe6cb, #f6d4a3)', color: '#c2410c' } },
-  手机号码: { labelKey: 'ner.type.phone', style: { background: 'linear-gradient(135deg, #d3e2fb, #bcd2f9)', color: '#1d4ed8' } },
-  身份证号: { labelKey: 'ner.type.idCard', style: { background: 'linear-gradient(135deg, #fcdada, #f9bcbc)', color: '#b91c1c' } },
-  银行卡号: { labelKey: 'ner.type.bankCard', style: { background: 'linear-gradient(135deg, #fce7f3, #fbcfe8)', color: '#be185d' } },
-  IP地址: { labelKey: 'ner.type.ip', style: { background: 'linear-gradient(135deg, #cffafe, #a5f3fc)', color: '#0e7490' } },
-  邮箱: { labelKey: 'ner.type.email', style: { background: 'linear-gradient(135deg, #e0e7ff, #c7d2fe)', color: '#4338ca' } },
-  医疗健康: { labelKey: 'ner.type.medical', style: { background: 'linear-gradient(135deg, #fee2e2, #fecaca)', color: '#991b1b' } },
-  密码: { labelKey: 'ner.type.password', style: { background: 'linear-gradient(135deg, #e5e7eb, #d1d5db)', color: '#1f2937' } },
-  验证码: { labelKey: 'ner.type.verificationCode', style: { background: 'linear-gradient(135deg, #fed7aa, #fdba74)', color: '#7c2d12' } },
-  令牌: { labelKey: 'ner.type.token', style: { background: 'linear-gradient(135deg, #f3f4f6, #e5e7eb)', color: '#374151' } },
-  API密钥: { labelKey: 'ner.type.apiKey', style: { background: 'linear-gradient(135deg, #f3e8ff, #e9d5ff)', color: '#581c87' } },
-  其他: { labelKey: 'ner.type.other', style: { background: 'linear-gradient(135deg, #fef3c7, #fde68a)', color: '#78350f' } },
-}
-
-const DEFAULT_CONFIG: EntityConfig = {
-  labelKey: 'ner.defaultType',
-  style: { background: 'linear-gradient(135deg, #fef3c7, #fde68a)', color: '#92400e' },
-}
-
-function getEntityConfig(type: string): EntityConfig {
-  return ENTITY_CONFIGS[type] || { ...DEFAULT_CONFIG, labelKey: type }
-}
+import { useSensitiveEntityLabel } from '@/app/components/datasets/documents/detail/hooks/use-sensitive-entity-label'
+import { resolveEntityConfig } from '@/app/components/datasets/documents/detail/utils/sensitive-entity-configs'
 
 // ===========================================================================
 // 实体卡片（身份证号 / 340824199509295619 / 98%）
 // ===========================================================================
 export const EntityCard: FC<{ entity: SensitiveEntity }> = ({ entity }) => {
-  const { t } = useTranslation('datasetDocuments')
-  const cfg = getEntityConfig(entity.entity_type)
+  const entityLabel = useSensitiveEntityLabel()
+  const cfg = resolveEntityConfig(entity.code, entity.entity_type)
   const aabb = bboxToAABB(entity.image_bbox)
   return (
     <div
@@ -52,7 +19,7 @@ export const EntityCard: FC<{ entity: SensitiveEntity }> = ({ entity }) => {
       style={{ borderLeft: `3px solid ${cfg.style.color}` }}
     >
       <span className="rounded px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap" style={cfg.style}>
-        {t(cfg.labelKey)}
+        {entityLabel(entity.code, entity.entity_type)}
       </span>
       <span className="font-mono break-all text-text-secondary">{entity.entity_text}</span>
       {aabb && (

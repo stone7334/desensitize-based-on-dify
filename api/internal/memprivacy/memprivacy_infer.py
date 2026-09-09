@@ -287,6 +287,7 @@ class MemprivacyScopeContext:
                     "aliases": aliases,
                     "is_builtin": r.is_builtin,
                     "enabled": r.enabled,
+                    "ui_disabled": r.ui_disabled,
                 }
             )
             # Later rows never shadow earlier ones for the same label.
@@ -430,6 +431,12 @@ def _locate_and_normalize(
     Adds ``source="memprivacy"`` and ``prob=None`` so the frontend can
     distinguish MemPrivacy entities from RaNER / regex ones, and carries
     over ``privacy_level`` (PL1-PL4) as an extra field.
+
+    Each entity also carries the stable taxonomy ``code`` (e.g. ``"P201"``)
+    resolved from ``privacy_type``; the frontend renders the type name from
+    this code against the *current* scope-type table so renaming a type in
+    settings updates every result list. Unknown (fail-open) types have
+    ``code=None``.
     """
     entities: list[dict] = []
 
@@ -457,6 +464,7 @@ def _locate_and_normalize(
                 {
                     "entity_text": span,
                     "entity_type": cn_type,
+                    "code": scope_code,
                     "start": idx,
                     "end": idx + len(span),
                     "prob": None,

@@ -7,6 +7,8 @@ export type FlattenedSensitiveEntity = {
   entityIndex: number
   entity_text: string
   entity_type: string
+  /** MemPrivacy stable taxonomy code (e.g. "P201"); null for RaNER/regex/legacy entities */
+  code?: string | null
   start: number
   end: number
   prob?: number

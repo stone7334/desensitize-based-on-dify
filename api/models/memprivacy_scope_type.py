@@ -46,6 +46,10 @@ class MemprivacyScopeType(TypeBase):
                        instead of ``label_en``.
     - ``enabled``    — the per-type checkbox of the detection-scope feature
                        (replaces the ``mpscope`` code_dictionary rows).
+    - ``ui_disabled``— admin lock: when True the type is permanently hidden
+                       from the settings UI (greyed out, checkbox/edit/delete
+                       disabled) and forced ``enabled=False`` at save time.
+                       Used to retire a type without deleting its row.
     - ``is_builtin`` — builtin rows cannot be deleted (only edited); custom
                        rows can be deleted outright.
 
@@ -89,6 +93,9 @@ class MemprivacyScopeType(TypeBase):
     )
     enabled: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, server_default=sa.text("true"), default=True
+    )
+    ui_disabled: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, server_default=sa.text("false"), default=False
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp(), init=False

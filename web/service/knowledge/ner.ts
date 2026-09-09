@@ -3,6 +3,34 @@ import { API_PREFIX, CSRF_COOKIE_NAME, CSRF_HEADER_NAME } from '@/config'
 // eslint-disable-next-line no-restricted-imports -- NER endpoint has no generated contract yet
 import { del, get, post, put } from '../base'
 
+/**
+ * Extract a human-readable message from a failed console API response.
+ *
+ * The request layer rejects with a bare Response object (no `.message`), and
+ * some raner endpoints answer with `{"error": "..."}` instead of the usual
+ * `{"message": "..."}` — re-read the body here so callers can surface the
+ * real reason instead of a generic fallback.
+ */
+async function extractApiErrorMessage(err: unknown): Promise<string> {
+  if (err instanceof Response) {
+    try {
+      const data = await err.clone().json() as { message?: string, error?: string }
+      return data.message || data.error || ''
+    }
+    catch {
+      return ''
+    }
+  }
+  return (err as { message?: string } | null)?.message || ''
+}
+
+function withReadableError<T>(p: Promise<T>): Promise<T> {
+  return p.catch(async (err) => {
+    const msg = await extractApiErrorMessage(err)
+    throw new Error(msg || (err instanceof Error ? err.message : 'Request failed'))
+  })
+}
+
 export type NerFormattedTextResponse = {
   formatted_text: string
 }
@@ -84,6 +112,8 @@ export type FlattenedSensitiveEntity = {
   entity_index: number
   entity_text: string
   entity_type: string
+  /** MemPrivacy stable taxonomy code (e.g. "P201"); null for RaNER/regex/legacy entities */
+  code?: string | null
   start: number
   end: number
   prob?: number
@@ -177,6 +207,11 @@ export type MpScopeType = {
   aliases: string[]
   is_builtin: boolean
   enabled: boolean
+  /**
+   * Admin lock: when true the type is permanently retired — greyed out,
+   *  checkbox/edit/delete disabled, forced off at save time.
+   */
+  ui_disabled?: boolean
 }
 
 export type MpPromptLevel = {
@@ -240,10 +275,10 @@ export type CreateMemprivacyCustomTypeRequest = {
 export function createMemprivacyCustomType(
   data: CreateMemprivacyCustomTypeRequest,
 ): Promise<{ id: string, code: string, label_en: string }> {
-  return post<{ id: string, code: string, label_en: string }>(
+  return withReadableError(post<{ id: string, code: string, label_en: string }>(
     '/inner/raner/memprivacy-custom-types',
     { body: data },
-  )
+  ))
 }
 
 export type UpdateMemprivacyScopeTypeRequest = Partial<CreateMemprivacyCustomTypeRequest>
@@ -252,14 +287,14 @@ export function updateMemprivacyScopeType(
   id: string,
   data: UpdateMemprivacyScopeTypeRequest,
 ): Promise<{ id: string, code: string, label_en: string, label_zh: string }> {
-  return put<{ id: string, code: string, label_en: string, label_zh: string }>(
+  return withReadableError(put<{ id: string, code: string, label_en: string, label_zh: string }>(
     `/inner/raner/memprivacy-custom-types/${id}`,
     { body: data },
-  )
+  ))
 }
 
 export function deleteMemprivacyScopeType(id: string): Promise<void> {
-  return del<void>(`/inner/raner/memprivacy-custom-types/${id}`)
+  return withReadableError(del<void>(`/inner/raner/memprivacy-custom-types/${id}`))
 }
 
 // --- structured prompt assembly (detect.txt rendered from the tables) ---

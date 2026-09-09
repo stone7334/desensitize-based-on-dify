@@ -407,7 +407,7 @@ const ConfigTab: FC<ConfigTabProps> = ({ overview, taskDetail, onSelect }) => {
                               {safeSlice(doc.file_id, 0, 12) || '-'}
                             </div>
                           </div>
-                          {(doc.data_source_info || doc.doc_metadata) && (
+                          {!!(doc.data_source_info || doc.doc_metadata) && (
                             <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
                               {doc.data_source_info && (
                                 <div>
@@ -417,7 +417,7 @@ const ConfigTab: FC<ConfigTabProps> = ({ overview, taskDetail, onSelect }) => {
                                   </pre>
                                 </div>
                               )}
-                              {doc.doc_metadata && (
+                              {!!doc.doc_metadata && (
                                 <div>
                                   <div className="mb-1 text-[11px] font-medium text-text-secondary">doc_metadata (JSON)</div>
                                   <pre className="bg-bg-subtle max-h-32 overflow-auto rounded p-2 text-[11px] whitespace-pre-wrap">

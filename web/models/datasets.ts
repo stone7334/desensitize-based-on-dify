@@ -554,6 +554,8 @@ export type Attachment = {
 export type SensitiveEntity = {
   entity_text: string
   entity_type: string
+  /** MemPrivacy stable taxonomy code (e.g. "P201"); null for RaNER/regex/legacy entities */
+  code?: string | null
   start: number
   end: number
   prob?: number
