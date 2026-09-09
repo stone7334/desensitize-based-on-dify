@@ -30,6 +30,8 @@ type StatusItemProps = {
   scene?: 'list' | 'detail'
   textCls?: string
   errorMessage?: string
+  /** In-flight single-document sensitive detection: overrides the dot with a spinner */
+  detecting?: boolean
   detail?: {
     enabled: boolean
     archived: boolean
@@ -38,7 +40,7 @@ type StatusItemProps = {
   datasetId?: string
   onUpdate?: (operationName?: string) => void
 }
-const StatusItem = ({ status, reverse = false, scene = 'list', textCls = '', errorMessage, datasetId = '', detail, onUpdate }: StatusItemProps) => {
+const StatusItem = ({ status, reverse = false, scene = 'list', textCls = '', errorMessage, detecting = false, datasetId = '', detail, onUpdate }: StatusItemProps) => {
   const { t } = useTranslation()
   const DOC_INDEX_STATUS_MAP = useIndexStatus()
   const localStatus = status.toLowerCase() as keyof typeof DOC_INDEX_STATUS_MAP
@@ -76,11 +78,20 @@ const StatusItem = ({ status, reverse = false, scene = 'list', textCls = '', err
   const embedding = useMemo(() => {
     return ['queuing', 'indexing', 'paused'].includes(localStatus)
   }, [localStatus])
+  const statusTextColor = detecting
+    ? 'text-text-primary'
+    : STATUS_TEXT_COLOR_MAP[statusItem.status]
   return (
-    <div className={cn('flex items-center', reverse ? 'flex-row-reverse' : '', scene === 'detail' ? s.statusItemDetail : '')}>
-      <StatusDot status={statusItem.status} className={reverse ? 'ml-2' : 'mr-2'} />
-      <span className={cn(`${STATUS_TEXT_COLOR_MAP[statusItem.status]} text-sm`, textCls)}>
-        {statusItem.text}
+    <div className={cn('flex items-center', detecting && '-ml-[7px]', reverse ? 'flex-row-reverse' : '', scene === 'detail' ? s.statusItemDetail : '')}>
+      {detecting
+        ? (
+            <i className={cn('i-ri-loader-2-line size-3.5 animate-spin motion-reduce:animate-none', reverse ? 'ml-2' : 'mr-2', 'text-text-primary')} aria-hidden="true" />
+          )
+        : (
+            <StatusDot status={statusItem.status} className={reverse ? 'ml-2' : 'mr-2'} />
+          )}
+      <span className={cn(`${statusTextColor} text-sm`, textCls)}>
+        {detecting ? t('list.status.sensitiveDetecting', { ns: 'datasetDocuments' }) : statusItem.text}
       </span>
       {errorMessage && (
         <Infotip

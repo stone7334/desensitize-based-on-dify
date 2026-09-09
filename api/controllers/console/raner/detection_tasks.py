@@ -24,6 +24,7 @@ from controllers.common.schema import register_schema_model
 from controllers.console import console_ns
 from controllers.console.wraps import account_initialization_required, setup_required
 from extensions.ext_database import db
+from internal.memprivacy.memprivacy_infer import ScopeContextError
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import (
     ChildChunk,
@@ -36,10 +37,11 @@ from models.detection_task import (
     DetectionTask,
     DetectionTaskFile,
     TaskFileStatus,
+    TaskKind,
     TaskStatus,
 )
 from models.model import UploadFile
-from services.dataset_service import DatasetService
+from services.dataset_service import DatasetService, DocumentService
 from tasks.detection_task import _clean_up_single_document
 
 from .ner import (
@@ -118,6 +120,7 @@ def _serialize_task(task: DetectionTask, include_files: bool = False, files: lis
             "description": task.description,
             "status": task.status,
             "mode": task.mode,
+            "kind": getattr(task, "kind", TaskKind.BATCH),
             "total_files": task.total_files,
             "completed_files": task.completed_files,
             "failed_files": task.failed_files,
@@ -279,6 +282,32 @@ class DetectionTaskListApi(Resource):
             DetectionTask.dataset_id == dataset_id_str,
         )
 
+        # Task-kind filter (1 = single-document detection, 2 = local-file
+        # batch).  Returned regardless of the active filter so the sidebar
+        # category tree can show badges for both roots.
+        kind_filter = request.args.get('kind', type=int)
+        if kind_filter in (TaskKind.DOCUMENT, TaskKind.BATCH):
+            query = query.where(DetectionTask.kind == kind_filter)
+
+        # Per-kind totals (and running counts) returned regardless of the
+        # active filter so the sidebar category tree can show badges +
+        # spinning indicators on both roots.
+        kind_status_rows = db.session.execute(
+            select(DetectionTask.kind, DetectionTask.status, func.count(DetectionTask.id))
+            .where(
+                DetectionTask.tenant_id == current_tenant_id,
+                DetectionTask.dataset_id == dataset_id_str,
+            )
+            .group_by(DetectionTask.kind, DetectionTask.status)
+        ).all()
+        counts = {str(TaskKind.DOCUMENT): 0, str(TaskKind.BATCH): 0}
+        running_counts = {str(TaskKind.DOCUMENT): 0, str(TaskKind.BATCH): 0}
+        for kind_value, status_value, count_value in kind_status_rows:
+            key = str(kind_value)
+            counts[key] = counts.get(key, 0) + int(count_value)
+            if status_value == TaskStatus.RUNNING:
+                running_counts[key] = running_counts.get(key, 0) + int(count_value)
+
         name_filter = request.args.get('name', '').strip()
         if name_filter:
             query = query.where(DetectionTask.name.ilike(f'%{name_filter}%'))
@@ -318,6 +347,8 @@ class DetectionTaskListApi(Resource):
             "total": total_count,
             "page": page,
             "limit": limit,
+            "counts": counts,
+            "running": running_counts,
         }, 200
 
     @console_ns.doc("create_detection_task")
@@ -541,9 +572,14 @@ class DetectionTaskDetailApi(Resource):
         if task.status == TaskStatus.RUNNING:
             return {"error": "Cannot delete a running task. Stop the task first."}, 400
 
-        # Step 1: Clean all documents and their child data (segments, vector index, etc.)
-        doc_form = dataset.doc_form or "paragraph"
-        _clean_up_task_documents(task_id_str, dataset_id_str, doc_form)
+        # Step 1: Clean all documents and their child data (segments, vector
+        # index, etc.).  This ONLY applies to batch tasks (kind=BATCH), whose
+        # files were uploaded+indexed by the detection pipeline.  Single-
+        # document tasks (kind=DOCUMENT) link to a pre-existing dataset
+        # document — deleting the task must never delete that document.
+        if getattr(task, "kind", TaskKind.BATCH) == TaskKind.BATCH:
+            doc_form = dataset.doc_form or "paragraph"
+            _clean_up_task_documents(task_id_str, dataset_id_str, doc_form)
 
         # Step 2: Delete task file records and the task itself
         db.session.execute(
@@ -624,7 +660,12 @@ class DetectionTaskBatchDeleteApi(Resource):
         deleted_count = 0
         for task in tasks:
             try:
-                _clean_up_task_documents(task.id, dataset_id_str, doc_form)
+                # Only batch tasks (kind=BATCH) own the uploaded/indexed
+                # documents; single-document tasks (kind=DOCUMENT) link to
+                # pre-existing dataset documents that must survive task
+                # deletion.
+                if getattr(task, "kind", TaskKind.BATCH) == TaskKind.BATCH:
+                    _clean_up_task_documents(task.id, dataset_id_str, doc_form)
                 db.session.execute(
                     delete(DetectionTaskFile).where(DetectionTaskFile.task_id == task.id)
                 )
@@ -694,6 +735,12 @@ class DetectionTaskRunApi(Resource):
             from werkzeug.exceptions import NotFound
 
             raise NotFound("Task not found.")
+
+        # Single-document tasks (kind=DOCUMENT) are dispatched directly by
+        # their dedicated start endpoint — they have no upload/index
+        # pipeline and cannot be driven by the batch run flow.
+        if getattr(task, "kind", TaskKind.BATCH) == TaskKind.DOCUMENT:
+            return {"error": "Document detection tasks are started via their dedicated endpoint."}, 400
 
         if task.status == TaskStatus.RUNNING:
             return {"error": "Task is already running."}, 400
@@ -900,6 +947,223 @@ class DetectionTaskStopApi(Resource):
         db.session.commit()
 
         return _serialize_task(task), 200
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/detection-task")
+class DocumentDetectionTaskApi(Resource):
+    """Start / query the single-document sensitive-detection task.
+
+    kind=DOCUMENT tasks re-detect an already-indexed document from the
+    document detail page ("检测并保存").  Unlike batch tasks there is no
+    upload/index stage — a single placeholder :class:`DetectionTaskFile`
+    row (``file_path=""``) links the task to the existing document.
+
+    Execution runs in Celery (``run_document_detection_task``) with
+    per-chunk progress persisted to the task row, so the document page
+    polls the regular progress endpoint and can resume the indicator
+    after a refresh or closing the browser.
+    """
+
+    @console_ns.doc("get_document_detection_task")
+    @console_ns.doc(description="Get the latest single-document detection task for a document")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "document_id": "Document ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID, document_id: UUID):
+        """Return the latest kind=DOCUMENT task linked to this document.
+
+        Returns ``{"task": null}`` (200) when the document has never been
+        detected this way, so the frontend can distinguish "nothing to
+        resume" from a missing resource.
+        """
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+        document_id_str = str(document_id)
+
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except Exception as e:
+            from werkzeug.exceptions import Forbidden
+
+            raise Forbidden(str(e))
+
+        document = DocumentService.get_document(dataset_id_str, document_id_str)
+        if not document:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Document not found.")
+
+        task = db.session.scalar(
+            select(DetectionTask)
+            .join(DetectionTaskFile, DetectionTaskFile.task_id == DetectionTask.id)
+            .where(
+                DetectionTask.tenant_id == current_tenant_id,
+                DetectionTask.dataset_id == dataset_id_str,
+                DetectionTask.kind == TaskKind.DOCUMENT,
+                DetectionTaskFile.document_id == document_id_str,
+            )
+            .order_by(DetectionTask.created_at.desc(), DetectionTask.id.desc())
+            .limit(1)
+        )
+
+        if not task:
+            return {"task": None}, 200
+
+        files = db.session.scalars(
+            select(DetectionTaskFile)
+            .where(DetectionTaskFile.task_id == task.id)
+            .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
+        ).all()
+        return {"task": _serialize_task(task, include_files=True, files=files)}, 200
+
+    @console_ns.doc("start_document_detection_task")
+    @console_ns.doc(description="Start (or return the in-flight) single-document detection task")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "document_id": "Document ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self, dataset_id: UUID, document_id: UUID):
+        """Create and dispatch a kind=DOCUMENT detection task.
+
+        Idempotent: if a pending/running kind=DOCUMENT task already exists
+        for this document, it is returned as-is instead of creating a
+        duplicate.  Model availability is pre-checked here so configuration
+        problems surface as an immediate 400 instead of a silently failing
+        background task; the Celery worker re-checks before running.
+        """
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+        document_id_str = str(document_id)
+
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except Exception as e:
+            from werkzeug.exceptions import Forbidden
+
+            raise Forbidden(str(e))
+
+        if not current_user.is_dataset_editor:
+            from werkzeug.exceptions import Forbidden
+
+            raise Forbidden()
+
+        document = DocumentService.get_document(dataset_id_str, document_id_str)
+        if not document:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Document not found.")
+
+        # Idempotency: a task already in flight for this document?
+        existing = db.session.scalar(
+            select(DetectionTask)
+            .join(DetectionTaskFile, DetectionTaskFile.task_id == DetectionTask.id)
+            .where(
+                DetectionTask.tenant_id == current_tenant_id,
+                DetectionTask.dataset_id == dataset_id_str,
+                DetectionTask.kind == TaskKind.DOCUMENT,
+                DetectionTaskFile.document_id == document_id_str,
+                DetectionTask.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+            )
+            .order_by(DetectionTask.created_at.desc(), DetectionTask.id.desc())
+            .limit(1)
+        )
+        if existing:
+            files = db.session.scalars(
+                select(DetectionTaskFile)
+                .where(DetectionTaskFile.task_id == existing.id)
+                .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
+            ).all()
+            return {"task": _serialize_task(existing, include_files=True, files=files)}, 200
+
+        mode = get_current_pii_mode()
+
+        # Pre-check model availability (and taxonomy for MemPrivacy) BEFORE
+        # creating any rows so misconfiguration surfaces as a proper JSON
+        # error, mirroring the streaming detection endpoint.
+        try:
+            if mode in ("2", "3"):
+                from internal.memprivacy.memprivacy_infer import (
+                    _ensure_model_available,
+                    load_memprivacy_scope_context,
+                )
+
+                _ensure_model_available(tenant_id=current_tenant_id, mode=mode)
+                # Loaded once here purely to validate the taxonomy; the
+                # worker loads its own snapshot for the actual run.
+                load_memprivacy_scope_context()
+            else:
+                from internal.raner_local.raner_infer import _ensure_raner_available
+
+                _ensure_raner_available()
+        except ValueError as e:
+            from controllers.console.error import ModelNotConfiguredError
+
+            raise ModelNotConfiguredError(str(e))
+        except ScopeContextError as e:
+            from werkzeug.exceptions import InternalServerError
+
+            logger.exception("Detection taxonomy unavailable before document detection task")
+            raise InternalServerError(str(e))
+
+        doc_name = document.name or document_id_str
+        task = DetectionTask(
+            tenant_id=current_tenant_id,
+            dataset_id=dataset_id_str,
+            name=doc_name,
+            status=TaskStatus.RUNNING,
+            mode=mode,
+            kind=TaskKind.DOCUMENT,
+            total_files=1,
+            completed_files=0,
+            failed_files=0,
+            current_file_index=0,
+            current_file_name=doc_name,
+            current_chunk_index=0,
+            current_chunk_total=0,
+            created_by=current_user.id,
+        )
+        db.session.add(task)
+        db.session.flush()
+
+        task_file = DetectionTaskFile(
+            task_id=task.id,
+            tenant_id=current_tenant_id,
+            dataset_id=dataset_id_str,
+            file_path="",  # placeholder — kind=DOCUMENT links an existing document
+            file_name=doc_name,
+            file_size=None,
+            char_count=None,
+            status=TaskFileStatus.PENDING,
+            document_id=document_id_str,
+            error_message=None,
+        )
+        db.session.add(task_file)
+
+        try:
+            db.session.commit()
+        except Exception:
+            logger.exception("Failed to create document detection task")
+            db.session.rollback()
+            raise
+
+        db.session.refresh(task)
+
+        from tasks.detection_task import run_document_detection_task
+
+        run_document_detection_task.delay(task.id)
+
+        return {"task": _serialize_task(task, include_files=True, files=[task_file])}, 201
 
 
 # ---------------------------------------------------------------------------
@@ -1132,12 +1396,20 @@ class DataRelationOverviewApi(Resource):
                 select(func.count(DetectionTask.id)).where(
                     DetectionTask.tenant_id == current_tenant_id,
                     DetectionTask.dataset_id == dataset_id_str,
+                    # The data-relation viewer models the local-file
+                    # upload → index → detect flow; single-document
+                    # detection tasks (kind=DOCUMENT) create no uploads or
+                    # documents and are excluded.
+                    DetectionTask.kind == TaskKind.BATCH,
                 )
             ),
             "detection_task_files": _count_rows(
-                select(func.count(DetectionTaskFile.id)).where(
+                select(func.count(DetectionTaskFile.id))
+                .join(DetectionTask, DetectionTaskFile.task_id == DetectionTask.id)
+                .where(
                     DetectionTaskFile.tenant_id == current_tenant_id,
                     DetectionTaskFile.dataset_id == dataset_id_str,
+                    DetectionTask.kind == TaskKind.BATCH,
                 )
             ),
             "documents": _count_rows(
@@ -1174,6 +1446,7 @@ class DataRelationOverviewApi(Resource):
             .where(
                 DetectionTask.tenant_id == current_tenant_id,
                 DetectionTask.dataset_id == dataset_id_str,
+                DetectionTask.kind == TaskKind.BATCH,
             )
             .order_by(DetectionTask.created_at.desc())
         ).all()

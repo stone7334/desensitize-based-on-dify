@@ -67,7 +67,10 @@ const Documents: FC<IDocumentsProps> = ({ datasetId }) => {
       if (!documents)
         return POLLING_INTERVAL
       const hasIncompleteDocuments = documents.some(({ indexing_status }) => !TERMINAL_INDEXING_STATUSES.has(indexing_status))
-      return shouldForcePolling || hasIncompleteDocuments ? POLLING_INTERVAL : false
+      // Keep polling while any document has an in-flight sensitive-detection
+      // task so the detecting status clears itself when the task settles.
+      const hasDetectingDocuments = documents.some(d => d.sensitive_detecting)
+      return shouldForcePolling || hasIncompleteDocuments || hasDetectingDocuments ? POLLING_INTERVAL : false
     },
   })
 

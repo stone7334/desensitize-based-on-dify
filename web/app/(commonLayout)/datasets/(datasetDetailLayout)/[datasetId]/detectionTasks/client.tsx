@@ -1,15 +1,23 @@
 'use client'
+import type { Dayjs } from 'dayjs'
 import type { TFunction } from 'i18next'
 import type { FC } from 'react'
+import type { TriggerProps } from '@/app/components/base/date-and-time-picker/types'
 import type { DetectionTask, DetectionTaskFile } from '@/service/knowledge/detection-tasks'
 import { Button } from '@langgenius/dify-ui/button'
 import { Checkbox } from '@langgenius/dify-ui/checkbox'
+import { cn } from '@langgenius/dify-ui/cn'
 import { Input } from '@langgenius/dify-ui/input'
 import { PaginationContent, PaginationNavigation, PaginationNext, PaginationPageJump, PaginationPageSize, PaginationPrevious, PaginationRoot } from '@langgenius/dify-ui/pagination'
+import { Radio } from '@langgenius/dify-ui/radio'
+import { RadioGroup } from '@langgenius/dify-ui/radio-group'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useQuery } from '@tanstack/react-query'
+
+import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import Picker from '@/app/components/base/date-and-time-picker/date-picker'
 import Loading from '@/app/components/base/loading'
 import { usePathname, useRouter } from '@/next/navigation'
 
@@ -20,6 +28,8 @@ import {
   listDetectionTasks,
   runDetectionTask,
   stopDetectionTask,
+  TASK_KIND_BATCH,
+  TASK_KIND_DOCUMENT,
 } from '@/service/knowledge/detection-tasks'
 
 type DetectionTasksProps = {
@@ -27,6 +37,17 @@ type DetectionTasksProps = {
 }
 
 const TASK_POLL_INTERVAL = 2000
+
+// Range-date trigger rendered inside the filter bar; same look as the
+// app-overview time range picker.
+const renderRangeDate = ({ value, handleClickTrigger, isOpen }: TriggerProps) => (
+  <div
+    className={cn('flex h-7 w-13 cursor-pointer items-center justify-center rounded-md px-0.5 text-xs leading-4 text-components-input-text-filled hover:bg-state-base-hover', isOpen && 'bg-state-base-hover')}
+    onClick={handleClickTrigger}
+  >
+    {value ? value.format('YY/MM/DD') : ''}
+  </div>
+)
 
 const TASK_LIST_WIDTH_KEY = 'detection-tasks-list-width'
 const DEFAULT_TASK_LIST_WIDTH = 420
@@ -197,6 +218,12 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   const [appliedFilters, setAppliedFilters] = useState<{ name?: string, dateFrom?: string, dateTo?: string }>({})
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set())
 
+  // Sidebar category filter.  `selectedTaskKind` is the radio state and only
+  // takes effect (becoming `appliedTaskKind`, the actual query param) when
+  // the user clicks 搜索.  First visit defaults to single-document tasks.
+  const [selectedTaskKind, setSelectedTaskKind] = useState<number>(TASK_KIND_DOCUMENT)
+  const [appliedTaskKind, setAppliedTaskKind] = useState<number>(TASK_KIND_DOCUMENT)
+
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
 
@@ -208,7 +235,8 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     ...appliedFilters,
     page: currentPage,
     limit: pageSize,
-  }), [appliedFilters, currentPage, pageSize])
+    kind: appliedTaskKind,
+  }), [appliedFilters, currentPage, pageSize, appliedTaskKind])
 
   const { data: taskListData, refetch: refetchTaskList, isFetching: isListFetching } = useQuery({
     queryKey: ['detectionTaskList', datasetId, queryParams],
@@ -389,9 +417,14 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     if (filterDateTo)
       filters.dateTo = filterDateTo
     setAppliedFilters(filters)
+    // Apply the pending category radio; when it changed, drop the selected
+    // task so the right panel doesn't keep showing the other category.
+    if (selectedTaskKind !== appliedTaskKind)
+      setSelectedTaskId(null)
+    setAppliedTaskKind(selectedTaskKind)
     setSelectedTaskIds(new Set())
     setCurrentPage(1)
-  }, [filterName, filterDateFrom, filterDateTo])
+  }, [filterName, filterDateFrom, filterDateTo, selectedTaskKind, appliedTaskKind])
 
   const handleClearFilters = useCallback(() => {
     setFilterName('')
@@ -590,11 +623,9 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       >
         <div className="border-b border-divider-subtle px-4 py-3">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-text-primary">
-                {t('detectionTasks.title.withTotal', { ns: 'dataset', total: taskListData?.total ?? 0 })}
-              </h2>
-            </div>
+            <h2 className="text-sm font-semibold text-text-primary">
+              {t('detectionTasks.title', { ns: 'dataset' })}
+            </h2>
             {selectedTaskIds.size > 0 && (
               <div className="flex items-center gap-1.5">
                 <Button
@@ -618,45 +649,73 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
               </div>
             )}
           </div>
-          <div className="mt-3 flex flex-wrap items-end gap-2">
-            <div className="flex flex-col gap-1">
-              <label className="text-[10px] font-medium text-text-tertiary">
-                {t('sensitiveDetection.columnTaskName', { ns: 'datasetDocuments' })}
-              </label>
+          {/* Unified filter bar: category radios, task name, date range.
+              Everything is applied only when clicking the search button. */}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <RadioGroup
+              value={String(selectedTaskKind)}
+              onValueChange={v => setSelectedTaskKind(Number(v))}
+              className="flex items-center gap-3"
+            >
+              {[
+                { kind: TASK_KIND_DOCUMENT, label: t('detectionTasks.category.document', { ns: 'dataset' }) },
+                { kind: TASK_KIND_BATCH, label: t('detectionTasks.category.batch', { ns: 'dataset' }) },
+              ].map(node => (
+                <div
+                  key={node.kind}
+                  className="flex cursor-pointer items-center gap-1.5"
+                  onClick={() => setSelectedTaskKind(node.kind)}
+                >
+                  <Radio value={String(node.kind)} />
+                  <span className="system-sm-regular whitespace-nowrap text-text-secondary">{node.label}</span>
+                </div>
+              ))}
+            </RadioGroup>
+            <div className="h-3.5 w-px bg-divider-regular" />
+            <div className="relative w-[160px]">
+              <span className="pointer-events-none absolute top-1/2 left-2.5 i-ri-search-line size-4 -translate-y-1/2 text-text-tertiary" aria-hidden="true" />
               <Input
                 value={filterName}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFilterName(e.target.value)}
                 placeholder={t('sensitiveDetection.searchTaskName', { ns: 'datasetDocuments' })}
-                className="h-7 w-40 text-xs"
+                className="pr-7 pl-[30px]"
+              />
+              {filterName && (
+                <button
+                  type="button"
+                  aria-label={t('operation.clear', { ns: 'common' })}
+                  className="absolute top-1/2 right-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center text-text-quaternary hover:text-text-tertiary"
+                  onClick={() => setFilterName('')}
+                >
+                  <span className="i-custom-vender-solid-general-x-circle size-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            <div className="flex h-8 items-center space-x-0.5 rounded-lg bg-components-input-bg-normal px-2">
+              <span className="i-ri-calendar-line size-3.5 p-px text-text-tertiary" aria-hidden="true" />
+              <Picker
+                value={filterDateFrom ? dayjs(filterDateFrom) : undefined}
+                onChange={(date?: Dayjs) => setFilterDateFrom(date ? date.format('YYYY-MM-DD') : '')}
+                renderTrigger={renderRangeDate}
+                needTimePicker={false}
+                onClear={() => setFilterDateFrom('')}
+                noConfirm
+              />
+              <span className="system-sm-regular text-text-tertiary">-</span>
+              <Picker
+                value={filterDateTo ? dayjs(filterDateTo) : undefined}
+                onChange={(date?: Dayjs) => setFilterDateTo(date ? date.format('YYYY-MM-DD') : '')}
+                renderTrigger={renderRangeDate}
+                needTimePicker={false}
+                onClear={() => setFilterDateTo('')}
+                noConfirm
               />
             </div>
-            <div className="flex flex-col gap-1">
-              <label className="text-[10px] font-medium text-text-tertiary">
-                {t('sensitiveDetection.filterDateFrom', { ns: 'datasetDocuments' })}
-              </label>
-              <input
-                type="date"
-                value={filterDateFrom}
-                onChange={e => setFilterDateFrom(e.target.value)}
-                className="flex h-7 w-32 items-center rounded-md border border-components-input-border-active bg-components-input-bg-active px-2 text-xs text-text-primary outline-none placeholder:text-text-quaternary"
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <label className="text-[10px] font-medium text-text-tertiary">
-                {t('sensitiveDetection.filterDateTo', { ns: 'datasetDocuments' })}
-              </label>
-              <input
-                type="date"
-                value={filterDateTo}
-                onChange={e => setFilterDateTo(e.target.value)}
-                className="flex h-7 w-32 items-center rounded-md border border-components-input-border-active bg-components-input-bg-active px-2 text-xs text-text-primary outline-none placeholder:text-text-quaternary"
-              />
-            </div>
-            <Button variant="primary" size="small" className="w-auto px-3" onClick={handleApplyFilters}>
+            <Button variant="primary" size="small" className="px-3.5" onClick={handleApplyFilters}>
               {t('operation.search', { ns: 'common' })}
             </Button>
             {(filterName || filterDateFrom || filterDateTo) && (
-              <Button variant="primary" size="small" className="w-auto px-3" onClick={handleClearFilters}>
+              <Button variant="secondary" size="small" className="px-3.5" onClick={handleClearFilters}>
                 {t('operation.reset', { ns: 'common' })}
               </Button>
             )}
@@ -943,7 +1002,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                             {t('sensitiveDetection.stopTask', { ns: 'datasetDocuments' })}
                           </Button>
                         )
-                      : (taskDetail.status === 'pending' || taskDetail.status === 'failed' || taskDetail.status === 'interrupted') && (
+                      : (taskDetail.status === 'pending' || taskDetail.status === 'failed' || taskDetail.status === 'interrupted')
+                        // Single-document tasks are re-run from the document
+                        // detail page (检测并保存), not via the batch run endpoint.
+                        && taskDetail.kind !== TASK_KIND_DOCUMENT && (
                           <Button
                             variant="primary"
                             size="small"
@@ -1145,7 +1207,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                     <td>
                                       <div className="mr-6 flex max-w-[460px] items-center">
                                         <span
-                                          className="grow cursor-pointer truncate text-sm text-text-primary hover:text-text-accent hover:underline"
+                                          className="grow cursor-pointer truncate text-sm text-text-primary"
                                           title={file.file_name}
                                           onClick={(e) => {
                                             e.stopPropagation()

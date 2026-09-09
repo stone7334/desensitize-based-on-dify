@@ -5,6 +5,12 @@ export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'inter
 
 export type TaskFileStatus = 'pending' | 'uploading' | 'indexing' | 'detecting' | 'detected' | 'failed'
 
+// Mirrors TaskKind in api/models/detection_task.py:
+// 1 = single-document re-detection (document detail page),
+// 2 = local-file batch task (upload → index → detect).
+export const TASK_KIND_DOCUMENT = 1
+export const TASK_KIND_BATCH = 2
+
 export type DetectionTaskFile = {
   id: string
   task_id: string
@@ -34,6 +40,7 @@ export type DetectionTask = {
   description: string | null
   status: TaskStatus
   mode: string
+  kind: number
   total_files: number
   completed_files: number
   failed_files: number
@@ -78,6 +85,11 @@ export type DetectionTaskListResponse = {
   total: number
   page: number
   limit: number
+  // Per-kind totals (keys are "1" = document, "2" = batch) returned
+  // regardless of the active kind filter, for the sidebar tree badges.
+  counts?: Record<string, number>
+  // Per-kind running-task counts for the sidebar tree spinners.
+  running?: Record<string, number>
 }
 
 export type CreateDetectionTaskRequest = {
@@ -87,7 +99,7 @@ export type CreateDetectionTaskRequest = {
   mode?: string
 }
 
-export function listDetectionTasks(datasetId: string, params?: { name?: string, dateFrom?: string, dateTo?: string, page?: number, limit?: number }): Promise<DetectionTaskListResponse> {
+export function listDetectionTasks(datasetId: string, params?: { name?: string, dateFrom?: string, dateTo?: string, page?: number, limit?: number, kind?: number }): Promise<DetectionTaskListResponse> {
   const sp = new URLSearchParams()
   if (params?.name)
     sp.set('name', params.name)
@@ -99,6 +111,8 @@ export function listDetectionTasks(datasetId: string, params?: { name?: string, 
     sp.set('page', String(params.page))
   if (params?.limit)
     sp.set('limit', String(params.limit))
+  if (params?.kind != null)
+    sp.set('kind', String(params.kind))
   const qs = sp.toString()
   return get<DetectionTaskListResponse>(`/datasets/${datasetId}/detection-tasks${qs ? `?${qs}` : ''}`)
 }
@@ -157,6 +171,35 @@ export function stopDetectionTask(
   taskId: string,
 ): Promise<DetectionTask> {
   return post<DetectionTask>(`/datasets/${datasetId}/detection-tasks/${taskId}/stop`, { body: {} })
+}
+
+// ----------------------------------------------------------------------------
+// Single-document detection (kind=1) — started from the document detail page.
+// The task runs in Celery with per-chunk progress persisted server-side, so
+// the page polls getDetectionTaskProgress() and can resume after refresh.
+// ----------------------------------------------------------------------------
+
+export type DocumentDetectionTaskResponse = {
+  task: DetectionTaskDetail | null
+}
+
+export function startDocumentDetectionTask(
+  datasetId: string,
+  documentId: string,
+): Promise<DocumentDetectionTaskResponse> {
+  return post<DocumentDetectionTaskResponse>(
+    `/datasets/${datasetId}/documents/${documentId}/detection-task`,
+    { body: {} },
+  )
+}
+
+export function getDocumentDetectionTask(
+  datasetId: string,
+  documentId: string,
+): Promise<DocumentDetectionTaskResponse> {
+  return get<DocumentDetectionTaskResponse>(
+    `/datasets/${datasetId}/documents/${documentId}/detection-task`,
+  )
 }
 
 // ----------------------------------------------------------------------------

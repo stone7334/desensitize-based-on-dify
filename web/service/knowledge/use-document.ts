@@ -48,6 +48,11 @@ export const useDocumentList = (payload: {
     }),
     placeholderData: keepPreviousData,
     refetchInterval,
+    // Status changes (indexing / background sensitive detection) happen out
+    // of band; the global 5-min staleTime would serve a stale list on
+    // remount and disable the polling before it ever starts.  Always
+    // revalidate on mount instead.
+    staleTime: 0,
   })
 }
 

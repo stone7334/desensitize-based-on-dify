@@ -413,6 +413,8 @@ export type SimpleDocumentDetail = InitialDocumentDetail & {
   updated_at: number
   hit_count: number
   dataset_process_rule_id?: string
+  /** True while a background single-document sensitive-detection task is in flight */
+  sensitive_detecting?: boolean
   data_source_detail_dict?: {
     upload_file: {
       name: string

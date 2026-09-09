@@ -18,6 +18,7 @@ import { Textarea } from '@langgenius/dify-ui/textarea'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Infotip } from '@/app/components/base/infotip'
 import {
   createMemprivacyCustomType,
   deleteMemprivacyScopeType,
@@ -357,6 +358,20 @@ const MemprivacyScopeSection = () => {
 
   const diffLines = useMemo(() => (diffData?.diff ?? '').split('\n'), [diffData])
 
+  // 级别弹窗中 Definition / Core Standard 的中文参考翻译，按当前编辑级别取。
+  // i18n key 必须以字面量传入（动态变量会被宽化为 string 而无法通过类型检查）；
+  // 译文仅对应出厂默认英文，用户改过英文后不随之更新（浮层底部有备注）。
+  const levelDefHint = levelForm?.level === 'PL4'
+    ? t('form.mpScope.levelDefHintPl4', { ns: 'datasetSettings' })
+    : levelForm?.level === 'PL3'
+      ? t('form.mpScope.levelDefHintPl3', { ns: 'datasetSettings' })
+      : t('form.mpScope.levelDefHintPl2', { ns: 'datasetSettings' })
+  const levelCoreHint = levelForm?.level === 'PL4'
+    ? t('form.mpScope.levelCoreHintPl4', { ns: 'datasetSettings' })
+    : levelForm?.level === 'PL3'
+      ? t('form.mpScope.levelCoreHintPl3', { ns: 'datasetSettings' })
+      : t('form.mpScope.levelCoreHintPl2', { ns: 'datasetSettings' })
+
   return (
     <>
       <div className="mt-6 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
@@ -588,20 +603,29 @@ const MemprivacyScopeSection = () => {
                   {t('form.mpScope.staticHint', { ns: 'datasetSettings' })}
                 </p>
                 {([
-                  ['role_task', t('form.mpScope.staticRoleTask', { ns: 'datasetSettings' })],
-                  ['core_principles', t('form.mpScope.staticCorePrinciples', { ns: 'datasetSettings' })],
-                  ['pl1_negatives', t('form.mpScope.staticPl1Negatives', { ns: 'datasetSettings' })],
-                  ['granularity', t('form.mpScope.staticGranularity', { ns: 'datasetSettings' })],
-                  ['output_format', t('form.mpScope.staticOutputFormat', { ns: 'datasetSettings' })],
-                  ['few_shot', t('form.mpScope.staticFewShot', { ns: 'datasetSettings' })],
-                  ['input_anchor', t('form.mpScope.staticInputAnchor', { ns: 'datasetSettings' })],
-                ] as const).map(([key, title]) => {
+                  ['role_task', t('form.mpScope.staticRoleTask', { ns: 'datasetSettings' }), t('form.mpScope.staticTipRoleTask', { ns: 'datasetSettings' })],
+                  ['core_principles', t('form.mpScope.staticCorePrinciples', { ns: 'datasetSettings' }), t('form.mpScope.staticTipCorePrinciples', { ns: 'datasetSettings' })],
+                  ['pl1_negatives', t('form.mpScope.staticPl1Negatives', { ns: 'datasetSettings' }), t('form.mpScope.staticTipPl1Negatives', { ns: 'datasetSettings' })],
+                  ['granularity', t('form.mpScope.staticGranularity', { ns: 'datasetSettings' }), t('form.mpScope.staticTipGranularity', { ns: 'datasetSettings' })],
+                  ['output_format', t('form.mpScope.staticOutputFormat', { ns: 'datasetSettings' }), t('form.mpScope.staticTipOutputFormat', { ns: 'datasetSettings' })],
+                  ['few_shot', t('form.mpScope.staticFewShot', { ns: 'datasetSettings' }), t('form.mpScope.staticTipFewShot', { ns: 'datasetSettings' })],
+                  ['input_anchor', t('form.mpScope.staticInputAnchor', { ns: 'datasetSettings' }), t('form.mpScope.staticTipInputAnchor', { ns: 'datasetSettings' })],
+                ] as const).map(([key, title, tip]) => {
                   const text = staticSections[key]
                   if (!text)
                     return null
                   return (
                     <div key={key} className="px-3 pt-2 pb-3">
-                      <div className="mb-1 system-xs-medium text-text-secondary">{title}</div>
+                      <div className="mb-1 flex items-center gap-0.5 system-xs-medium text-text-secondary">
+                        {title}
+                        <Infotip
+                          aria-label={title}
+                          className="size-3.5"
+                          popupClassName="max-w-[360px]"
+                        >
+                          {tip}
+                        </Infotip>
+                      </div>
                       <pre className="max-h-72 overflow-auto rounded-lg bg-components-input-bg-normal p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap text-text-secondary">{text}</pre>
                     </div>
                   )
@@ -761,8 +785,18 @@ const MemprivacyScopeSection = () => {
                 </label>
               </div>
               <label className="flex flex-col gap-1">
-                <span className="text-xs font-medium text-text-secondary">
+                <span className="flex items-center gap-0.5 text-xs font-medium text-text-secondary">
                   {t('form.mpScope.levelFieldDefinition', { ns: 'datasetSettings' })}
+                  <Infotip
+                    aria-label={t('form.mpScope.levelFieldDefinition', { ns: 'datasetSettings' })}
+                    className="size-3.5"
+                    popupClassName="max-w-[360px]"
+                  >
+                    <div>{levelDefHint}</div>
+                    <div className="mt-1.5 border-t border-divider-subtle pt-1.5 text-text-quaternary">
+                      {t('form.mpScope.levelHintNote', { ns: 'datasetSettings' })}
+                    </div>
+                  </Infotip>
                 </span>
                 <Textarea
                   value={levelForm.definition_en}
@@ -772,8 +806,18 @@ const MemprivacyScopeSection = () => {
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-xs font-medium text-text-secondary">
+                <span className="flex items-center gap-0.5 text-xs font-medium text-text-secondary">
                   {t('form.mpScope.levelFieldCore', { ns: 'datasetSettings' })}
+                  <Infotip
+                    aria-label={t('form.mpScope.levelFieldCore', { ns: 'datasetSettings' })}
+                    className="size-3.5"
+                    popupClassName="max-w-[360px]"
+                  >
+                    <div>{levelCoreHint}</div>
+                    <div className="mt-1.5 border-t border-divider-subtle pt-1.5 text-text-quaternary">
+                      {t('form.mpScope.levelHintNote', { ns: 'datasetSettings' })}
+                    </div>
+                  </Infotip>
                 </span>
                 <Textarea
                   value={levelForm.core_standard_en}

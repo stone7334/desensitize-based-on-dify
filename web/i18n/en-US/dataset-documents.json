@@ -176,6 +176,7 @@
   "list.status.indexing": "Indexing",
   "list.status.paused": "Paused",
   "list.status.queuing": "Queuing",
+  "list.status.sensitiveDetecting": "Detecting Sensitive Info",
   "list.summary.generating": "Generating...",
   "list.summary.generatingSummary": "Generating summary",
   "list.summary.ready": "Summary ready",

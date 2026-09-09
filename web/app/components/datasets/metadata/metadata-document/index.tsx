@@ -57,6 +57,8 @@ const MetadataDocument: FC<Props> = ({
 
   const runDetection = useSensitiveDetectionSelector(s => s.runDetection)
   const runDetectionAndSave = useSensitiveDetectionSelector(s => s.runDetectionAndSave)
+  const resumeDocumentDetection = useSensitiveDetectionSelector(s => s.resumeDocumentDetection)
+  const fetchAllEntities = useSensitiveDetectionSelector(s => s.fetchAllEntities)
   const isDetecting = useSensitiveDetectionSelector(s => s.isDetecting)
   const isSaving = useSensitiveDetectionSelector(s => s.isSaving)
   const saveProgressCurrent = useSensitiveDetectionSelector(s => s.saveProgressCurrent)
@@ -71,6 +73,15 @@ const MetadataDocument: FC<Props> = ({
     fetchCurrentPiiMode().then(setCurrentMode)
     fetchCurrentImageDetectEngine().then(setImageEngine)
   }, [])
+
+  // Reattach to an in-flight background detect-and-save (Celery) task so the
+  // progress indicator resumes after a page refresh / navigation away.
+  React.useEffect(() => {
+    void resumeDocumentDetection(datasetId, documentId)
+  }, [datasetId, documentId, resumeDocumentDetection])
+
+  const detectProgressPercent = Math.round((detectProgressCurrent / Math.max(detectProgressTotal, 1)) * 100)
+  const saveProgressPercent = Math.round((saveProgressCurrent / Math.max(saveProgressTotal, 1)) * 100)
 
   const modeLabel = MODE_LABELS[currentMode] || MODE_LABELS['1']
   const imageEngineLabel = IMAGE_ENGINE_LABELS[imageEngine] || IMAGE_ENGINE_LABELS.vl
@@ -93,6 +104,9 @@ const MetadataDocument: FC<Props> = ({
     try {
       await clearDetectionResults(datasetId, documentId)
       await queryClient.invalidateQueries({ queryKey: useSegmentListKey })
+      // The entity panel reads its list from context state (fetched once on
+      // mount), so refresh it explicitly or it keeps showing stale entries.
+      await fetchAllEntities(datasetId, documentId)
       setConfirmClearOpen(false)
       toast.success(t('metadata.sensitiveDetection.clearSuccess', { ns: 'dataset' }))
     }
@@ -102,7 +116,7 @@ const MetadataDocument: FC<Props> = ({
     finally {
       setClearing(false)
     }
-  }, [clearing, datasetId, documentId, queryClient, t])
+  }, [clearing, datasetId, documentId, queryClient, fetchAllEntities, t])
 
   const {
     embeddingAvailable,
@@ -206,13 +220,31 @@ const MetadataDocument: FC<Props> = ({
             </Button>
           </div>
           {(isDetecting && detectProgressTotal > 0) && (
-            <div className="mt-1 system-xs-medium text-text-tertiary">
-              {t('metadata.sensitiveDetection.progressDetecting', { ns: 'dataset', current: detectProgressCurrent, total: detectProgressTotal })}
+            <div className="mt-2">
+              <div className="flex items-center gap-1 system-xs-medium text-text-tertiary">
+                <i className="i-ri-loader-2-line size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                {t('metadata.sensitiveDetection.progressDetecting', { ns: 'dataset', current: detectProgressCurrent, total: detectProgressTotal })}
+              </div>
+              <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
+                <div
+                  className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
+                  style={{ width: `${detectProgressPercent}%` }}
+                />
+              </div>
             </div>
           )}
           {(isSaving && saveProgressTotal > 0) && (
-            <div className="mt-1 system-xs-medium text-text-tertiary">
-              {t('metadata.sensitiveDetection.progressSaving', { ns: 'dataset', current: saveProgressCurrent, total: saveProgressTotal })}
+            <div className="mt-2">
+              <div className="flex items-center gap-1 system-xs-medium text-text-tertiary">
+                <i className="i-ri-loader-2-line size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                {t('metadata.sensitiveDetection.progressSaving', { ns: 'dataset', current: saveProgressCurrent, total: saveProgressTotal })}
+              </div>
+              <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
+                <div
+                  className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
+                  style={{ width: `${saveProgressPercent}%` }}
+                />
+              </div>
             </div>
           )}
         </div>

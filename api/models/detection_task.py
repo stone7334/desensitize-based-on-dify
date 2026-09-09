@@ -43,6 +43,21 @@ class TaskStatus:
     INTERRUPTED = "interrupted"
 
 
+class TaskKind:
+    """What kind of detection a task runs.
+
+    - ``DOCUMENT`` (1): re-detection of a single already-indexed document
+      (triggered from the document detail page).  No upload/index pipeline;
+      the single :class:`DetectionTaskFile` row only links the task to the
+      existing document (``file_path`` is empty).
+    - ``BATCH`` (2): local-file batch task (upload → index → detect), the
+      original behaviour.  Historical rows default to this value.
+    """
+
+    DOCUMENT = 1
+    BATCH = 2
+
+
 class TaskFileStatus:
     PENDING = "pending"
     UPLOADING = "uploading"
@@ -99,6 +114,14 @@ class DetectionTask(TypeBase):
         nullable=False,
         server_default=sa.text("'1'"),
         default="1",
+    )
+    # 1 = single-document re-detection (kind=DOCUMENT), 2 = local-file batch
+    # (kind=BATCH).  See TaskKind.  Historical rows are all batch tasks.
+    kind: Mapped[int] = mapped_column(
+        sa.Integer,
+        nullable=False,
+        server_default=sa.text("2"),
+        default=TaskKind.BATCH,
     )
     total_files: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0

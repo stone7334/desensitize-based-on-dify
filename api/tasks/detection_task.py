@@ -58,10 +58,16 @@ from graphon.model_runtime.errors.invoke import (
     InvokeServerUnavailableError,
 )
 from internal.memprivacy.memprivacy_infer import (
+    ScopeContextError,
+)
+from internal.memprivacy.memprivacy_infer import (
     _ensure_model_available as _preloaded_ensure_model_available,
 )
 from internal.memprivacy.memprivacy_infer import (
     apply_segment_token_usage as _preloaded_apply_segment_token_usage,
+)
+from internal.memprivacy.memprivacy_infer import (
+    load_memprivacy_scope_context as _preloaded_load_memprivacy_scope_context,
 )
 from internal.raner_local.raner_infer import (
     _ensure_raner_available as _preloaded_ensure_raner_available,
@@ -151,16 +157,34 @@ def _detect_segments_and_update_progress(
     tenant_id: str,
     mode: str,
     task_id: str,
+    scope_ctx=None,
+    image_callback=None,
+    strip_usage_keys: tuple = (),
 ):
     """Run sensitive detection on all completed segments of a document.
 
     Persists per-chunk progress to the task row so the frontend
     can show "chunk M of N" for the current file.
 
+    Optional extras (used by the single-document task, left unused by the
+    batch pipeline so batch behaviour stays byte-identical):
+
+    - ``scope_ctx``: MemPrivacy task-level taxonomy snapshot, loaded once by
+      the caller (``load_memprivacy_scope_context()``) and forwarded to every
+      ``get_all_sensitive_info`` call instead of re-reading per chunk.
+    - ``image_callback(seg, tenant_id, mode)``: runs image detection for a
+      segment right after its text detection.  The callback is expected to
+      swallow its own errors (see ``controllers.console.raner.ner._run_image_detection``).
+    - ``strip_usage_keys``: ``detection_token_usage`` keys to clear on each
+      segment before detection (e.g. the mode key + ``"image"``), mirroring
+      the streaming endpoint so stale usage records from a previous run are
+      not kept.
+
     Returns ``(updated_count, failed_count, total_segments, interrupted,
     tokens_used, completion_tokens, llm_latency)`` where the last two are the
     accumulated per-call output tokens and wall-clock latency used to compute
-    the per-file generation rate.
+    the per-file generation rate.  ``interrupted`` is True when the task was
+    marked ``interrupted`` (stop endpoint) between chunks.
     """
     from models.enums import SegmentStatus
 
@@ -179,6 +203,20 @@ def _detect_segments_and_update_progress(
     total = len(pending)
     logger.info("Detection starting: %d segments to process (mode=%s)", total, mode)
 
+    # Strip stale per-segment token-usage records before re-detecting (only
+    # used by the single-document task; the batch pipeline passes an empty
+    # tuple so its behaviour is unchanged).  Mirrors the streaming endpoint:
+    # the active text-mode key plus "image" when image detection is enabled.
+    if strip_usage_keys:
+        stripped_keys = set(strip_usage_keys)
+        for seg in segments:
+            usage_map = seg.detection_token_usage
+            if not usage_map:
+                continue
+            seg.detection_token_usage = {
+                k: v for k, v in usage_map.items() if k not in stripped_keys
+            }
+
     updated = 0
     failed = 0
     total_tokens = 0
@@ -192,7 +230,13 @@ def _detect_segments_and_update_progress(
         logger.info("Detecting segment %d/%d (id=%s, len=%d)", idx, total, seg.id, len(seg.content))
         raw = seg.content
         try:
-            result = _preloaded_get_all_sensitive_info(raw, mode=mode, tenant_id=tenant_id, return_metadata=True)
+            result = _preloaded_get_all_sensitive_info(
+                raw,
+                mode=mode,
+                tenant_id=tenant_id,
+                return_metadata=True,
+                scope_ctx=scope_ctx,
+            )
             ents, metadata = result
             call_tokens = 0
             if metadata and isinstance(metadata, dict):
@@ -235,6 +279,11 @@ def _detect_segments_and_update_progress(
                 seg.sensitive_entities_memprivacy = ents or None
             else:
                 seg.sensitive_entities = ents or None
+            # Image detection (optional, orthogonal).  Only wired up by the
+            # single-document task via ``image_callback``; the callback
+            # swallows its own errors so a bad image never fails a segment.
+            if image_callback is not None:
+                image_callback(seg, tenant_id, mode=mode)
             updated += 1
         except (InvokeAuthorizationError, InvokeServerUnavailableError) as e:
             # Environment-level fault (backend down / auth broken):
@@ -261,6 +310,12 @@ def _detect_segments_and_update_progress(
                 )
             )
             db.session.commit()
+            # Stop endpoint flipped the task to interrupted between chunks:
+            # persist progress so far and bail out (the caller settles the
+            # final task/file states).
+            if task.status == TaskStatus.INTERRUPTED:
+                logger.info("Detection interrupted at segment %d/%d (task %s)", idx, total, task_id)
+                return updated, failed, total, True, total_tokens, completion_tokens, llm_latency
 
     try:
         db.session.commit()
@@ -1376,4 +1431,368 @@ def _run_detection_task_impl(self, task_id: str):
     logger.info(
         "Detection task %s finished: %d/%d files processed, %d failed",
         task_id, total_updated, total_docs, total_failed,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Single-document re-detection (kind=TaskKind.DOCUMENT)
+#
+# Triggered from the document detail page ("检测并保存").  Unlike the batch
+# pipeline there is no upload/index stage — the document already exists in
+# the dataset — so the task only runs segment detection + optional image
+# detection and settles the single DetectionTaskFile row.  Progress is
+# persisted per chunk exactly like the batch pipeline, which lets the
+# frontend poll the same progress endpoint and resume the indicator after
+# a page refresh / browser close.
+# ---------------------------------------------------------------------------
+
+
+@shared_task(queue="dataset", bind=True)
+def run_document_detection_task(self, task_id: str):
+    """Run sensitive detection for a single already-indexed document.
+
+    Thin wrapper with the same global safety net as
+    :func:`run_detection_task`: any unexpected exception settles the task
+    (and its in-flight file row) into FAILED instead of leaving the UI
+    spinning forever.
+    """
+    try:
+        _run_document_detection_task_impl(task_id)
+    except Retry:
+        raise
+    except Exception as e:
+        _mark_task_failed_globally(task_id, e)
+
+
+def _run_document_detection_task_impl(task_id: str):
+    """Actual implementation of :func:`run_document_detection_task`."""
+    from models.detection_task import TaskKind
+
+    logger.info("Document detection task starting: %s", task_id)
+
+    task = db.session.scalar(
+        select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
+    )
+    if not task:
+        logger.error("Document detection task not found: %s", task_id)
+        return
+
+    if task.status == TaskStatus.INTERRUPTED:
+        logger.info("Document detection task %s interrupted before start, stopping", task_id)
+        return
+
+    tenant_id = task.tenant_id
+    mode = task.mode
+
+    # A kind=1 task has exactly one placeholder file row linking to the
+    # existing document (file_path is empty by contract).
+    task_file = db.session.scalar(
+        select(DetectionTaskFile)
+        .where(DetectionTaskFile.task_id == task_id)
+        .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
+        .limit(1)
+    )
+    if not task_file or not task_file.document_id:
+        logger.error("Document detection task %s has no linked document file row", task_id)
+        now = datetime.utcnow()
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(DetectionTask.id == task_id)
+            .values(status=TaskStatus.FAILED, completed_at=now)
+        )
+        if task_file:
+            db.session.execute(
+                DetectionTaskFile.__table__.update()
+                .where(DetectionTaskFile.id == task_file.id)
+                .values(
+                    status=TaskFileStatus.FAILED,
+                    error_message="No linked document for this detection task",
+                    completed_at=now,
+                )
+            )
+        db.session.commit()
+        return
+
+    document_id = task_file.document_id
+    document = db.session.get(Document, document_id)
+    if not document:
+        logger.error("Document %s not found for task %s", document_id, task_id)
+        now = datetime.utcnow()
+        db.session.execute(
+            DetectionTaskFile.__table__.update()
+            .where(DetectionTaskFile.id == task_file.id)
+            .values(
+                status=TaskFileStatus.FAILED,
+                error_message="Document not found",
+                completed_at=now,
+            )
+        )
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(DetectionTask.id == task_id)
+            .values(
+                status=TaskStatus.FAILED,
+                failed_files=1,
+                total_files=1,
+                completed_at=now,
+            )
+        )
+        db.session.commit()
+        return
+
+    # ---- Model pre-check + MemPrivacy taxonomy snapshot (once per task) ----
+    scope_ctx = None
+    try:
+        if mode in {"2", "3"}:
+            _preloaded_ensure_model_available(tenant_id=tenant_id, mode=mode)
+            # Taxonomy outage must fail the task — never silently fall back
+            # to a default type set (project constraint).
+            scope_ctx = _preloaded_load_memprivacy_scope_context()
+        else:
+            _preloaded_ensure_raner_available()
+    except ValueError as e:
+        logger.exception("Model not available for document detection task %s", task_id)
+        now = datetime.utcnow()
+        db.session.execute(
+            DetectionTaskFile.__table__.update()
+            .where(DetectionTaskFile.id == task_file.id)
+            .values(
+                status=TaskFileStatus.FAILED,
+                error_message=f"Model service unavailable: {e}",
+                completed_at=now,
+            )
+        )
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(DetectionTask.id == task_id)
+            .values(
+                status=TaskStatus.FAILED,
+                failed_files=1,
+                total_files=1,
+                completed_at=now,
+            )
+        )
+        db.session.commit()
+        return
+    except ScopeContextError as e:
+        logger.exception("Detection taxonomy unavailable for task %s", task_id)
+        now = datetime.utcnow()
+        db.session.execute(
+            DetectionTaskFile.__table__.update()
+            .where(DetectionTaskFile.id == task_file.id)
+            .values(
+                status=TaskFileStatus.FAILED,
+                error_message=str(e),
+                completed_at=now,
+            )
+        )
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(DetectionTask.id == task_id)
+            .values(
+                status=TaskStatus.FAILED,
+                failed_files=1,
+                total_files=1,
+                completed_at=now,
+            )
+        )
+        db.session.commit()
+        return
+
+    # Image detection is wired in from the console controller (lazy import
+    # avoids a tasks <-> controllers import cycle; the helper swallows its
+    # own errors).
+    from controllers.console.raner.ner import (
+        _run_image_detection,
+        get_image_detection_enabled,
+    )
+
+    image_enabled = get_image_detection_enabled()
+    strip_usage_keys = (mode, "image") if image_enabled else (mode,)
+
+    # ---- Mark task/file as actively detecting ----
+    started_at = datetime.utcnow()
+    db.session.execute(
+        DetectionTaskFile.__table__.update()
+        .where(DetectionTaskFile.id == task_file.id)
+        .values(
+            status=TaskFileStatus.DETECTING,
+            started_at=started_at,
+            error_message=None,
+        )
+    )
+    db.session.execute(
+        DetectionTask.__table__.update()
+        .where(DetectionTask.id == task_id)
+        .values(
+            status=TaskStatus.RUNNING,
+            kind=TaskKind.DOCUMENT,
+            total_files=1,
+            current_file_index=0,
+            current_file_name=task_file.file_name,
+            current_chunk_index=0,
+            current_chunk_total=0,
+            current_file_indexing_status=None,
+            current_file_completed_segments=0,
+            current_file_total_segments=0,
+            started_at=started_at,
+            completed_at=None,
+        )
+    )
+    db.session.commit()
+
+    # ---- Run segment detection (progress persisted per chunk) ----
+    # Pre-bound so the ModelUnavailableError branch can still persist
+    # whatever partial progress was accumulated before the abort.
+    tokens_used = 0
+    file_completion_tokens = None
+    file_llm_latency = None
+    try:
+        (
+            updated,
+            failed,
+            total_segments,
+            interrupted,
+            tokens_used,
+            file_completion_tokens,
+            file_llm_latency,
+        ) = _detect_segments_and_update_progress(
+            document_id,
+            tenant_id,
+            mode,
+            task_id,
+            scope_ctx=scope_ctx,
+            image_callback=_run_image_detection,
+            strip_usage_keys=strip_usage_keys,
+        )
+    except ModelUnavailableError as e:
+        logger.exception("Document detection task %s aborted: model unavailable", task_id)
+        aborted_at = datetime.utcnow()
+        db.session.execute(
+            DetectionTaskFile.__table__.update()
+            .where(DetectionTaskFile.id == task_file.id)
+            .values(
+                status=TaskFileStatus.FAILED,
+                error_message=f"Model service unavailable: {e}",
+                detected_at=aborted_at,
+                completed_at=aborted_at,
+                total_tokens=tokens_used,
+                completion_tokens=file_completion_tokens,
+                llm_latency=file_llm_latency,
+            )
+        )
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(DetectionTask.id == task_id)
+            .values(
+                status=TaskStatus.FAILED,
+                completed_files=0,
+                failed_files=1,
+                total_files=1,
+                total_tokens=tokens_used,
+                live_total_tokens=tokens_used,
+                completed_at=aborted_at,
+                current_file_indexing_status=None,
+            )
+        )
+        db.session.commit()
+        return
+
+    finished_at = datetime.utcnow()
+
+    # Backfill char_count from segment contents (exactly what is sent to
+    # the model), mirroring the batch pipeline's final-pass backfill.
+    char_count = db.session.scalar(
+        select(func.coalesce(func.sum(func.length(DocumentSegment.content)), 0)).where(
+            DocumentSegment.document_id == document_id,
+        )
+    ) or 0
+    if char_count <= 0:
+        char_count = None
+
+    if interrupted:
+        # Stop endpoint interrupted the run: the file never finished, so
+        # settle it back to PENDING ("未检测") instead of leaving an eternal
+        # DETECTING spinner.  Task status stays INTERRUPTED (already set by
+        # the stop endpoint); progress fields keep their last values.
+        db.session.execute(
+            DetectionTaskFile.__table__.update()
+            .where(DetectionTaskFile.id == task_file.id)
+            .values(
+                status=TaskFileStatus.PENDING,
+                started_at=None,
+                error_message=None,
+            )
+        )
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(DetectionTask.id == task_id)
+            .values(
+                status=TaskStatus.INTERRUPTED,
+                current_file_indexing_status=None,
+            )
+        )
+        db.session.commit()
+        logger.info(
+            "Document detection task %s interrupted at %d/%d segments",
+            task_id, updated + failed, total_segments,
+        )
+        return
+
+    if failed > 0:
+        file_status = TaskFileStatus.FAILED
+        file_error = f"Detection failed for {failed}/{total_segments} segments"
+        task_status = TaskStatus.FAILED
+        completed_files = 0
+        failed_files = 1
+    else:
+        file_status = TaskFileStatus.DETECTED
+        file_error = None
+        task_status = TaskStatus.COMPLETED
+        completed_files = 1
+        failed_files = 0
+
+    db.session.execute(
+        DetectionTaskFile.__table__.update()
+        .where(DetectionTaskFile.id == task_file.id)
+        .values(
+            status=file_status,
+            error_message=file_error,
+            char_count=char_count,
+            detected_at=finished_at,
+            completed_at=finished_at,
+            total_tokens=tokens_used,
+            completion_tokens=file_completion_tokens,
+            llm_latency=file_llm_latency,
+        )
+    )
+    db.session.execute(
+        DetectionTask.__table__.update()
+        .where(DetectionTask.id == task_id)
+        .values(
+            status=task_status,
+            total_files=1,
+            completed_files=completed_files,
+            failed_files=failed_files,
+            current_file_index=1,
+            current_file_name=task_file.file_name,
+            current_chunk_index=total_segments,
+            current_chunk_total=total_segments,
+            current_file_indexing_status=None,
+            current_file_completed_segments=total_segments,
+            current_file_total_segments=total_segments,
+            total_tokens=tokens_used,
+            live_total_tokens=tokens_used,
+            total_completion_tokens=file_completion_tokens,
+            total_llm_latency=file_llm_latency,
+            live_completion_tokens=file_completion_tokens,
+            live_llm_latency=file_llm_latency,
+            completed_at=finished_at,
+        )
+    )
+    db.session.commit()
+
+    logger.info(
+        "Document detection task %s finished: %d/%d segments detected, %d failed",
+        task_id, updated, total_segments, failed,
     )

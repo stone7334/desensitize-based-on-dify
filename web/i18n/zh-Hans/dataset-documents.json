@@ -176,6 +176,7 @@
   "list.status.indexing": "索引中",
   "list.status.paused": "已暂停",
   "list.status.queuing": "排队中",
+  "list.status.sensitiveDetecting": "敏感信息检测中",
   "list.summary.generating": "生成中...",
   "list.summary.generatingSummary": "生成摘要中",
   "list.summary.ready": "摘要已生成",

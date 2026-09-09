@@ -1,14 +1,25 @@
 'use client'
 import type { FlattenedSensitiveEntity, SensitiveDetectionContextValue, TargetEntityLocation } from './sensitive-detection-context'
 import type { SegmentDetailModel } from '@/models/datasets'
-import type { StreamProgressEvent } from '@/service/knowledge/ner'
+import type { DetectionTask, DetectionTaskFile } from '@/service/knowledge/detection-tasks'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { detectAndSaveStream, detectSensitiveInfo, fetchSensitiveEntities, ModelUnavailableError } from '@/service/knowledge/ner'
+import {
+  getDetectionTaskProgress,
+  getDocumentDetectionTask,
+  startDocumentDetectionTask,
+} from '@/service/knowledge/detection-tasks'
+import { detectSensitiveInfo, fetchSensitiveEntities } from '@/service/knowledge/ner'
 import { useSegmentListKey } from '@/service/knowledge/use-segment'
 import { SensitiveDetectionContext } from './sensitive-detection-context'
+
+// Polling interval for the background (Celery) detect-and-save task.
+const SAVE_POLL_INTERVAL_MS = 2000
+// Give up after this many consecutive failed poll attempts (~1 minute at
+// 2s interval) so a permanently broken task never spins forever.
+const SAVE_POLL_MAX_CONSECUTIVE_ERRORS = 30
 
 export const SensitiveDetectionProvider = ({ children }: { children: React.ReactNode }) => {
   const { t } = useTranslation()
@@ -31,6 +42,13 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
   const paginationRef = useRef(pagination)
   const currentSegmentsRef = useRef(currentSegments)
 
+  // Background detect-and-save polling (Celery task, survives page refresh).
+  const savePollingRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const savePollInFlightRef = useRef(false)
+  const savePollErrorsRef = useRef(0)
+  const saveDocRef = useRef<{ datasetId: string, documentId: string } | null>(null)
+  const isSavingRef = useRef(false)
+
   useEffect(() => {
     navigateToPageRef.current = navigateToPage
   }, [navigateToPage])
@@ -40,6 +58,18 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
   useEffect(() => {
     currentSegmentsRef.current = currentSegments
   }, [currentSegments])
+
+  // Stop polling if the provider unmounts (navigation away); the Celery
+  // task itself keeps running server-side and can be resumed on return.
+  useEffect(() => {
+    isSavingRef.current = isSaving
+  }, [isSaving])
+  useEffect(() => () => {
+    if (savePollingRef.current) {
+      clearInterval(savePollingRef.current)
+      savePollingRef.current = null
+    }
+  }, [])
 
   /** Actually scroll to the segment card and animate the highlight pulse. */
   const performScrollAndHighlight = useCallback((segmentId: string, entityIndex: number) => {
@@ -180,45 +210,139 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     }
   }, [])
 
+  /** Stop the detect-and-save poller and reset saving UI state. */
+  const resetSaveState = useCallback(() => {
+    if (savePollingRef.current) {
+      clearInterval(savePollingRef.current)
+      savePollingRef.current = null
+    }
+    savePollInFlightRef.current = false
+    savePollErrorsRef.current = 0
+    saveDocRef.current = null
+    isSavingRef.current = false
+    setIsSaving(false)
+    setSaveProgressCurrent(0)
+    setSaveProgressTotal(0)
+  }, [])
+
+  /** Settle a finished detect-and-save task: refresh data + toast the outcome. */
+  const finishSaveTask = useCallback(async (
+    datasetId: string,
+    documentId: string,
+    task: DetectionTask,
+    files: DetectionTaskFile[],
+  ) => {
+    // Results are persisted per chunk by the worker, so always refresh the
+    // segment list and entity panel, even on failure/interruption.
+    await queryClient.invalidateQueries({ queryKey: useSegmentListKey })
+    await fetchAllEntitiesInternal(datasetId, documentId)
+
+    if (task.status === 'completed') {
+      toast.success(t('metadata.sensitiveDetection.saveSuccess', { ns: 'dataset' }))
+    }
+    else if (task.status === 'failed') {
+      // Model backend outage surfaces as a dedicated message; every other
+      // failure uses the generic save-error toast.
+      const fileError = files?.[0]?.error_message || ''
+      if (/model service unavailable|model.*unavailable|unavailable/i.test(fileError))
+        toast.error(t('metadata.sensitiveDetection.modelUnavailable', { ns: 'dataset' }))
+      else
+        toast.error(t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
+    }
+    // 'interrupted' = the user stopped the run from the tasks page; no toast.
+    resetSaveState()
+  }, [queryClient, t, fetchAllEntitiesInternal, resetSaveState])
+
+  /** One poll tick of the background detect-and-save task. */
+  const pollSaveTick = useCallback(async (taskId: string) => {
+    const docCtx = saveDocRef.current
+    if (!docCtx || savePollInFlightRef.current)
+      return
+    savePollInFlightRef.current = true
+    try {
+      const progress = await getDetectionTaskProgress(docCtx.datasetId, taskId)
+      savePollErrorsRef.current = 0
+      const task = progress.task
+      if (task.current_chunk_total > 0) {
+        setSaveProgressTotal(task.current_chunk_total)
+        setSaveProgressCurrent(task.current_chunk_index)
+      }
+      if (task.status === 'running' || task.status === 'pending')
+        return
+      await finishSaveTask(docCtx.datasetId, docCtx.documentId, task, progress.files)
+    }
+    catch {
+      // Transient poll failure — retry on the next tick; bail out after a
+      // long streak so a permanently missing task never spins forever.
+      savePollErrorsRef.current += 1
+      if (savePollErrorsRef.current >= SAVE_POLL_MAX_CONSECUTIVE_ERRORS) {
+        toast.error(t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
+        resetSaveState()
+      }
+    }
+    finally {
+      savePollInFlightRef.current = false
+    }
+  }, [finishSaveTask, resetSaveState, t])
+
+  const startSavePolling = useCallback((datasetId: string, documentId: string, taskId: string) => {
+    if (savePollingRef.current) {
+      clearInterval(savePollingRef.current)
+      savePollingRef.current = null
+    }
+    saveDocRef.current = { datasetId, documentId }
+    savePollErrorsRef.current = 0
+    savePollingRef.current = setInterval(() => {
+      void pollSaveTick(taskId)
+    }, SAVE_POLL_INTERVAL_MS)
+  }, [pollSaveTick])
+
   const runDetectionAndSave = useCallback(async (datasetId: string, documentId: string) => {
+    if (isSavingRef.current)
+      return
+    isSavingRef.current = true
     setIsSaving(true)
     setSaveProgressCurrent(0)
     setSaveProgressTotal(0)
     try {
-      // Always use the streaming endpoint so the UI can show a live progress
-      // counter for both RaNER and MemPrivacy modes.
-      const done = await detectAndSaveStream(datasetId, documentId, (evt: StreamProgressEvent) => {
-        if (evt.event === 'start') {
-          setSaveProgressTotal(evt.total)
-          setSaveProgressCurrent(0)
-        }
-        else if (evt.event === 'progress') {
-          setSaveProgressCurrent(evt.current)
-          setSaveProgressTotal(evt.total)
-        }
-      })
-      const result = { updated: done.updated, failed: done.failed, total: done.total }
-      // Invalidate segment list so the page reloads annotated content from DB.
-      await queryClient.invalidateQueries({ queryKey: useSegmentListKey })
-      // Fetch the complete entity list for the result panel.
-      await fetchAllEntitiesInternal(datasetId, documentId)
-      if (result.failed > 0)
-        toast.error(t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
-      else
-        toast.success(t('metadata.sensitiveDetection.saveSuccess', { ns: 'dataset' }))
+      // Dispatch the Celery task (idempotent: returns the in-flight task if
+      // one already exists for this document) and poll its persisted
+      // progress.  Unlike the old SSE flow, closing the page / refreshing
+      // does not lose the run — resumeDocumentDetection() reattaches.
+      const { task } = await startDocumentDetectionTask(datasetId, documentId)
+      if (!task || !task.id)
+        throw new Error('Failed to start detection task')
+      startSavePolling(datasetId, documentId, task.id)
     }
     catch (e: unknown) {
-      if (e instanceof ModelUnavailableError)
-        toast.error(t('metadata.sensitiveDetection.modelUnavailable', { ns: 'dataset' }))
-      else
-        toast.error(e instanceof Error ? e.message : t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
+      toast.error(e instanceof Error ? e.message : t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
+      resetSaveState()
     }
-    finally {
-      setIsSaving(false)
-      setSaveProgressCurrent(0)
-      setSaveProgressTotal(0)
+  }, [t, startSavePolling, resetSaveState])
+
+  /**
+   * Reattach to an in-flight background detect-and-save task for this
+   * document (called on panel mount).  When the latest kind=1 task is still
+   * pending/running, resume polling so the progress indicator continues
+   * after a page refresh / navigation away and back.
+   */
+  const resumeDocumentDetection = useCallback(async (datasetId: string, documentId: string) => {
+    if (isSavingRef.current)
+      return
+    try {
+      const { task } = await getDocumentDetectionTask(datasetId, documentId)
+      if (!task || (task.status !== 'running' && task.status !== 'pending'))
+        return
+      isSavingRef.current = true
+      setIsSaving(true)
+      setSaveProgressTotal(task.current_chunk_total || 0)
+      setSaveProgressCurrent(task.current_chunk_index || 0)
+      startSavePolling(datasetId, documentId, task.id)
     }
-  }, [queryClient, t, fetchAllEntitiesInternal])
+    catch {
+      // No task to resume or a transient fetch error — stay idle.
+    }
+  }, [startSavePolling])
 
   const fetchAllEntities = useCallback(async (datasetId: string, documentId: string) => {
     await fetchAllEntitiesInternal(datasetId, documentId)
@@ -248,6 +372,7 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     setTargetEntity,
     runDetection,
     runDetectionAndSave,
+    resumeDocumentDetection,
     fetchAllEntities,
     clearDetection,
   }

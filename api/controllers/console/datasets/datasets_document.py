@@ -45,6 +45,7 @@ from libs.helper import to_timestamp
 from libs.login import current_account_with_tenant, login_required
 from models import DatasetProcessRule, Document, DocumentSegment, UploadFile
 from models.dataset import DocumentPipelineExecutionLog
+from models.detection_task import DetectionTask, DetectionTaskFile, TaskKind, TaskStatus
 from models.enums import IndexingStatus, SegmentStatus
 from services.dataset_service import DatasetService, DocumentService
 from services.entities.knowledge_entities.knowledge_entities import KnowledgeConfig, ProcessRule, RetrievalModel
@@ -428,6 +429,28 @@ class DatasetDocumentListApi(Resource):
             data = marshal(documents, document_with_segments_fields)
         else:
             data = marshal(documents, document_fields)
+
+        # Flag documents with an in-flight single-document sensitive-detection
+        # task so the frontend list can show a "detecting" status + spinner.
+        document_ids = [str(document.id) for document in documents]
+        detecting_ids: set[str] = set()
+        if document_ids:
+            detecting_ids = set(
+                db.session.scalars(
+                    select(DetectionTaskFile.document_id)
+                    .join(DetectionTask, DetectionTask.id == DetectionTaskFile.task_id)
+                    .where(
+                        DetectionTask.tenant_id == current_tenant_id,
+                        DetectionTask.dataset_id == dataset_id_str,
+                        DetectionTask.kind == TaskKind.DOCUMENT,
+                        DetectionTask.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+                        DetectionTaskFile.document_id.in_(document_ids),
+                    )
+                ).all()
+            )
+        for item in data:
+            item["sensitive_detecting"] = str(item.get("id")) in detecting_ids
+
         response = {
             "data": data,
             "has_more": len(documents) == limit,
