@@ -1383,6 +1383,7 @@ class MemprivacyScopeApi(Resource):
                 "is_builtin": bool(t["is_builtin"]),
                 "enabled": bool(t["enabled"]),
                 "ui_disabled": bool(t.get("ui_disabled") or False),
+                "sort_order": int(t.get("sort_order") or 0),
             }
             for t in ctx.types
         ]
@@ -1589,6 +1590,7 @@ class MemprivacyCustomTypeApi(Resource):
                 "rule_en": fields.String(required=False),
                 "rule_note_en": fields.String(required=False),
                 "aliases": fields.List(fields.String(), required=False),
+                "sort_order": fields.Integer(required=False),
             },
         )
     )
@@ -1648,6 +1650,14 @@ class MemprivacyCustomTypeApi(Resource):
         if "aliases" in data:
             aliases = [str(a).strip() for a in (data.get("aliases") or []) if str(a).strip()]
             row.aliases = ",".join(aliases)
+        if "sort_order" in data:
+            try:
+                sort_order = int(data["sort_order"])
+            except (TypeError, ValueError):
+                return {"error": "sort_order must be an integer"}, 400
+            if sort_order < 0:
+                return {"error": "sort_order must be >= 0"}, 400
+            row.sort_order = sort_order
 
         db.session.commit()
         # Builtin text fields are assembled into detect.txt; keep the file in

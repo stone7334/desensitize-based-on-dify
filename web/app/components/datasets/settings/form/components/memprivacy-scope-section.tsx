@@ -14,9 +14,11 @@ import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { cn } from '@langgenius/dify-ui/cn'
 import { Dialog, DialogContent, DialogTitle } from '@langgenius/dify-ui/dialog'
 import { Input } from '@langgenius/dify-ui/input'
+import { Radio } from '@langgenius/dify-ui/radio'
+import { RadioGroup } from '@langgenius/dify-ui/radio-group'
 import { Textarea } from '@langgenius/dify-ui/textarea'
 import { toast } from '@langgenius/dify-ui/toast'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Infotip } from '@/app/components/base/infotip'
 import {
@@ -41,6 +43,9 @@ import {
 
 const LEVEL_GROUPS = ['PL4', 'PL3', 'PL2'] as const
 
+// 主题分组折叠状态的 key：级别 + 原始分组名（空分组名用 ∅ 占位，显示为「未分组」）
+const subgroupKey = (level: string, rawGroup: string) => `${level}::${rawGroup || '∅'}`
+
 type EditableScopeType = MpScopeType & { isNew?: boolean }
 
 type TypeFormState = {
@@ -53,6 +58,7 @@ type TypeFormState = {
   rule: string
   rule_en: string
   rule_note_en: string
+  sort_order: number
   is_builtin: boolean
   isNew: boolean
 }
@@ -66,6 +72,7 @@ const blankTypeForm = (level: string): TypeFormState => ({
   rule: '',
   rule_en: '',
   rule_note_en: '',
+  sort_order: 0,
   is_builtin: false,
   isNew: true,
 })
@@ -77,6 +84,8 @@ const MemprivacyScopeSection = () => {
   const [staticSections, setStaticSections] = useState<Partial<MpStaticSections>>({})
   const [staticOpen, setStaticOpen] = useState(false)
   const [checkedCodes, setCheckedCodes] = useState<Set<string>>(new Set())
+  // 主题分组展开状态：集合内为已展开的分组 key；默认全部收起
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
   // 类型编辑弹窗（含新增）
@@ -134,6 +143,27 @@ const MemprivacyScopeSection = () => {
     })
   }, [types])
 
+  const toggleGroupExpand = useCallback((key: string) => {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(key))
+        next.delete(key)
+      else
+        next.add(key)
+      return next
+    })
+  }, [])
+
+  const expandAllGroups = useCallback(() => {
+    setExpandedGroups(new Set(
+      types.map(item => subgroupKey(item.privacy_level, item.group?.trim() || '')),
+    ))
+  }, [types])
+
+  const collapseAllGroups = useCallback(() => {
+    setExpandedGroups(new Set())
+  }, [])
+
   const selectAll = useCallback(() => {
     setCheckedCodes(new Set(types.filter(item => !item.ui_disabled).map(item => item.code)))
   }, [types])
@@ -176,6 +206,7 @@ const MemprivacyScopeSection = () => {
       rule: row.rule,
       rule_en: row.rule_en ?? '',
       rule_note_en: row.rule_note_en ?? '',
+      sort_order: row.sort_order,
       is_builtin: row.is_builtin,
       isNew: false,
     })
@@ -197,6 +228,7 @@ const MemprivacyScopeSection = () => {
     setFormSaving(true)
     try {
       const payload = {
+        privacy_level: typeForm.privacy_level,
         label_en: labelEn,
         label_zh: labelZh,
         group: typeForm.group.trim(),
@@ -210,6 +242,7 @@ const MemprivacyScopeSection = () => {
           ...payload,
           privacy_level: typeForm.privacy_level,
         })
+        const nextSortOrder = types.reduce((m, item) => Math.max(m, item.sort_order ?? 0), -1) + 1
         const newRow: MpScopeType = {
           id: res.id,
           code: res.code,
@@ -224,6 +257,7 @@ const MemprivacyScopeSection = () => {
           aliases: [],
           is_builtin: false,
           enabled: true,
+          sort_order: nextSortOrder,
         }
         setTypes(prev => [...prev, newRow])
         setCheckedCodes((prev) => {
@@ -234,12 +268,13 @@ const MemprivacyScopeSection = () => {
         toast.success(t('form.mpScope.createSuccess', { ns: 'datasetSettings' }))
       }
       else {
-        await updateMemprivacyScopeType(typeForm.id!, payload)
+        await updateMemprivacyScopeType(typeForm.id!, { ...payload, sort_order: typeForm.sort_order })
         setTypes(prev => prev.map((item) => {
           if (item.id !== typeForm.id)
             return item
           return {
             ...item,
+            privacy_level: payload.privacy_level,
             label_en: labelEn,
             label_zh: labelZh,
             group: payload.group,
@@ -247,10 +282,19 @@ const MemprivacyScopeSection = () => {
             rule: payload.rule,
             rule_en: payload.rule_en,
             rule_note_en: payload.rule_note_en,
+            sort_order: typeForm.sort_order,
           }
         }))
         toast.success(t('form.mpScope.updateSuccess', { ns: 'datasetSettings' }))
       }
+      // sort_order 变更后立即按新顺序重排（与后端 order by sort_order, code 一致）
+      setTypes(prev => [...prev].sort((a, b) => (a.sort_order - b.sort_order) || a.code.localeCompare(b.code)))
+      // 保存后自动展开目标级别下的主题分组，便于立即看到类型所在新位置
+      setExpandedGroups((prev) => {
+        const next = new Set(prev)
+        next.add(subgroupKey(typeForm.privacy_level, payload.group))
+        return next
+      })
       setTypeForm(null)
     }
     catch (error: unknown) {
@@ -380,7 +424,7 @@ const MemprivacyScopeSection = () => {
 
   return (
     <>
-      <div className="mt-6 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
         <i className="i-ri-shield-keyhole-line size-4 shrink-0 text-text-secondary" />
         {t('form.mpScope.title', { ns: 'datasetSettings' })}
       </div>
@@ -399,6 +443,13 @@ const MemprivacyScopeSection = () => {
             </Button>
             <Button variant="ghost-accent" size="small" onClick={clearAll}>
               {t('form.mpScope.clearAll', { ns: 'datasetSettings' })}
+            </Button>
+            <span className="h-3 w-px bg-divider-subtle" />
+            <Button variant="ghost-accent" size="small" onClick={expandAllGroups}>
+              {t('form.mpScope.expandAll', { ns: 'datasetSettings' })}
+            </Button>
+            <Button variant="ghost-accent" size="small" onClick={collapseAllGroups}>
+              {t('form.mpScope.collapseAll', { ns: 'datasetSettings' })}
             </Button>
             <Button variant="secondary" size="small" onClick={openDiff}>
               <i className="i-ri-file-diff-line mr-1 size-3.5" />
@@ -426,6 +477,17 @@ const MemprivacyScopeSection = () => {
           const groupChecked = activeTypes.filter(item => checkedCodes.has(item.code)).length
           const groupAll = groupChecked === activeTypes.length && activeTypes.length > 0
           const groupSome = groupChecked > 0 && !groupAll
+          // 主题分组：按数据中的出现顺序归组，空分组名归为「未分组」
+          const subgroupMap = new Map<string, EditableScopeType[]>()
+          groupTypes.forEach((item) => {
+            const raw = item.group?.trim() || ''
+            const list = subgroupMap.get(raw)
+            if (list)
+              list.push(item)
+            else
+              subgroupMap.set(raw, [item])
+          })
+          const subgroups = Array.from(subgroupMap.entries()).map(([raw, items]) => ({ raw, items }))
           return (
             <div key={level} className="mt-4">
               {/* 分级标题行：组三态复选框 + 计数 + 核心标准 + 级别英文编辑 + 添加类型 */}
@@ -471,16 +533,16 @@ const MemprivacyScopeSection = () => {
                   </Button>
                 </div>
               </div>
-              {/* 类型明细表：整行点击切换勾选，复选框仅作视觉呈现；操作列支持编辑/删除 */}
-              <div className="mt-2 overflow-x-auto rounded-lg border border-components-panel-border">
+              {/* 类型明细表：按主题分组折叠展示；分组标题行点击展开/收起，整行点击切换勾选 */}
+              <div className="mt-2 ml-7 overflow-x-auto rounded-lg border border-components-panel-border">
                 <table className="w-full table-auto text-left text-sm">
                   <thead className="bg-components-input-bg-normal">
                     <tr>
-                      <th className="w-10 px-3 py-1 text-center text-xs font-semibold text-text-primary">
+                      <th className="w-14 px-3 py-1 text-center text-xs font-semibold text-text-primary">
                         {t('form.mpScope.colCheck', { ns: 'datasetSettings' })}
                       </th>
-                      <th className="w-28 border-l border-divider-subtle px-3 py-1 text-xs font-semibold text-text-primary">
-                        {t('form.mpScope.colGroup', { ns: 'datasetSettings' })}
+                      <th className="w-12 border-l border-divider-subtle px-3 py-1 text-center text-xs font-semibold text-text-primary">
+                        {t('form.mpScope.colSortOrder', { ns: 'datasetSettings' })}
                       </th>
                       <th className="w-14 px-3 py-1 text-xs font-semibold text-text-primary">
                         {t('form.mpScope.colCode', { ns: 'datasetSettings' })}
@@ -500,80 +562,113 @@ const MemprivacyScopeSection = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {groupTypes.map((item) => {
-                      const checked = checkedCodes.has(item.code)
-                      const isBeingDeleted = deletingId === item.id
-                      const locked = !!item.ui_disabled
+                    {subgroups.map((sg) => {
+                      const sgKey = subgroupKey(level, sg.raw)
+                      const sgExpanded = expandedGroups.has(sgKey)
+                      const sgActive = sg.items.filter(item => !item.ui_disabled)
+                      const sgCheckedCount = sgActive.filter(item => checkedCodes.has(item.code)).length
+                      const sgName = sg.raw || t('form.mpScope.ungrouped', { ns: 'datasetSettings' })
                       return (
-                        <tr
-                          key={item.id}
-                          className={cn(
-                            'border-t border-divider-subtle',
-                            locked
-                              ? 'cursor-not-allowed opacity-40'
-                              : 'cursor-pointer hover:bg-components-panel-bg-blur',
-                          )}
-                          onClick={() => !locked && toggleOne(item.code, !checked)}
-                        >
-                          <td className="w-10 px-3 py-1 text-center">
-                            <span className="pointer-events-none inline-flex">
-                              <Checkbox checked={checked && !locked} disabled={locked} aria-label={item.label_zh || item.label_en} />
-                            </span>
-                          </td>
-                          <td className="w-28 border-l border-divider-subtle px-3 py-1 align-middle text-xs text-text-tertiary">
-                            {item.group}
-                          </td>
-                          <td className="w-14 px-3 py-1 align-middle font-mono text-xs text-text-secondary">{item.code || '—'}</td>
-                          <td className="w-28 px-3 py-1 align-middle text-sm whitespace-nowrap text-text-primary">
-                            {item.label_zh}
-                            {locked && (
-                              <span className="ml-2 rounded bg-[#f3f4f6] px-1.5 py-0.5 text-[10px] text-text-tertiary">
-                                已停用
-                              </span>
-                            )}
-                          </td>
-                          <td className="w-44 px-3 py-1 align-middle text-xs text-text-secondary">
-                            {item.label_en}
-                          </td>
-                          <td className="px-3 py-1 align-middle text-xs leading-4 text-text-tertiary">
-                            {item.rule}
-                          </td>
-                          <td className="w-14 border-l border-divider-subtle px-3 py-1 text-center align-middle">
-                            <div className="flex justify-center gap-1">
-                              <Button
-                                variant="ghost"
-                                size="small"
-                                className="px-1"
-                                disabled={locked}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  openEditType(item)
-                                }}
-                                title={locked ? '该类型已停用，不可编辑' : t('form.mpScope.edit', { ns: 'datasetSettings' })}
+                        <Fragment key={sgKey}>
+                          {/* 主题分组标题行：整行点击展开/收起，仅展示分组名与勾选计数 */}
+                          <tr
+                            className="cursor-pointer border-t border-divider-subtle bg-components-input-bg-normal hover:bg-state-base-hover"
+                            onClick={() => toggleGroupExpand(sgKey)}
+                          >
+                            <td colSpan={7} className="px-3 py-1.5">
+                              <div className="flex items-center gap-x-2">
+                                <i
+                                  className={cn(
+                                    'i-ri-arrow-down-s-line size-4 shrink-0 text-text-tertiary transition-transform duration-200',
+                                    !sgExpanded && '-rotate-90',
+                                  )}
+                                />
+                                <span className="system-xs-semibold text-text-secondary">{sgName}</span>
+                                <span className="text-xs text-text-tertiary">
+                                  {sgCheckedCount}
+                                  /
+                                  {sg.items.length}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                          {sgExpanded && sg.items.map((item) => {
+                            const checked = checkedCodes.has(item.code)
+                            const isBeingDeleted = deletingId === item.id
+                            const locked = !!item.ui_disabled
+                            return (
+                              <tr
+                                key={item.id}
+                                className={cn(
+                                  'border-t border-divider-subtle',
+                                  locked
+                                    ? 'cursor-not-allowed opacity-40'
+                                    : 'cursor-pointer hover:bg-components-panel-bg-blur',
+                                )}
+                                onClick={() => !locked && toggleOne(item.code, !checked)}
                               >
-                                <i className="i-ri-edit-line size-4" />
-                              </Button>
-                              {!item.is_builtin
-                                ? (
+                                <td className="w-14 px-3 py-1 text-center">
+                                  <span className="pointer-events-none inline-flex">
+                                    <Checkbox checked={checked && !locked} disabled={locked} aria-label={item.label_zh || item.label_en} />
+                                  </span>
+                                </td>
+                                <td className="w-12 border-l border-divider-subtle px-3 py-1 text-center align-middle font-mono text-xs text-text-tertiary">
+                                  {item.sort_order ?? '—'}
+                                </td>
+                                <td className="w-14 px-3 py-1 align-middle font-mono text-xs text-text-secondary">{item.code || '—'}</td>
+                                <td className="w-28 px-3 py-1 align-middle text-sm whitespace-nowrap text-text-primary">
+                                  {item.label_zh}
+                                  {locked && (
+                                    <span className="ml-2 rounded bg-[#f3f4f6] px-1.5 py-0.5 text-[10px] text-text-tertiary">
+                                      已停用
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="w-44 px-3 py-1 align-middle text-xs text-text-secondary">
+                                  {item.label_en}
+                                </td>
+                                <td className="px-3 py-1 align-middle text-xs leading-4 text-text-tertiary">
+                                  {item.rule}
+                                </td>
+                                <td className="w-14 border-l border-divider-subtle px-3 py-1 text-center align-middle">
+                                  <div className="flex justify-center gap-1">
                                     <Button
                                       variant="ghost"
-                                      tone="destructive"
                                       size="small"
                                       className="px-1"
-                                      disabled={locked || isBeingDeleted}
+                                      disabled={locked}
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        setDeleteConfirmId(item.id)
+                                        openEditType(item)
                                       }}
-                                      title={locked ? '该类型已停用，不可删除' : t('form.mpScope.delete', { ns: 'datasetSettings' })}
+                                      title={locked ? '该类型已停用，不可编辑' : t('form.mpScope.edit', { ns: 'datasetSettings' })}
                                     >
-                                      <i className="i-ri-delete-bin-line size-4" />
+                                      <i className="i-ri-edit-line size-4" />
                                     </Button>
-                                  )
-                                : null}
-                            </div>
-                          </td>
-                        </tr>
+                                    {!item.is_builtin
+                                      ? (
+                                          <Button
+                                            variant="ghost"
+                                            tone="destructive"
+                                            size="small"
+                                            className="px-1"
+                                            disabled={locked || isBeingDeleted}
+                                            onClick={(e) => {
+                                              e.stopPropagation()
+                                              setDeleteConfirmId(item.id)
+                                            }}
+                                            title={locked ? '该类型已停用，不可删除' : t('form.mpScope.delete', { ns: 'datasetSettings' })}
+                                          >
+                                            <i className="i-ri-delete-bin-line size-4" />
+                                          </Button>
+                                        )
+                                      : null}
+                                  </div>
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </Fragment>
                       )
                     })}
                   </tbody>
@@ -668,6 +763,53 @@ const MemprivacyScopeSection = () => {
           </DialogTitle>
           {typeForm && (
             <div className="mt-4 flex flex-col gap-3 px-1 pb-2">
+              {/* 所属级别：修改后保存即移动到对应分级表，并自动重组 detect.txt */}
+              <div className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldLevel', { ns: 'datasetSettings' })}
+                </span>
+                <RadioGroup
+                  value={typeForm.privacy_level}
+                  onValueChange={value => updateFormField('privacy_level', value)}
+                  className="flex w-full flex-col gap-y-1.5"
+                >
+                  {LEVEL_GROUPS.map(level => (
+                    <label key={level} className="flex w-full cursor-pointer items-center gap-1.5">
+                      <Radio value={level} />
+                      <span className="text-xs text-text-secondary">
+                        {level === 'PL4'
+                          ? t('form.mpScope.levelOptPl4', { ns: 'datasetSettings' })
+                          : level === 'PL3'
+                            ? t('form.mpScope.levelOptPl3', { ns: 'datasetSettings' })
+                            : t('form.mpScope.levelOptPl2', { ns: 'datasetSettings' })}
+                      </span>
+                    </label>
+                  ))}
+                </RadioGroup>
+                <span className="text-[11px] leading-4 text-text-tertiary">
+                  {t('form.mpScope.levelChangeHint', { ns: 'datasetSettings' })}
+                </span>
+              </div>
+              {/* 排序权重：数字越小越靠前，仅影响同级别内的排列；新建类型自动追加末尾 */}
+              {!typeForm.isNew && (
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('form.mpScope.fieldSortOrder', { ns: 'datasetSettings' })}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      type="number"
+                      min={0}
+                      value={typeForm.sort_order}
+                      onChange={e => updateFormField('sort_order', Number.isNaN(Number(e.target.value)) ? 0 : Number(e.target.value))}
+                      className="w-24"
+                    />
+                    <span className="text-[11px] leading-4 text-text-tertiary">
+                      {t('form.mpScope.sortOrderHint', { ns: 'datasetSettings' })}
+                    </span>
+                  </div>
+                </label>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <label className="flex flex-col gap-1">
                   <span className="text-xs font-medium text-text-secondary">

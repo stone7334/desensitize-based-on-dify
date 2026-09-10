@@ -288,6 +288,7 @@ class MemprivacyScopeContext:
                     "is_builtin": r.is_builtin,
                     "enabled": r.enabled,
                     "ui_disabled": r.ui_disabled,
+                    "sort_order": r.sort_order,
                 }
             )
             # Later rows never shadow earlier ones for the same label.

@@ -264,7 +264,7 @@ const SensitiveModelSection = () => {
               <button
                 type="button"
                 onClick={handleSaveMpPrompt}
-                disabled={mpPromptSaving}
+                disabled
                 className="rounded-md bg-primary-600 px-3 py-1 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
               >
                 {mpPromptSaving ? '保存中...' : t('form.mpPrompt.save', { ns: 'datasetSettings' })}
@@ -272,7 +272,8 @@ const SensitiveModelSection = () => {
               <button
                 type="button"
                 onClick={handleResetMpPrompt}
-                className="rounded-md border border-divider-deep bg-transparent px-3 py-1 text-xs font-medium text-text-secondary hover:bg-components-input-bg-hover"
+                disabled
+                className="rounded-md border border-divider-deep bg-transparent px-3 py-1 text-xs font-medium text-text-secondary hover:bg-components-input-bg-hover disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {t('form.mpPrompt.reset', { ns: 'datasetSettings' })}
               </button>
@@ -281,7 +282,7 @@ const SensitiveModelSection = () => {
           <div className="grow">
             <Textarea
               aria-label={t('form.mpPrompt.title', { ns: 'datasetSettings' })}
-              className="h-40 resize-y bg-components-input-bg-hover font-mono text-xs"
+              className="h-80 resize-y bg-components-input-bg-hover font-mono text-xs"
               value={mpPrompt}
               onValueChange={value => setMpPrompt(value)}
             />

@@ -59,8 +59,8 @@ docker run -d --name vllm-qwen4b --gpus all --shm-size=2g -v D:/models/qwen3_Mem
 启动dev报数据库错误，现在来删除 Turbopack 的持久化缓存以解决问题：
 手动运行 dify\web\.next，删除这个目录
 
-
-
+------------------------------  prompt组装问题  ------------------------------
+三个：skeleton 文件（7 个固定段落）、数据库两张表（级别文案 + 类型表）、detect.txt（组装产物，但又能被手改）。
 
 -----------------------------  dify安装详细步骤  ----------------------------
 dify安装详细步骤：https://www.cnblogs.com/april-code/p/19140222

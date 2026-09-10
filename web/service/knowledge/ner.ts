@@ -281,7 +281,9 @@ export function createMemprivacyCustomType(
   ))
 }
 
-export type UpdateMemprivacyScopeTypeRequest = Partial<CreateMemprivacyCustomTypeRequest>
+export type UpdateMemprivacyScopeTypeRequest = Partial<CreateMemprivacyCustomTypeRequest> & {
+  sort_order?: number
+}
 
 export function updateMemprivacyScopeType(
   id: string,

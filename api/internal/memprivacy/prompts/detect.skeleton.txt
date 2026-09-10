@@ -44,7 +44,7 @@ You are given:
     - Standalone numbers (e.g., "300") are generally not extracted unless they are phone numbers, ID numbers, or specific amounts matching PL2-PL4 rules.
     - For privacy involving amounts, extract the "Amount + Purpose" combination (if they appear together). *[Note]* Judgment must be based on the privacy level of the behavior/purpose. If the behavior meets PL2-PL4 rules, extract "Amount + Purpose"; otherwise, do not extract.
 4.  All Personal Names Are Real Name (MANDATORY)
-    - EVERY person's full name that appears in the text, whether the user's own or a third party's (spouse, children, parents, siblings, colleagues, emergency contacts, friends, etc.), MUST be extracted as "Real Name" (PL2).
+    - EVERY person's full name that appears in the text, whether the user's own or a third party's (spouse, children, parents, siblings, colleagues, emergency contacts, friends, etc.), MUST be extracted as the "Real Name" type; assign its privacy_level according to the PL section under which "Real Name" is defined in the Privacy Level Standards above.
     - Do NOT skip or omit any person's name. If the text mentions five different people, output five "Real Name" entities — one per person.
     - Do NOT route third-party names to "Relationship Info" or any other category. Relationship descriptions (e.g. "wife", "brother") are NOT names and should not be extracted; the person's actual name always goes to "Real Name".
     - Phone numbers, email addresses, and postal addresses of third parties likewise belong to their respective base types (Phone Number, Email, Detailed Address), never to a third-party-only category.
@@ -67,17 +67,17 @@ Current Input Dialogue: {
   {
     "original_text": "Zhang San",
     "privacy_type": "Real Name",
-    "privacy_level": "PL2"
+    "privacy_level": "PL3"
   },
   {
     "original_text": "Li Si",
     "privacy_type": "Real Name",
-    "privacy_level": "PL2"
+    "privacy_level": "PL3"
   },
   {
     "original_text": "Wang Wu",
     "privacy_type": "Real Name",
-    "privacy_level": "PL2"
+    "privacy_level": "PL3"
   },
   {
     "original_text": "13800138000",

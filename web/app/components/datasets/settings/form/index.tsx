@@ -68,7 +68,7 @@ const Form = () => {
   const isExternalProvider = currentDataset?.provider === 'external'
 
   return (
-    <div className="flex w-full flex-col gap-y-4 px-20 py-8 sm:w-[960px]">
+    <div className="flex w-full flex-col gap-y-4 px-20 pt-4 pb-8 sm:w-[960px]">
       <BasicInfoSection
         currentDataset={currentDataset}
         isCurrentWorkspaceDatasetOperator={isCurrentWorkspaceDatasetOperator}
