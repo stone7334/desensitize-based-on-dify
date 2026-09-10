@@ -320,6 +320,30 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     }
   }, [t, startSavePolling, resetSaveState])
 
+  /** Detect-and-save for ONE segment (single-chunk re-detect from the card icon). */
+  const runSegmentDetectionAndSave = useCallback(async (
+    datasetId: string,
+    documentId: string,
+    segmentId: string,
+  ) => {
+    if (isSavingRef.current)
+      return
+    isSavingRef.current = true
+    setIsSaving(true)
+    setSaveProgressCurrent(0)
+    setSaveProgressTotal(0)
+    try {
+      const { task } = await startDocumentDetectionTask(datasetId, documentId, { segmentIds: [segmentId] })
+      if (!task || !task.id)
+        throw new Error('Failed to start detection task')
+      startSavePolling(datasetId, documentId, task.id)
+    }
+    catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : t('metadata.sensitiveDetection.saveError', { ns: 'dataset' }))
+      resetSaveState()
+    }
+  }, [t, startSavePolling, resetSaveState])
+
   /**
    * Reattach to an in-flight background detect-and-save task for this
    * document (called on panel mount).  When the latest kind=1 task is still
@@ -372,6 +396,7 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     setTargetEntity,
     runDetection,
     runDetectionAndSave,
+    runSegmentDetectionAndSave,
     resumeDocumentDetection,
     fetchAllEntities,
     clearDetection,

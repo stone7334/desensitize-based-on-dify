@@ -11,7 +11,7 @@ import {
 import { cn } from '@langgenius/dify-ui/cn'
 import { Switch } from '@langgenius/dify-ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/tooltip'
-import { RiAlertLine, RiDeleteBinLine, RiEditLine } from '@remixicon/react'
+import { RiAlertLine, RiDeleteBinLine, RiEditLine, RiLoader4Line, RiSearchEyeLine } from '@remixicon/react'
 import * as React from 'react'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -25,6 +25,7 @@ import { formatNumber } from '@/utils/format'
 import { formatTime, isAfter } from '@/utils/time'
 import StatusItem from '../../../status-item'
 import { useDocumentContext } from '../../context'
+import { useSensitiveDetectionSelector } from '../../hooks/sensitive-detection-context'
 import ChildSegmentList from '../child-segment-list'
 import Dot from '../common/dot'
 import { SegmentIndexTag } from '../common/segment-index-tag'
@@ -90,6 +91,17 @@ const SegmentCard: FC<ISegmentCardProps> = ({
   const [showModal, setShowModal] = useState(false)
   const docForm = useDocumentContext(s => s.docForm)
   const parentMode = useDocumentContext(s => s.parentMode)
+  const datasetId = useDocumentContext(s => s.datasetId)
+  const documentId = useDocumentContext(s => s.documentId)
+  const runSegmentDetectionAndSave = useSensitiveDetectionSelector(s => s.runSegmentDetectionAndSave)
+  const isSavingDetection = useSensitiveDetectionSelector(s => s.isSaving)
+
+  const handleDetectSegment = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (!datasetId || !documentId || isSavingDetection)
+      return
+    void runSegmentDetectionAndSave(datasetId, documentId, id)
+  }, [datasetId, documentId, id, isSavingDetection, runSegmentDetectionAndSave])
 
   const isGeneralMode = useMemo(() => {
     return docForm === ChunkingMode.text
@@ -242,6 +254,33 @@ const SegmentCard: FC<ISegmentCardProps> = ({
                     >
                       {!archived && (
                         <>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={(
+                                <button
+                                  type="button"
+                                  aria-label={t('segment.detectSensitive', { ns: 'datasetDocuments' })}
+                                  disabled={isSavingDetection}
+                                  className={cn(
+                                    'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-lg border-none bg-transparent p-0 hover:bg-state-base-hover',
+                                    isSavingDetection && 'cursor-not-allowed opacity-60',
+                                  )}
+                                  onClick={handleDetectSegment}
+                                >
+                                  {isSavingDetection
+                                    ? (
+                                        <RiLoader4Line className="size-4 animate-spin text-text-tertiary" aria-hidden="true" />
+                                      )
+                                    : (
+                                        <RiSearchEyeLine className="size-4 text-text-tertiary" aria-hidden="true" />
+                                      )}
+                                </button>
+                              )}
+                            />
+                            <TooltipContent className="system-xs-medium text-text-secondary">
+                              {t('segment.detectSensitive', { ns: 'datasetDocuments' })}
+                            </TooltipContent>
+                          </Tooltip>
                           <Tooltip>
                             <TooltipTrigger
                               render={(

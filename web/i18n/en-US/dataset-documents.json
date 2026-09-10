@@ -447,6 +447,7 @@
   "segment.contentPlaceholder": "Add content here",
   "segment.dateTimeFormat": "MM/DD/YYYY HH:mm",
   "segment.delete": "Delete this chunk ?",
+  "segment.detectSensitive": "Detect this chunk",
   "segment.editChildChunk": "Edit Child Chunk",
   "segment.editChunk": "Edit Chunk",
   "segment.editParentChunk": "Edit Parent Chunk",

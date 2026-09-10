@@ -212,6 +212,8 @@ export type MpScopeType = {
    *  checkbox/edit/delete disabled, forced off at save time.
    */
   ui_disabled?: boolean
+  /** Same-level display order (smaller = earlier); ties broken by code. */
+  sort_order?: number
 }
 
 export type MpPromptLevel = {

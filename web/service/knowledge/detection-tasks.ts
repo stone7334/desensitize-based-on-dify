@@ -186,10 +186,14 @@ export type DocumentDetectionTaskResponse = {
 export function startDocumentDetectionTask(
   datasetId: string,
   documentId: string,
+  options?: { segmentIds?: string[] },
 ): Promise<DocumentDetectionTaskResponse> {
+  const segmentIds = options?.segmentIds
   return post<DocumentDetectionTaskResponse>(
     `/datasets/${datasetId}/documents/${documentId}/detection-task`,
-    { body: {} },
+    {
+      body: segmentIds?.length ? { segment_ids: segmentIds } : {},
+    },
   )
 }
 

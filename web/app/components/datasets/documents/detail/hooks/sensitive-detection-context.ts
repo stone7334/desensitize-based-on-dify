@@ -69,6 +69,8 @@ export type SensitiveDetectionContextValue = {
   runDetection: () => Promise<void>
   /** Detect sensitive info across ALL document segments and persist annotated content to DB */
   runDetectionAndSave: (datasetId: string, documentId: string) => Promise<void>
+  /** Detect sensitive info for ONE segment (single-chunk re-detect) and persist to DB */
+  runSegmentDetectionAndSave: (datasetId: string, documentId: string, segmentId: string) => Promise<void>
   /**
    * Reattach to an in-flight background detect-and-save (Celery) task for this
    * document on mount, so the progress indicator resumes after refresh /
@@ -101,6 +103,7 @@ export const SensitiveDetectionContext = createContext<SensitiveDetectionContext
   setTargetEntity: () => {},
   runDetection: async () => {},
   runDetectionAndSave: async () => {},
+  runSegmentDetectionAndSave: async () => {},
   resumeDocumentDetection: async () => {},
   fetchAllEntities: async () => {},
   clearDetection: () => {},

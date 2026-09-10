@@ -447,6 +447,7 @@
   "segment.contentPlaceholder": "在这里添加内容",
   "segment.dateTimeFormat": "YYYY/MM/DD HH:mm",
   "segment.delete": "删除这个分段？",
+  "segment.detectSensitive": "检测此分段",
   "segment.editChildChunk": "编辑子分段",
   "segment.editChunk": "编辑分段",
   "segment.editParentChunk": "编辑父分段",

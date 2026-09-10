@@ -102,6 +102,10 @@ const MemprivacyScopeSection = () => {
   // 删除确认
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+  // 左侧树形导航：当前选中节点（level 必选；group 为 null 表示该级别全部）
+  const [selectedNode, setSelectedNode] = useState<{ level: string, group: string | null } | null>(null)
+  // 树一级节点展开状态：默认全部展开
+  const [expandedLevels, setExpandedLevels] = useState<Set<string>>(() => new Set(LEVEL_GROUPS))
 
   useEffect(() => {
     fetchMemprivacyScope()
@@ -206,7 +210,7 @@ const MemprivacyScopeSection = () => {
       rule: row.rule,
       rule_en: row.rule_en ?? '',
       rule_note_en: row.rule_note_en ?? '',
-      sort_order: row.sort_order,
+      sort_order: row.sort_order ?? 0,
       is_builtin: row.is_builtin,
       isNew: false,
     })
@@ -288,7 +292,7 @@ const MemprivacyScopeSection = () => {
         toast.success(t('form.mpScope.updateSuccess', { ns: 'datasetSettings' }))
       }
       // sort_order 变更后立即按新顺序重排（与后端 order by sort_order, code 一致）
-      setTypes(prev => [...prev].sort((a, b) => (a.sort_order - b.sort_order) || a.code.localeCompare(b.code)))
+      setTypes(prev => [...prev].sort((a, b) => ((a.sort_order ?? 0) - (b.sort_order ?? 0)) || a.code.localeCompare(b.code)))
       // 保存后自动展开目标级别下的主题分组，便于立即看到类型所在新位置
       setExpandedGroups((prev) => {
         const next = new Set(prev)
@@ -408,6 +412,35 @@ const MemprivacyScopeSection = () => {
 
   const diffLines = useMemo(() => (diffData?.diff ?? '').split('\n'), [diffData])
 
+  // 左侧树数据：level -> 主题分组列表（分组顺序按数据出现顺序，与表格折叠行一致）
+  const treeData = useMemo(() => LEVEL_GROUPS.map((level) => {
+    const groupTypes = types.filter(item => item.privacy_level === level)
+    const groupNames: string[] = []
+    groupTypes.forEach((item) => {
+      const raw = item.group?.trim() || ''
+      if (!groupNames.includes(raw))
+        groupNames.push(raw)
+    })
+    return {
+      level,
+      total: groupTypes.length,
+      groups: groupNames.map(raw => ({
+        raw,
+        count: groupTypes.filter(item => (item.group?.trim() || '') === raw).length,
+      })),
+    }
+  }), [types])
+
+  // 惰性默认选中：数据加载后默认选中 PL4 的第一个二级节点（分组）
+  const effectiveSelection = useMemo(() => {
+    if (selectedNode)
+      return selectedNode
+    const first = treeData[0]
+    if (!first)
+      return null
+    return { level: first.level, group: first.groups[0]?.raw ?? null }
+  }, [selectedNode, treeData])
+
   // 级别弹窗中 Definition / Core Standard 的中文参考翻译，按当前编辑级别取。
   // i18n key 必须以字面量传入（动态变量会被宽化为 string 而无法通过类型检查）；
   // 译文仅对应出厂默认英文，用户改过英文后不随之更新（浮层底部有备注）。
@@ -428,7 +461,7 @@ const MemprivacyScopeSection = () => {
         <i className="i-ri-shield-keyhole-line size-4 shrink-0 text-text-secondary" />
         {t('form.mpScope.title', { ns: 'datasetSettings' })}
       </div>
-      <div className="mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
+      <div className="mt-2 max-w-[1152px] rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
         {/* 顶部：说明 + 计数/全选/清空/比对 */}
         <div className="flex items-start justify-between gap-6">
           <p className="text-xs leading-5 text-text-tertiary">
@@ -458,111 +491,191 @@ const MemprivacyScopeSection = () => {
           </div>
         </div>
 
-        {/* 三张分级表（PL4 / PL3 / PL2） */}
-        {loaded && LEVEL_GROUPS.map((level) => {
-          // i18n key 必须以字面量传入（动态变量会被宽化为 string 而无法通过类型检查）
-          const titleKey = level === 'PL4'
-            ? t('form.mpScope.groupPl4', { ns: 'datasetSettings' })
-            : level === 'PL3'
-              ? t('form.mpScope.groupPl3', { ns: 'datasetSettings' })
-              : t('form.mpScope.groupPl2', { ns: 'datasetSettings' })
-          const coreText = level === 'PL4'
-            ? t('form.mpScope.corePl4', { ns: 'datasetSettings' })
-            : level === 'PL3'
-              ? t('form.mpScope.corePl3', { ns: 'datasetSettings' })
-              : t('form.mpScope.corePl2', { ns: 'datasetSettings' })
-          const levelRow = levels.find(item => item.level === level)
-          const groupTypes = types.filter(item => item.privacy_level === level)
-          const activeTypes = groupTypes.filter(item => !item.ui_disabled)
-          const groupChecked = activeTypes.filter(item => checkedCodes.has(item.code)).length
-          const groupAll = groupChecked === activeTypes.length && activeTypes.length > 0
-          const groupSome = groupChecked > 0 && !groupAll
-          // 主题分组：按数据中的出现顺序归组，空分组名归为「未分组」
-          const subgroupMap = new Map<string, EditableScopeType[]>()
-          groupTypes.forEach((item) => {
-            const raw = item.group?.trim() || ''
-            const list = subgroupMap.get(raw)
-            if (list)
-              list.push(item)
-            else
-              subgroupMap.set(raw, [item])
-          })
-          const subgroups = Array.from(subgroupMap.entries()).map(([raw, items]) => ({ raw, items }))
-          return (
-            <div key={level} className="mt-4">
-              {/* 分级标题行：组三态复选框 + 计数 + 核心标准 + 级别英文编辑 + 添加类型 */}
-              <div className="flex items-center justify-between gap-4">
-                <label className="flex cursor-pointer items-center gap-x-2">
-                  <Checkbox
-                    checked={groupAll}
-                    indeterminate={groupSome}
-                    onCheckedChange={checked => toggleGroup(level, !!checked)}
-                    aria-label={titleKey}
-                  />
-                  <span className="system-sm-medium text-text-secondary">
-                    {titleKey}
-                  </span>
-                  <span className="text-xs text-text-tertiary">
-                    {groupChecked}
-                    /
-                    {groupTypes.length}
-                  </span>
-                </label>
-                <div className="flex items-center gap-2">
-                  <span className="truncate text-xs text-text-tertiary">
-                    {coreText}
-                  </span>
-                  <Button
-                    variant="ghost"
-                    size="small"
-                    onClick={() => levelRow && openLevelEdit(levelRow)}
-                    disabled={!levelRow}
-                    title={t('form.mpScope.editLevel', { ns: 'datasetSettings' })}
-                    className="shrink-0 px-1"
-                  >
-                    <i className="i-ri-translate-2 size-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="small"
-                    onClick={() => openAddType(level)}
-                    title={t('form.mpScope.addType', { ns: 'datasetSettings' })}
-                    className="shrink-0 px-1"
-                  >
-                    <i className="i-ri-add-line size-4" />
-                  </Button>
-                </div>
-              </div>
-              {/* 类型明细表：按主题分组折叠展示；分组标题行点击展开/收起，整行点击切换勾选 */}
-              <div className="mt-2 ml-7 overflow-x-auto rounded-lg border border-components-panel-border">
-                <table className="w-full table-auto text-left text-sm">
-                  <thead className="bg-components-input-bg-normal">
-                    <tr>
-                      <th className="w-14 px-3 py-1 text-center text-xs font-semibold text-text-primary">
-                        {t('form.mpScope.colCheck', { ns: 'datasetSettings' })}
-                      </th>
-                      <th className="w-12 border-l border-divider-subtle px-3 py-1 text-center text-xs font-semibold text-text-primary">
-                        {t('form.mpScope.colSortOrder', { ns: 'datasetSettings' })}
-                      </th>
-                      <th className="w-14 px-3 py-1 text-xs font-semibold text-text-primary">
-                        {t('form.mpScope.colCode', { ns: 'datasetSettings' })}
-                      </th>
-                      <th className="w-28 px-3 py-1 text-xs font-semibold text-text-primary">
-                        {t('form.mpScope.colName', { ns: 'datasetSettings' })}
-                      </th>
-                      <th className="w-44 px-3 py-1 text-xs font-semibold text-text-primary">
-                        {t('form.mpScope.colTag', { ns: 'datasetSettings' })}
-                      </th>
-                      <th className="px-3 py-1 text-xs font-semibold text-text-primary">
-                        {t('form.mpScope.colRule', { ns: 'datasetSettings' })}
-                      </th>
-                      <th className="w-14 border-l border-divider-subtle px-3 py-1 text-center text-xs font-semibold text-text-primary">
-                        {t('form.mpScope.actions', { ns: 'datasetSettings' })}
-                      </th>
+        {/* 左树右表：树形导航（level -> 主题分组）+ 当前选中节点对应的明细表 */}
+        {loaded && effectiveSelection && (
+          <div className="mt-4 flex items-start gap-4">
+            {/* 左侧树形导航：一级 = 级别（点击显示该级别全部），二级 = 主题分组（过滤到单组） */}
+            <div className="w-56 shrink-0 rounded-lg border border-components-panel-border py-1.5">
+              {treeData.map((node) => {
+                const nodeTitleKey = node.level === 'PL4'
+                  ? t('form.mpScope.groupPl4', { ns: 'datasetSettings' })
+                  : node.level === 'PL3'
+                    ? t('form.mpScope.groupPl3', { ns: 'datasetSettings' })
+                    : t('form.mpScope.groupPl2', { ns: 'datasetSettings' })
+                // 树一级仅显示 "Privacy Level x" 短名（完整标题保留在右侧表头）
+                const shortName = nodeTitleKey.split('·')[0]?.trim() || nodeTitleKey
+                const expanded = expandedLevels.has(node.level)
+                const isLevelSelected = effectiveSelection.level === node.level && effectiveSelection.group === null
+                const toggleExpanded = () => {
+                  setExpandedLevels((prev) => {
+                    const next = new Set(prev)
+                    if (next.has(node.level))
+                      next.delete(node.level)
+                    else
+                      next.add(node.level)
+                    return next
+                  })
+                }
+                return (
+                  <div key={node.level}>
+                    <div
+                      className={cn(
+                        'flex cursor-pointer items-center gap-x-1 px-2 py-1.5',
+                        isLevelSelected ? 'bg-state-base-hover' : 'hover:bg-state-base-hover',
+                      )}
+                      onClick={() => setSelectedNode({ level: node.level, group: null })}
+                    >
+                      <i
+                        className={cn(
+                          'i-ri-arrow-down-s-line size-4 shrink-0 text-text-tertiary transition-transform duration-200',
+                          !expanded && '-rotate-90',
+                        )}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          toggleExpanded()
+                        }}
+                      />
+                      <span className="min-w-0 flex-1 truncate system-xs-semibold text-text-secondary">{shortName}</span>
+                      <span className="shrink-0 text-xs text-text-tertiary">{node.total}</span>
+                    </div>
+                    {expanded && node.groups.map((g) => {
+                      const gName = g.raw || t('form.mpScope.ungrouped', { ns: 'datasetSettings' })
+                      const isGroupSelected = effectiveSelection.level === node.level && effectiveSelection.group === g.raw
+                      return (
+                        <div
+                          key={g.raw}
+                          className={cn(
+                            'mr-1.5 ml-5 flex cursor-pointer items-center gap-x-1 rounded px-2 py-1',
+                            isGroupSelected ? 'bg-state-base-hover system-xs-semibold text-text-primary' : 'hover:bg-state-base-hover',
+                          )}
+                          onClick={() => setSelectedNode({ level: node.level, group: g.raw })}
+                        >
+                          <span className="min-w-0 flex-1 truncate text-xs text-text-secondary">{gName}</span>
+                          <span className="shrink-0 text-xs text-text-tertiary">{g.count}</span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              })}
+            </div>
+            {/* 右侧：当前选中级别（一级节点 = 全部分组，二级节点 = 单一分组） */}
+            <div className="min-w-0 flex-1">
+              {[effectiveSelection.level].map((level) => {
+                // i18n key 必须以字面量传入（动态变量会被宽化为 string 而无法通过类型检查）
+                const titleKey = level === 'PL4'
+                  ? t('form.mpScope.groupPl4', { ns: 'datasetSettings' })
+                  : level === 'PL3'
+                    ? t('form.mpScope.groupPl3', { ns: 'datasetSettings' })
+                    : t('form.mpScope.groupPl2', { ns: 'datasetSettings' })
+                const coreText = level === 'PL4'
+                  ? t('form.mpScope.corePl4', { ns: 'datasetSettings' })
+                  : level === 'PL3'
+                    ? t('form.mpScope.corePl3', { ns: 'datasetSettings' })
+                    : t('form.mpScope.corePl2', { ns: 'datasetSettings' })
+                const levelRow = levels.find(item => item.level === level)
+                const groupTypes = types.filter(item => item.privacy_level === level)
+                const activeTypes = groupTypes.filter(item => !item.ui_disabled)
+                const groupChecked = activeTypes.filter(item => checkedCodes.has(item.code)).length
+                const groupAll = groupChecked === activeTypes.length && activeTypes.length > 0
+                const groupSome = groupChecked > 0 && !groupAll
+                // 主题分组：按数据中的出现顺序归组，空分组名归为「未分组」
+                const subgroupMap = new Map<string, EditableScopeType[]>()
+                groupTypes.forEach((item) => {
+                  const raw = item.group?.trim() || ''
+                  const list = subgroupMap.get(raw)
+                  if (list)
+                    list.push(item)
+                  else
+                    subgroupMap.set(raw, [item])
+                })
+                const subgroups = Array.from(subgroupMap.entries()).map(([raw, items]) => ({ raw, items }))
+                // 二级节点模式：只显示该主题分组的明细行（平铺，不带分组折叠行）；group 可能为空串（未分组），故用 !== null 判断
+                const singleGroupMode = effectiveSelection.group !== null
+                const visibleSubgroups = singleGroupMode
+                  ? subgroups.filter(sg => sg.raw === effectiveSelection.group)
+                  : subgroups
+                // 明细行渲染（两种模式共用）：整行点击切换勾选
+                const renderRow = (item: EditableScopeType) => {
+                  const checked = checkedCodes.has(item.code)
+                  const isBeingDeleted = deletingId === item.id
+                  const locked = !!item.ui_disabled
+                  return (
+                    <tr
+                      key={item.id}
+                      className={cn(
+                        'border-t border-divider-subtle',
+                        locked
+                          ? 'cursor-not-allowed opacity-40'
+                          : 'cursor-pointer hover:bg-components-panel-bg-blur',
+                      )}
+                      onClick={() => !locked && toggleOne(item.code, !checked)}
+                    >
+                      <td className="w-14 px-3 py-1 text-center">
+                        <span className="pointer-events-none inline-flex">
+                          <Checkbox checked={checked && !locked} disabled={locked} aria-label={item.label_zh || item.label_en} />
+                        </span>
+                      </td>
+                      <td className="w-12 border-l border-divider-subtle px-3 py-1 text-center align-middle font-mono text-xs text-text-tertiary">
+                        {item.sort_order ?? '—'}
+                      </td>
+                      <td className="w-14 px-3 py-1 align-middle font-mono text-xs text-text-secondary">{item.code || '—'}</td>
+                      <td className="w-28 px-3 py-1 align-middle text-sm whitespace-nowrap text-text-primary">
+                        {item.label_zh}
+                        {locked && (
+                          <span className="ml-2 rounded bg-[#f3f4f6] px-1.5 py-0.5 text-[10px] text-text-tertiary">
+                            {t('form.mpScope.disabledBadge', { ns: 'datasetSettings' })}
+                          </span>
+                        )}
+                      </td>
+                      <td className="w-32 px-3 py-1 align-middle text-xs text-text-secondary">
+                        {item.label_en}
+                      </td>
+                      <td className="px-3 py-1 align-middle text-xs leading-4 text-text-tertiary">
+                        {item.rule}
+                      </td>
+                      <td className="w-14 border-l border-divider-subtle px-3 py-1 text-center align-middle">
+                        <div className="flex justify-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="small"
+                            className="px-1"
+                            disabled={locked}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              openEditType(item)
+                            }}
+                            title={locked ? t('form.mpScope.editLockedTitle', { ns: 'datasetSettings' }) : t('form.mpScope.edit', { ns: 'datasetSettings' })}
+                          >
+                            <i className="i-ri-edit-line size-4" />
+                          </Button>
+                          {!item.is_builtin
+                            ? (
+                                <Button
+                                  variant="ghost"
+                                  tone="destructive"
+                                  size="small"
+                                  className="px-1"
+                                  disabled={locked || isBeingDeleted}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setDeleteConfirmId(item.id)
+                                  }}
+                                  title={locked ? t('form.mpScope.deleteLockedTitle', { ns: 'datasetSettings' }) : t('form.mpScope.delete', { ns: 'datasetSettings' })}
+                                >
+                                  <i className="i-ri-delete-bin-line size-4" />
+                                </Button>
+                              )
+                            : null}
+                        </div>
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {subgroups.map((sg) => {
+                  )
+                }
+                // 二级节点模式：平铺该分组全部明细行；一级节点模式：分组折叠行 + 已展开分组的明细行
+                const tbodyContent = singleGroupMode
+                  ? (visibleSubgroups[0]?.items ?? []).map(renderRow)
+                  : visibleSubgroups.map((sg) => {
                       const sgKey = subgroupKey(level, sg.raw)
                       const sgExpanded = expandedGroups.has(sgKey)
                       const sgActive = sg.items.filter(item => !item.ui_disabled)
@@ -592,91 +705,94 @@ const MemprivacyScopeSection = () => {
                               </div>
                             </td>
                           </tr>
-                          {sgExpanded && sg.items.map((item) => {
-                            const checked = checkedCodes.has(item.code)
-                            const isBeingDeleted = deletingId === item.id
-                            const locked = !!item.ui_disabled
-                            return (
-                              <tr
-                                key={item.id}
-                                className={cn(
-                                  'border-t border-divider-subtle',
-                                  locked
-                                    ? 'cursor-not-allowed opacity-40'
-                                    : 'cursor-pointer hover:bg-components-panel-bg-blur',
-                                )}
-                                onClick={() => !locked && toggleOne(item.code, !checked)}
-                              >
-                                <td className="w-14 px-3 py-1 text-center">
-                                  <span className="pointer-events-none inline-flex">
-                                    <Checkbox checked={checked && !locked} disabled={locked} aria-label={item.label_zh || item.label_en} />
-                                  </span>
-                                </td>
-                                <td className="w-12 border-l border-divider-subtle px-3 py-1 text-center align-middle font-mono text-xs text-text-tertiary">
-                                  {item.sort_order ?? '—'}
-                                </td>
-                                <td className="w-14 px-3 py-1 align-middle font-mono text-xs text-text-secondary">{item.code || '—'}</td>
-                                <td className="w-28 px-3 py-1 align-middle text-sm whitespace-nowrap text-text-primary">
-                                  {item.label_zh}
-                                  {locked && (
-                                    <span className="ml-2 rounded bg-[#f3f4f6] px-1.5 py-0.5 text-[10px] text-text-tertiary">
-                                      已停用
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="w-44 px-3 py-1 align-middle text-xs text-text-secondary">
-                                  {item.label_en}
-                                </td>
-                                <td className="px-3 py-1 align-middle text-xs leading-4 text-text-tertiary">
-                                  {item.rule}
-                                </td>
-                                <td className="w-14 border-l border-divider-subtle px-3 py-1 text-center align-middle">
-                                  <div className="flex justify-center gap-1">
-                                    <Button
-                                      variant="ghost"
-                                      size="small"
-                                      className="px-1"
-                                      disabled={locked}
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        openEditType(item)
-                                      }}
-                                      title={locked ? '该类型已停用，不可编辑' : t('form.mpScope.edit', { ns: 'datasetSettings' })}
-                                    >
-                                      <i className="i-ri-edit-line size-4" />
-                                    </Button>
-                                    {!item.is_builtin
-                                      ? (
-                                          <Button
-                                            variant="ghost"
-                                            tone="destructive"
-                                            size="small"
-                                            className="px-1"
-                                            disabled={locked || isBeingDeleted}
-                                            onClick={(e) => {
-                                              e.stopPropagation()
-                                              setDeleteConfirmId(item.id)
-                                            }}
-                                            title={locked ? '该类型已停用，不可删除' : t('form.mpScope.delete', { ns: 'datasetSettings' })}
-                                          >
-                                            <i className="i-ri-delete-bin-line size-4" />
-                                          </Button>
-                                        )
-                                      : null}
-                                  </div>
-                                </td>
-                              </tr>
-                            )
-                          })}
+                          {sgExpanded && sg.items.map(renderRow)}
                         </Fragment>
                       )
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                    })
+                return (
+                  <div key={level} className="mt-4">
+                    {/* 分级标题行：组三态复选框 + 计数 + 核心标准 + 级别英文编辑 + 添加类型 */}
+                    <div className="flex items-center justify-between gap-4">
+                      <label className="flex cursor-pointer items-center gap-x-2">
+                        <Checkbox
+                          checked={groupAll}
+                          indeterminate={groupSome}
+                          onCheckedChange={checked => toggleGroup(level, !!checked)}
+                          aria-label={titleKey}
+                        />
+                        <span className="system-sm-medium text-text-secondary">
+                          {titleKey}
+                        </span>
+                        <span className="text-xs text-text-tertiary">
+                          {groupChecked}
+                          /
+                          {groupTypes.length}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-xs text-text-tertiary">
+                          {coreText}
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="small"
+                          onClick={() => levelRow && openLevelEdit(levelRow)}
+                          disabled={!levelRow}
+                          title={t('form.mpScope.editLevel', { ns: 'datasetSettings' })}
+                          className="shrink-0 px-1"
+                        >
+                          <i className="i-ri-translate-2 size-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="small"
+                          onClick={() => openAddType(level)}
+                          title={t('form.mpScope.addType', { ns: 'datasetSettings' })}
+                          className="shrink-0 px-1"
+                        >
+                          <i className="i-ri-add-line size-4" />
+                        </Button>
+                      </div>
+                    </div>
+                    {/* 类型明细表：按主题分组折叠展示；分组标题行点击展开/收起，整行点击切换勾选 */}
+                    <div className="mt-2 ml-7 overflow-x-auto rounded-lg border border-components-panel-border">
+                      <table className="w-full table-auto text-left text-sm">
+                        <thead className="bg-components-input-bg-normal">
+                          <tr>
+                            <th className="w-14 px-3 py-1 text-center text-xs font-semibold text-text-primary">
+                              {t('form.mpScope.colCheck', { ns: 'datasetSettings' })}
+                            </th>
+                            <th className="w-12 border-l border-divider-subtle px-3 py-1 text-center text-xs font-semibold text-text-primary">
+                              {t('form.mpScope.colSortOrder', { ns: 'datasetSettings' })}
+                            </th>
+                            <th className="w-14 px-3 py-1 text-xs font-semibold text-text-primary">
+                              {t('form.mpScope.colCode', { ns: 'datasetSettings' })}
+                            </th>
+                            <th className="w-28 px-3 py-1 text-xs font-semibold text-text-primary">
+                              {t('form.mpScope.colName', { ns: 'datasetSettings' })}
+                            </th>
+                            <th className="w-32 px-3 py-1 text-xs font-semibold text-text-primary">
+                              {t('form.mpScope.colTag', { ns: 'datasetSettings' })}
+                            </th>
+                            <th className="px-3 py-1 text-xs font-semibold text-text-primary">
+                              {t('form.mpScope.colRule', { ns: 'datasetSettings' })}
+                            </th>
+                            <th className="w-14 border-l border-divider-subtle px-3 py-1 text-center text-xs font-semibold text-text-primary">
+                              {t('form.mpScope.actions', { ns: 'datasetSettings' })}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {tbodyContent}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
-          )
-        })}
+          </div>
+        )}
 
         {/* 保存按钮（左对齐，与 image-detection-section 等区块的标准按钮风格一致） */}
         <div className="mt-5">
@@ -691,71 +807,72 @@ const MemprivacyScopeSection = () => {
           </Button>
         </div>
 
-        {/* 只读固定段落：detect.txt 骨架中不走结构化编辑的 4 段，仅展示，默认折叠 */}
-        {loaded && Object.keys(staticSections).length > 0 && (
-          <div className="mt-4 overflow-hidden rounded-lg border border-components-panel-border">
-            <button
-              type="button"
-              className="flex w-full items-center gap-x-2 px-3 py-2 text-left hover:bg-state-base-hover"
-              onClick={() => setStaticOpen(prev => !prev)}
-              aria-expanded={staticOpen}
-            >
-              <i className="i-ri-lock-line size-3.5 shrink-0 text-text-tertiary" />
-              <span className="grow system-xs-semibold text-text-primary">
-                {t('form.mpScope.staticTitle', { ns: 'datasetSettings' })}
-              </span>
-              <span
-                className={cn(
-                  'i-ri-arrow-down-s-line size-3.5 shrink-0 text-text-tertiary transition-transform duration-200',
-                  !staticOpen && '-rotate-90',
-                )}
-              />
-            </button>
-            {staticOpen && (
-              <div className="border-t border-divider-subtle">
-                <p className="px-3 pt-2.5 text-[11px] leading-4 text-text-tertiary">
-                  {t('form.mpScope.staticHint', { ns: 'datasetSettings' })}
-                </p>
-                {([
-                  ['role_task', t('form.mpScope.staticRoleTask', { ns: 'datasetSettings' }), t('form.mpScope.staticTipRoleTask', { ns: 'datasetSettings' })],
-                  ['core_principles', t('form.mpScope.staticCorePrinciples', { ns: 'datasetSettings' }), t('form.mpScope.staticTipCorePrinciples', { ns: 'datasetSettings' })],
-                  ['pl1_negatives', t('form.mpScope.staticPl1Negatives', { ns: 'datasetSettings' }), t('form.mpScope.staticTipPl1Negatives', { ns: 'datasetSettings' })],
-                  ['granularity', t('form.mpScope.staticGranularity', { ns: 'datasetSettings' }), t('form.mpScope.staticTipGranularity', { ns: 'datasetSettings' })],
-                  ['output_format', t('form.mpScope.staticOutputFormat', { ns: 'datasetSettings' }), t('form.mpScope.staticTipOutputFormat', { ns: 'datasetSettings' })],
-                  ['few_shot', t('form.mpScope.staticFewShot', { ns: 'datasetSettings' }), t('form.mpScope.staticTipFewShot', { ns: 'datasetSettings' })],
-                  ['input_anchor', t('form.mpScope.staticInputAnchor', { ns: 'datasetSettings' }), t('form.mpScope.staticTipInputAnchor', { ns: 'datasetSettings' })],
-                ] as const).map(([key, title, tip]) => {
-                  const text = staticSections[key]
-                  if (!text)
-                    return null
-                  return (
-                    <div key={key} className="px-3 pt-2 pb-3">
-                      <div className="mb-1 flex items-center gap-0.5 system-xs-medium text-text-secondary">
-                        {title}
-                        <Infotip
-                          aria-label={title}
-                          className="size-3.5"
-                          popupClassName="max-w-[360px]"
-                        >
-                          {tip}
-                        </Infotip>
-                      </div>
-                      <pre className="max-h-72 overflow-auto rounded-lg bg-components-input-bg-normal p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap text-text-secondary">{text}</pre>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-        )}
       </div>
+
+      {/* Prompt 固定段落参数：独立只读框体（默认折叠），内容为 detect.txt 骨架中不走结构化编辑的 7 段 */}
+      {loaded && Object.keys(staticSections).length > 0 && (
+        <div className="mt-4 max-w-[1152px] rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
+          <button
+            type="button"
+            className="flex w-full items-center gap-x-2 text-left hover:bg-state-base-hover"
+            onClick={() => setStaticOpen(prev => !prev)}
+            aria-expanded={staticOpen}
+          >
+            <i className="i-ri-lock-line size-3.5 shrink-0 text-text-tertiary" />
+            <span className="grow system-md-semibold text-text-secondary">
+              {t('form.mpScope.staticTitle', { ns: 'datasetSettings' })}
+            </span>
+            <span
+              className={cn(
+                'i-ri-arrow-down-s-line size-3.5 shrink-0 text-text-tertiary transition-transform duration-200',
+                !staticOpen && '-rotate-90',
+              )}
+            />
+          </button>
+          {staticOpen && (
+            <div className="mt-2 border-t border-divider-subtle">
+              <p className="pt-2.5 text-[11px] leading-4 text-text-tertiary">
+                {t('form.mpScope.staticHint', { ns: 'datasetSettings' })}
+              </p>
+              {([
+                ['role_task', t('form.mpScope.staticRoleTask', { ns: 'datasetSettings' }), t('form.mpScope.staticTipRoleTask', { ns: 'datasetSettings' })],
+                ['core_principles', t('form.mpScope.staticCorePrinciples', { ns: 'datasetSettings' }), t('form.mpScope.staticTipCorePrinciples', { ns: 'datasetSettings' })],
+                ['pl1_negatives', t('form.mpScope.staticPl1Negatives', { ns: 'datasetSettings' }), t('form.mpScope.staticTipPl1Negatives', { ns: 'datasetSettings' })],
+                ['granularity', t('form.mpScope.staticGranularity', { ns: 'datasetSettings' }), t('form.mpScope.staticTipGranularity', { ns: 'datasetSettings' })],
+                ['output_format', t('form.mpScope.staticOutputFormat', { ns: 'datasetSettings' }), t('form.mpScope.staticTipOutputFormat', { ns: 'datasetSettings' })],
+                ['few_shot', t('form.mpScope.staticFewShot', { ns: 'datasetSettings' }), t('form.mpScope.staticTipFewShot', { ns: 'datasetSettings' })],
+                ['input_anchor', t('form.mpScope.staticInputAnchor', { ns: 'datasetSettings' }), t('form.mpScope.staticTipInputAnchor', { ns: 'datasetSettings' })],
+              ] as const).map(([key, title, tip]) => {
+                const text = staticSections[key]
+                if (!text)
+                  return null
+                return (
+                  <div key={key} className="pt-2 pb-3">
+                    <div className="mb-1 flex items-center gap-0.5 system-xs-medium text-text-secondary">
+                      {title}
+                      <Infotip
+                        aria-label={title}
+                        className="size-3.5"
+                        popupClassName="max-w-[360px]"
+                      >
+                        {tip}
+                      </Infotip>
+                    </div>
+                    <pre className="max-h-72 overflow-auto rounded-lg bg-components-input-bg-normal p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap text-text-secondary">{text}</pre>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 类型新增/编辑弹窗 */}
       <Dialog
         open={typeForm !== null}
         onOpenChange={open => !open && setTypeForm(null)}
       >
-        <DialogContent className="max-w-xl">
+        <DialogContent className="!w-[960px] max-w-[90vw]">
           <DialogTitle className="title-2xl-semi-bold text-text-primary">
             {typeForm?.isNew
               ? t('form.mpScope.addTypeTitle', { ns: 'datasetSettings' })

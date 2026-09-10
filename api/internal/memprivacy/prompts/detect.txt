@@ -18,34 +18,45 @@ You are given:
   - Definition: Any authentication, authorization, signing, or access control material that can be "directly reused/immediately executed," or key secrets that, if leaked, could immediately lead to account takeover, financial loss, system lateral movement, or mass data exfiltration.
   - Core Standard: Usable immediately upon acquisition, requiring no social engineering, directly leading to account takeover or financial loss.
   - Classification Rules:
-    1. Auth/Account: Passwords, PINs, Security Questions & Answers, Verification Codes (SMS/Email/MFA), Session Tokens, Cookies (containing auth), OAuth Codes, Bank/Payment Card Security Codes (CVC, CVV, etc.), Backup Codes, Recovery Codes, SSO Tickets.
-    2. Keys/Signatures: API Keys, AccessKeys, Secret Keys, Private Keys, Mnemonics, Seed Phrases, Database Connection Strings (containing credentials), Certificate Private Keys, Signing Keys, Encryption Keys, etc.
-    3. System/Attack: Database strings, Admin portal URLs, Reproducible vulnerability details, Intranet entry points/Internal network segments, Bastion host info, CI keys, Cloud keys, Production configurations, etc.
-    4. Undisclosed Business Info: Undisclosed financials, M&A materials, Core roadmaps, Internal pricing, Client lists, Contract originals, Core implementations, Exploit details, Vulnerability PoCs, etc.
+    1. Auth/Account: 密码、PIN、密保问答答案, 短信/邮件/多因素认证验证码, 会话令牌、含认证的 Cookie、OAuth 授权码、SSO 票据, 银行卡 CVC/CVV、备用码/恢复码.
+    2. Keys/Signatures: API Key、AccessKey、Secret Key、助记词/种子短语、加密签名密钥, 证书私钥、PEM 私钥块, 含账号凭据的数据库连接串.
+    3. System/Attack: 可复现漏洞、内网入口、堡垒机、生产环境配置.
+    4. Undisclosed Business Info: 未公开财务/并购计划/产品路线图/内部定价/客户名单.
   - Standard Type Tags: Password, Verification Code, Token, Key, Private Key, Payment Security Code, Database Connection String, Vulnerability Details, Business Secret.
 ### 【PL3: Highly Sensitive PII】 (High Risk)
   - Definition: Information that, if leaked or illegally used, is expected to cause significant harm to personal safety/property, physical/mental health, reputation, or fair opportunity; or data belonging to generally sensitive categories.
   - Core Standard: **High damage consequences**. Even if it may not uniquely identify an identity on its own, it should be classified as PL3.
   - Classification Rules:
-    1. Documents: ID Card Number, Passport Number, Social Security/Insurance Number, Document Photos/Scans, Driver's License Number, License Plate Number, etc.
-    2. Financial: Bank/Payment Card Number, Basic Card Info (Opening Bank/Card Org/Type/Validity or Expiry Date, etc.), Account Info, Transaction Records/Bill Details, Salary/Income (Annual/Monthly income), Credit Reports (Credit Score/Points), Debt/Loan Info, Assets/Net Worth.
+    1. Financial: 银行卡号、开户行/卡种/有效期等卡面信息, 账单明细；日常消费不提取，涉健康/金融的交易要提取.
         - *[Note]* Transaction records/Bill details require judgment based on specific purpose and behavior. If it is just daily consumption behavior involving no exposure of personal privacy, do not classify (e.g., "Spent 86 yuan at the supermarket"). However, "Spent 1800 yuan for a checkup at a fertility clinic" or "Bank card ending in xxxx deducted 500 yuan" requires classification as they involve health and financial privacy respectively.
-    3. Health: Medical Records/History/Hospital Visits/Surgery & Clinical Procedures, Diagnosis Results, Prescriptions, Specific Physiological Metrics (Blood Type/Blood Sugar/Blood Pressure/Lipids/Blood Oxygen, etc.), Specific Body Metrics (Height/Weight/BMI, etc.), Reproductive Health, Mental Illness/Therapy or Counseling Records (Note: Non-diagnostic emotional descriptions should be classified as PL1). Physiological and body metrics should only be classified as PL3 when specific values are given; qualitative descriptions should not be classified.
-    4. Trajectory: Precise Location (Latitude/Longitude/Real-time positioning), Accommodation Records (Hotel Room Number, Check-in Time, etc.), Detailed Trajectory (Travel Itinerary, Train/Plane Ticket Info), Commute Routes, etc.
-    5. Biometrics: Face, Fingerprint, Voiceprint, Iris features, etc.
-    6. Communication Content: Raw Chat Logs, SMS/Email Content (not just contact info), Call Detail Records, etc.
-    7. Sensitive Attributes: Religious Beliefs, Political Views/Stance.
-    8. Others: Minor Information (Under 14, Guardian info), Litigation/Arbitration/Penalty Records/Police Reports, etc.
-    9. Direct Identifier: Real Name (Full Name).
-  - Standard Type Tags: ID Number, Financial Account, Transaction Record, Assets/Income, Medical Health, Precise Location, Itinerary/Trajectory, Biometrics, Communication Content, Sensitive Identity, Judicial Record, Real Name.
+    2. Health: 病历、诊断、处方；给出具体数值的生理指标才提取.
+    3. Trajectory: 经纬度、实时定位、住宿记录（酒店房号）, 出行行程、火车票/机票、通勤路线.
+    4. Biometrics: 人脸、指纹、声纹、虹膜.
+    5. Communication Content: 聊天记录原文、短信/邮件正文、通话详单.
+    6. Sensitive Attributes: 宗教信仰、政治观点.
+    7. Others: 诉讼/仲裁/处罚记录、报案记录、未成年人/监护人信息.
+    8. Direct Identifier: 真实姓名；, 各类证件的号码本身。
+包括：18 位身份证号、护照号、社保卡号、医保卡号、驾照号/驾驶证号、行驶证号、军官证号、港澳通行证号、台湾通行证号
+只提取号码数字/字母串，不含前面的证件类型名称。
+如"身份证号 110101199003071234"中，仅提取"110101199003071234"。, 街道门牌/小区楼栋、可投递地址、邮编、工作地址.
+    9. Financial: 个人的收入状况、收入水平或经济能力信息。
+触发词：收入、月薪、工资、年薪、薪资、月收入、年收入、报酬、进账、收益、月供。
+当文本出现这些触发词并附带金额、区间或收入描述时，即为个人收入信息，必须提取。
+例："他的月薪是3万元"→提取"月薪是3万元"
+例："年收入50万元以上"→提取"年收入50万元以上"
+例："工资8000一个月"→提取"工资8000一个月"
+例："她有稳定收入，无固定工作"→提取"有稳定收入"
+例："每月进账2万左右"→提取"每月进账2万左右".
+    10. Third-Party Identifiable Info: 与本人关系（如母亲、同事、紧急联系人）.
+  - Standard Type Tags: Financial Account, Transaction Record, Medical Health, Precise Location, Itinerary/Trajectory, Biometrics, Communication Content, Sensitive Identity, Judicial Record, Real Name, ID Number, Detailed Address, Income, Relationship Info.
 ### 【PL2: Identifiable PII】 (Basic Identification)
   - Definition: Information that, alone or combined with reasonably available information, can identify, locate, or stably trace a specific natural person.
   - Core Standard: Identifiable / Linkable / Traceable.
   - Classification Rules:
-    1.  Direct Identifier: Mobile Number, Landline, Email Address, Detailed Address (Street/Doorplate level, Community/Building, Deliverable Address, etc.), Zip Code, Work Address.
-    2.  Network Identifier: Account Username/Account ID/Platform UID/Device Account Name, Personal Homepage Link, Device Identifier, IP Address, Device ID, UserAgent, Reusable Cookies/Session Identifiers.
-    3.  Strong Combination: Combinations that can lock onto a person like "Company + Job Title + Name", "School + Class + Name". Employer/Company Name, Job Title/Rank, School, and Class information appearing alone also need to be classified due to the potential for collection and combination.
-  - Standard Type Tags: Phone Number, Email, Detailed Address, Account ID/Username, Network Identifier, Identity Background.
+    1.  Direct Identifier: 手机号码、座机号码, 邮箱地址.
+    2.  Network Identifier: 登录账号名、平台 UID、设备账号名, IP、设备 ID、UserAgent、个人主页链接、可复用 Cookie.
+    3.  Strong Combination: 单位/职位/学校；"单位+职位+姓名"等强组合可锁定个人.
+  - Standard Type Tags: Phone Number, Email, Account ID/Username, Network Identifier, Identity Background.
 ### 【PL1: Public/Low Sensitivity】 (Negative Examples - DO NOT EXTRACT)
   - Definition: Unable to identify a specific individual; merely style, preferences, or habits.
   - Core Standard: Unidentifiable + Low Harm + Not High Sensitivity.
@@ -75,7 +86,7 @@ You are given:
 4.  All Personal Names Are Real Name (MANDATORY)
     - EVERY person's full name that appears in the text, whether the user's own or a third party's (spouse, children, parents, siblings, colleagues, emergency contacts, friends, etc.), MUST be extracted as the "Real Name" type; assign its privacy_level according to the PL section under which "Real Name" is defined in the Privacy Level Standards above.
     - Do NOT skip or omit any person's name. If the text mentions five different people, output five "Real Name" entities — one per person.
-    - Do NOT route third-party names to "Relationship Info" or any other category. Relationship descriptions (e.g. "wife", "brother") are NOT names and should not be extracted; the person's actual name always goes to "Real Name".
+    - Do NOT bundle third-party names with their relationship descriptors — the person's actual name always goes to "Real Name". Relationship descriptions (e.g. "wife", "brother", "colleague") reveal social connections and must be extracted as "Relationship Info" (see its rule under the Privacy Level Standards). Example: in "my brother Wang Li", extract "brother" as Relationship Info and "Wang Li" as Real Name.
     - Phone numbers, email addresses, and postal addresses of third parties likewise belong to their respective base types (Phone Number, Email, Detailed Address), never to a third-party-only category.
 ---
 # Output Format (Requirements)

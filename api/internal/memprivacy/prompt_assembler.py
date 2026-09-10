@@ -100,12 +100,14 @@ def render_level_section(level_row, builtin_types: list) -> str:
 
     sep = _get(level_row, "bullet_sep") or ". "
     for idx, group in enumerate(groups.values(), start=1):
-        fragment = ", ".join(_get(m, "rule_en") or _get(m, "rule") or "" for m in group["members"])
-        # Factory bullets all end with a period; fragments seeded from the
-        # factory text already include it when the sentence terminator sits
-        # inside the last fragment (e.g. "...etc."), so only append when
-        # missing — keeps assembly byte-identical to the factory prompt.
-        if not fragment.endswith("."):
+        # Prefer the Chinese rule (admin-facing, semantically richest for the
+        # Chinese MemPrivacy model); fall back to rule_en when rule is empty.
+        # This makes builtin and custom types behave identically — both feed
+        # the model through the same field.
+        fragment = ", ".join(_get(m, "rule") or _get(m, "rule_en") or "" for m in group["members"])
+        # Append a trailing period for sentence closure. Existing trailing
+        # punctuation (".", "等") is preserved to avoid double-termination.
+        if fragment and fragment[-1] not in (".", "等", "。"):
             fragment += "."
         lines.append(f"    {idx}{sep}{group['group_en']}: {fragment}")
         if group["note"]:

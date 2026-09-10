@@ -160,6 +160,7 @@ def _detect_segments_and_update_progress(
     scope_ctx=None,
     image_callback=None,
     strip_usage_keys: tuple = (),
+    segment_ids: list[str] | None = None,
 ):
     """Run sensitive detection on all completed segments of a document.
 
@@ -179,6 +180,9 @@ def _detect_segments_and_update_progress(
       segment before detection (e.g. the mode key + ``"image"``), mirroring
       the streaming endpoint so stale usage records from a previous run are
       not kept.
+    - ``segment_ids``: when a non-empty list, only these segments are
+      detected (single-chunk re-detection from the segment card).  ``None``
+      or empty keeps the original whole-document sweep untouched.
 
     Returns ``(updated_count, failed_count, total_segments, interrupted,
     tokens_used, completion_tokens, llm_latency)`` where the last two are the
@@ -188,7 +192,7 @@ def _detect_segments_and_update_progress(
     """
     from models.enums import SegmentStatus
 
-    segments = db.session.scalars(
+    segment_query = (
         select(DocumentSegment)
         .where(
             DocumentSegment.document_id == document_id,
@@ -197,7 +201,12 @@ def _detect_segments_and_update_progress(
             DocumentSegment.status == SegmentStatus.COMPLETED,
         )
         .order_by(DocumentSegment.position.asc())
-    ).all()
+    )
+    if segment_ids:
+        # Single-chunk re-detection: restrict the sweep to the requested
+        # segments (unknown/stale ids simply match nothing).
+        segment_query = segment_query.where(DocumentSegment.id.in_(segment_ids))
+    segments = db.session.scalars(segment_query).all()
 
     pending = [(i + 1, seg) for i, seg in enumerate(segments) if seg.content and seg.content.strip()]
     total = len(pending)
@@ -1448,23 +1457,26 @@ def _run_detection_task_impl(self, task_id: str):
 
 
 @shared_task(queue="dataset", bind=True)
-def run_document_detection_task(self, task_id: str):
+def run_document_detection_task(self, task_id: str, segment_ids: list[str] | None = None):
     """Run sensitive detection for a single already-indexed document.
 
     Thin wrapper with the same global safety net as
     :func:`run_detection_task`: any unexpected exception settles the task
     (and its in-flight file row) into FAILED instead of leaving the UI
     spinning forever.
+
+    ``segment_ids`` restricts the sweep to specific segments (single-chunk
+    re-detection from the segment card); ``None`` detects the whole document.
     """
     try:
-        _run_document_detection_task_impl(task_id)
+        _run_document_detection_task_impl(task_id, segment_ids=segment_ids)
     except Retry:
         raise
     except Exception as e:
         _mark_task_failed_globally(task_id, e)
 
 
-def _run_document_detection_task_impl(task_id: str):
+def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | None = None):
     """Actual implementation of :func:`run_document_detection_task`."""
     from models.detection_task import TaskKind
 
@@ -1664,6 +1676,7 @@ def _run_document_detection_task_impl(task_id: str):
             scope_ctx=scope_ctx,
             image_callback=_run_image_detection,
             strip_usage_keys=strip_usage_keys,
+            segment_ids=segment_ids,
         )
     except ModelUnavailableError as e:
         logger.exception("Document detection task %s aborted: model unavailable", task_id)

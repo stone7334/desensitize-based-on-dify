@@ -69,6 +69,14 @@ class UpdateTaskStatusRequest(BaseModel):
     status: str = Field(..., description="New status")
 
 
+class DocumentDetectionTaskRequest(BaseModel):
+    segment_ids: list[str] | None = Field(
+        default=None,
+        description="Restrict the sweep to these segment ids (single-chunk re-detection); omit for the whole document",
+    )
+
+
+register_schema_model(console_ns, DocumentDetectionTaskRequest)
 register_schema_model(console_ns, CreateDetectionTaskRequest)
 
 
@@ -1031,6 +1039,10 @@ class DocumentDetectionTaskApi(Resource):
     def post(self, dataset_id: UUID, document_id: UUID):
         """Create and dispatch a kind=DOCUMENT detection task.
 
+        Pass an optional JSON body ``{"segment_ids": ["..."]}`` to restrict
+        the sweep to specific segments (single-chunk re-detection from the
+        segment card); omit it to detect the whole document.
+
         Idempotent: if a pending/running kind=DOCUMENT task already exists
         for this document, it is returned as-is instead of creating a
         duplicate.  Model availability is pre-checked here so configuration
@@ -1040,6 +1052,16 @@ class DocumentDetectionTaskApi(Resource):
         current_user, current_tenant_id = current_account_with_tenant()
         dataset_id_str = str(dataset_id)
         document_id_str = str(document_id)
+
+        # Optional single-chunk mode: {"segment_ids": ["..."]} restricts the
+        # detection sweep to those segments.  A missing body or omitted field
+        # means "whole document"; invalid payload types fail with 422.
+        args = DocumentDetectionTaskRequest.model_validate(request.get_json(silent=True) or {})
+        segment_ids = (
+            [sid.strip() for sid in args.segment_ids if sid.strip()]
+            if args.segment_ids
+            else None
+        ) or None
 
         dataset = DatasetService.get_dataset(dataset_id_str)
         if not dataset:
@@ -1161,7 +1183,7 @@ class DocumentDetectionTaskApi(Resource):
 
         from tasks.detection_task import run_document_detection_task
 
-        run_document_detection_task.delay(task.id)
+        run_document_detection_task.delay(task.id, segment_ids=segment_ids)
 
         return {"task": _serialize_task(task, include_files=True, files=[task_file])}, 201
 
