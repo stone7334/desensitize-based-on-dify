@@ -91,6 +91,8 @@ const MemprivacyScopeSection = () => {
   // 类型编辑弹窗（含新增）
   const [typeForm, setTypeForm] = useState<TypeFormState | null>(null)
   const [formSaving, setFormSaving] = useState(false)
+  // 类型只读查阅弹窗：表单结构与编辑弹窗完全一致，仅内容不可修改
+  const [viewType, setViewType] = useState<TypeFormState | null>(null)
   // 级别英文文案编辑弹窗
   const [levelForm, setLevelForm] = useState<MpPromptLevel | null>(null)
   const [levelSaving, setLevelSaving] = useState(false)
@@ -197,23 +199,30 @@ const MemprivacyScopeSection = () => {
     setTypeForm(blankTypeForm(level))
   }
 
+  // 行数据 -> 弹窗表单结构；编辑弹窗与只读查阅弹窗共用，保证两者字段、内容完全一致
+  const toTypeForm = (row: MpScopeType): TypeFormState => ({
+    id: row.id,
+    privacy_level: row.privacy_level,
+    label_en: row.label_en,
+    label_zh: row.label_zh,
+    group: row.group,
+    group_en: row.group_en ?? '',
+    rule: row.rule,
+    rule_en: row.rule_en ?? '',
+    rule_note_en: row.rule_note_en ?? '',
+    sort_order: row.sort_order ?? 0,
+    is_builtin: row.is_builtin,
+    isNew: false,
+  })
+
   const openEditType = (row: MpScopeType) => {
     if (row.ui_disabled)
       return
-    setTypeForm({
-      id: row.id,
-      privacy_level: row.privacy_level,
-      label_en: row.label_en,
-      label_zh: row.label_zh,
-      group: row.group,
-      group_en: row.group_en ?? '',
-      rule: row.rule,
-      rule_en: row.rule_en ?? '',
-      rule_note_en: row.rule_note_en ?? '',
-      sort_order: row.sort_order ?? 0,
-      is_builtin: row.is_builtin,
-      isNew: false,
-    })
+    setTypeForm(toTypeForm(row))
+  }
+
+  const openViewType = (row: MpScopeType) => {
+    setViewType(toTypeForm(row))
   }
 
   const updateFormField = <K extends keyof TypeFormState>(field: K, value: TypeFormState[K]) => {
@@ -467,26 +476,40 @@ const MemprivacyScopeSection = () => {
           <p className="text-xs leading-5 text-text-tertiary">
             {t('form.mpScope.description', { ns: 'datasetSettings' })}
           </p>
-          <div className="flex shrink-0 items-center gap-3 pt-0.5">
+          <div className="flex shrink-0 items-center gap-2 pt-0.5">
             <span className="text-xs text-text-tertiary">
               {t('form.mpScope.selectedCount', { ns: 'datasetSettings', count: checkedCount, total })}
             </span>
-            <Button variant="ghost-accent" size="small" onClick={selectAll}>
-              {t('form.mpScope.selectAll', { ns: 'datasetSettings' })}
-            </Button>
-            <Button variant="ghost-accent" size="small" onClick={clearAll}>
-              {t('form.mpScope.clearAll', { ns: 'datasetSettings' })}
+            <div className="flex items-center gap-2">
+              <Button variant="ghost-accent" size="small" onClick={selectAll}>
+                {t('form.mpScope.selectAll', { ns: 'datasetSettings' })}
+              </Button>
+              <Button variant="ghost-accent" size="small" onClick={clearAll}>
+                {t('form.mpScope.clearAll', { ns: 'datasetSettings' })}
+              </Button>
+            </div>
+            <span className="h-3 w-px bg-divider-subtle" />
+            <div className="flex items-center gap-2">
+              <Button variant="ghost-accent" size="small" onClick={expandAllGroups}>
+                {t('form.mpScope.expandAll', { ns: 'datasetSettings' })}
+              </Button>
+              <Button variant="ghost-accent" size="small" onClick={collapseAllGroups}>
+                {t('form.mpScope.collapseAll', { ns: 'datasetSettings' })}
+              </Button>
+            </div>
+            <span className="h-3 w-px bg-divider-subtle" />
+            <Button variant="primary" size="small" onClick={openDiff}>
+              {t('form.mpScope.comparePrompt', { ns: 'datasetSettings' })}
             </Button>
             <span className="h-3 w-px bg-divider-subtle" />
-            <Button variant="ghost-accent" size="small" onClick={expandAllGroups}>
-              {t('form.mpScope.expandAll', { ns: 'datasetSettings' })}
-            </Button>
-            <Button variant="ghost-accent" size="small" onClick={collapseAllGroups}>
-              {t('form.mpScope.collapseAll', { ns: 'datasetSettings' })}
-            </Button>
-            <Button variant="secondary" size="small" onClick={openDiff}>
-              <i className="i-ri-file-diff-line mr-1 size-3.5" />
-              {t('form.mpScope.comparePrompt', { ns: 'datasetSettings' })}
+            <Button
+              variant="primary"
+              size="small"
+              onClick={handleSave}
+              disabled={!loaded}
+              loading={saving}
+            >
+              {t('form.mpScope.save', { ns: 'datasetSettings' })}
             </Button>
           </div>
         </div>
@@ -606,21 +629,36 @@ const MemprivacyScopeSection = () => {
                       className={cn(
                         'border-t border-divider-subtle',
                         locked
-                          ? 'cursor-not-allowed opacity-40'
-                          : 'cursor-pointer hover:bg-components-panel-bg-blur',
+                          ? 'opacity-40'
+                          : 'hover:bg-components-panel-bg-blur',
                       )}
-                      onClick={() => !locked && toggleOne(item.code, !checked)}
                     >
-                      <td className="w-14 px-3 py-1 text-center">
+                      {/* 勾选列：唯一触发勾选切换的列 */}
+                      <td
+                        className={cn('w-14 cursor-pointer px-3 py-1 text-center', locked && 'cursor-not-allowed')}
+                        onClick={() => !locked && toggleOne(item.code, !checked)}
+                      >
                         <span className="pointer-events-none inline-flex">
                           <Checkbox checked={checked && !locked} disabled={locked} aria-label={item.label_zh || item.label_en} />
                         </span>
                       </td>
-                      <td className="w-12 border-l border-divider-subtle px-3 py-1 text-center align-middle font-mono text-xs text-text-tertiary">
+                      {/* 排序 / 编号 / 名称 / English Tag / 规则要点：点击均打开只读查阅弹窗 */}
+                      <td
+                        className="w-16 cursor-pointer border-l border-divider-subtle px-3 py-1 text-center align-middle font-mono text-xs text-text-tertiary"
+                        onClick={() => openViewType(item)}
+                      >
                         {item.sort_order ?? '—'}
                       </td>
-                      <td className="w-14 px-3 py-1 align-middle font-mono text-xs text-text-secondary">{item.code || '—'}</td>
-                      <td className="w-28 px-3 py-1 align-middle text-sm whitespace-nowrap text-text-primary">
+                      <td
+                        className="w-14 cursor-pointer px-3 py-1 align-middle font-mono text-xs text-text-secondary"
+                        onClick={() => openViewType(item)}
+                      >
+                        {item.code || '—'}
+                      </td>
+                      <td
+                        className="w-28 cursor-pointer px-3 py-1 align-middle text-sm whitespace-nowrap text-text-primary"
+                        onClick={() => openViewType(item)}
+                      >
                         {item.label_zh}
                         {locked && (
                           <span className="ml-2 rounded bg-[#f3f4f6] px-1.5 py-0.5 text-[10px] text-text-tertiary">
@@ -628,11 +666,21 @@ const MemprivacyScopeSection = () => {
                           </span>
                         )}
                       </td>
-                      <td className="w-32 px-3 py-1 align-middle text-xs text-text-secondary">
+                      <td
+                        className="w-32 cursor-pointer px-3 py-1 align-middle text-xs text-text-secondary"
+                        onClick={() => openViewType(item)}
+                      >
                         {item.label_en}
                       </td>
-                      <td className="px-3 py-1 align-middle text-xs leading-4 text-text-tertiary">
-                        {item.rule}
+                      {/* 规则要点：单元格内最多显示 5 行，超出省略；点击整格打开只读查阅弹窗 */}
+                      <td
+                        className="cursor-pointer px-3 py-1 align-middle text-xs leading-4 text-text-tertiary"
+                        title={t('form.mpScope.viewRuleTip', { ns: 'datasetSettings' })}
+                        onClick={() => openViewType(item)}
+                      >
+                        <div className="line-clamp-5 break-words whitespace-pre-wrap transition-colors hover:text-text-secondary">
+                          {item.rule}
+                        </div>
                       </td>
                       <td className="w-14 border-l border-divider-subtle px-3 py-1 text-center align-middle">
                         <div className="flex justify-center gap-1">
@@ -710,7 +758,7 @@ const MemprivacyScopeSection = () => {
                       )
                     })
                 return (
-                  <div key={level} className="mt-4">
+                  <div key={level} className="mt-1.5">
                     {/* 分级标题行：组三态复选框 + 计数 + 核心标准 + 级别英文编辑 + 添加类型 */}
                     <div className="flex items-center justify-between gap-4">
                       <label className="flex cursor-pointer items-center gap-x-2">
@@ -755,8 +803,8 @@ const MemprivacyScopeSection = () => {
                       </div>
                     </div>
                     {/* 类型明细表：按主题分组折叠展示；分组标题行点击展开/收起，整行点击切换勾选 */}
-                    <div className="mt-2 ml-7 overflow-x-auto rounded-lg border border-components-panel-border">
-                      <table className="w-full table-auto text-left text-sm">
+                    <div className="mt-2 overflow-x-auto rounded-lg border border-components-panel-border">
+                      <table className="w-full table-fixed text-left text-sm">
                         <thead className="bg-components-input-bg-normal">
                           <tr>
                             <th className="w-14 px-3 py-1 text-center text-xs font-semibold text-text-primary">
@@ -771,7 +819,7 @@ const MemprivacyScopeSection = () => {
                             <th className="w-28 px-3 py-1 text-xs font-semibold text-text-primary">
                               {t('form.mpScope.colName', { ns: 'datasetSettings' })}
                             </th>
-                            <th className="w-32 px-3 py-1 text-xs font-semibold text-text-primary">
+                            <th className="w-28 px-3 py-1 text-xs font-semibold text-text-primary">
                               {t('form.mpScope.colTag', { ns: 'datasetSettings' })}
                             </th>
                             <th className="px-3 py-1 text-xs font-semibold text-text-primary">
@@ -793,19 +841,6 @@ const MemprivacyScopeSection = () => {
             </div>
           </div>
         )}
-
-        {/* 保存按钮（左对齐，与 image-detection-section 等区块的标准按钮风格一致） */}
-        <div className="mt-5">
-          <Button
-            variant="primary"
-            size="small"
-            onClick={handleSave}
-            disabled={!loaded}
-            loading={saving}
-          >
-            {t('form.mpScope.save', { ns: 'datasetSettings' })}
-          </Button>
-        </div>
 
       </div>
 
@@ -1019,6 +1054,162 @@ const MemprivacyScopeSection = () => {
                 </Button>
                 <Button variant="primary" size="small" loading={formSaving} onClick={handleSaveTypeForm}>
                   {t('form.mpScope.save', { ns: 'datasetSettings' })}
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* 类型只读查阅弹窗：布局/字段与新增编辑弹窗逐一对应，所有控件 readOnly，底部仅保留关闭 */}
+      <Dialog
+        open={viewType !== null}
+        onOpenChange={open => !open && setViewType(null)}
+      >
+        <DialogContent className="!w-[960px] max-w-[90vw]">
+          <DialogTitle className="title-2xl-semi-bold text-text-primary">
+            {t('form.mpScope.viewTypeTitle', { ns: 'datasetSettings' })}
+          </DialogTitle>
+          {viewType && (
+            <div className="mt-4 flex flex-col gap-3 px-1 pb-2">
+              {/* 所属级别（只读）：pointer-events-none 屏蔽单选交互但保持正常外观 */}
+              <div className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldLevel', { ns: 'datasetSettings' })}
+                </span>
+                <RadioGroup
+                  value={viewType.privacy_level}
+                  onValueChange={() => {}}
+                  className="pointer-events-none flex w-full flex-col gap-y-1.5 select-none"
+                >
+                  {LEVEL_GROUPS.map(level => (
+                    <label key={level} className="flex w-full cursor-default items-center gap-1.5">
+                      <Radio value={level} />
+                      <span className="text-xs text-text-secondary">
+                        {level === 'PL4'
+                          ? t('form.mpScope.levelOptPl4', { ns: 'datasetSettings' })
+                          : level === 'PL3'
+                            ? t('form.mpScope.levelOptPl3', { ns: 'datasetSettings' })
+                            : t('form.mpScope.levelOptPl2', { ns: 'datasetSettings' })}
+                      </span>
+                    </label>
+                  ))}
+                </RadioGroup>
+                <span className="text-[11px] leading-4 text-text-tertiary">
+                  {t('form.mpScope.levelChangeHint', { ns: 'datasetSettings' })}
+                </span>
+              </div>
+              {/* 排序权重（只读） */}
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldSortOrder', { ns: 'datasetSettings' })}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    min={0}
+                    value={viewType.sort_order}
+                    readOnly
+                    className="w-24"
+                  />
+                  <span className="text-[11px] leading-4 text-text-tertiary">
+                    {t('form.mpScope.sortOrderHint', { ns: 'datasetSettings' })}
+                  </span>
+                </div>
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('form.mpScope.fieldNameZh', { ns: 'datasetSettings' })}
+                  </span>
+                  <Input
+                    value={viewType.label_zh}
+                    readOnly
+                    placeholder={t('form.mpScope.namePlaceholder', { ns: 'datasetSettings' })}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('form.mpScope.fieldTagEn', { ns: 'datasetSettings' })}
+                  </span>
+                  <Input
+                    value={viewType.label_en}
+                    readOnly
+                    placeholder={t('form.mpScope.tagPlaceholder', { ns: 'datasetSettings' })}
+                    className="font-mono"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('form.mpScope.fieldGroupZh', { ns: 'datasetSettings' })}
+                  </span>
+                  <Input
+                    value={viewType.group}
+                    readOnly
+                    placeholder={t('form.mpScope.groupPlaceholder', { ns: 'datasetSettings' })}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    {t('form.mpScope.fieldGroupEn', { ns: 'datasetSettings' })}
+                  </span>
+                  <Input
+                    value={viewType.group_en}
+                    readOnly
+                    placeholder={t('form.mpScope.groupEnPlaceholder', { ns: 'datasetSettings' })}
+                    className="font-mono"
+                  />
+                </label>
+              </div>
+              {/* 规则要点等文本域保持编辑弹窗的 rows=2，完整内容框内滚动阅读 */}
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldRuleZh', { ns: 'datasetSettings' })}
+                </span>
+                <Textarea
+                  value={viewType.rule}
+                  onValueChange={() => {}}
+                  readOnly
+                  placeholder={t('form.mpScope.rulePlaceholder', { ns: 'datasetSettings' })}
+                  rows={2}
+                  className="text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldRuleEn', { ns: 'datasetSettings' })}
+                </span>
+                <Textarea
+                  value={viewType.rule_en}
+                  onValueChange={() => {}}
+                  readOnly
+                  placeholder={t('form.mpScope.ruleEnPlaceholder', { ns: 'datasetSettings' })}
+                  rows={2}
+                  className="text-xs"
+                />
+                <span className="text-[11px] leading-4 text-text-tertiary">
+                  {t('form.mpScope.ruleEnHint', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldNoteEn', { ns: 'datasetSettings' })}
+                </span>
+                <Textarea
+                  value={viewType.rule_note_en}
+                  onValueChange={() => {}}
+                  readOnly
+                  placeholder={t('form.mpScope.noteEnPlaceholder', { ns: 'datasetSettings' })}
+                  rows={2}
+                  className="text-xs"
+                />
+                <span className="text-[11px] leading-4 text-text-tertiary">
+                  {t('form.mpScope.noteEnHint', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+              <div className="mt-2 flex justify-end gap-2">
+                <Button variant="secondary" size="small" onClick={() => setViewType(null)}>
+                  {t('form.mpScope.close', { ns: 'datasetSettings' })}
                 </Button>
               </div>
             </div>

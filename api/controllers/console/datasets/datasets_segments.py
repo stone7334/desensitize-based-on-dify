@@ -5,7 +5,7 @@ from uuid import UUID
 from flask import request
 from flask_restx import Resource, marshal
 from pydantic import BaseModel, Field
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from werkzeug.exceptions import Forbidden, NotFound
 
@@ -206,15 +206,22 @@ class DatasetDocumentSegmentListApi(Resource):
             # Search in both content and keywords fields
             # Use database-specific methods for JSON array search
             if dify_config.SQLALCHEMY_DATABASE_URI_SCHEME == "postgresql":
-                # PostgreSQL: Use jsonb_array_elements_text to properly handle Unicode/Chinese text
-                keywords_condition = func.array_to_string(
-                    func.array(
-                        select(func.jsonb_array_elements_text(cast(DocumentSegment.keywords, JSONB)))
-                        .correlate(DocumentSegment)
-                        .scalar_subquery()
-                    ),
-                    ",",
-                ).ilike(f"%{escaped_keyword}%", escape="\\")
+                # PostgreSQL: Use jsonb_array_elements_text to properly handle Unicode/Chinese text.
+                # The jsonb_typeof guard skips non-array values: legacy rows may store SQL NULL
+                # or a JSON scalar (e.g. JSON null), and calling jsonb_array_elements_text on
+                # those raises "cannot extract elements from a scalar".
+                keywords_jsonb = cast(DocumentSegment.keywords, JSONB)
+                keywords_condition = and_(
+                    func.jsonb_typeof(keywords_jsonb) == "array",
+                    func.array_to_string(
+                        func.array(
+                            select(func.jsonb_array_elements_text(keywords_jsonb))
+                            .correlate(DocumentSegment)
+                            .scalar_subquery()
+                        ),
+                        ",",
+                    ).ilike(f"%{escaped_keyword}%", escape="\\"),
+                )
             else:
                 # MySQL: Cast JSON to string for pattern matching
                 # MySQL stores Chinese text directly in JSON without Unicode escaping
