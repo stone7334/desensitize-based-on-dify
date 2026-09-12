@@ -46,6 +46,21 @@ const LEVEL_GROUPS = ['PL4', 'PL3', 'PL2'] as const
 // 主题分组折叠状态的 key：级别 + 原始分组名（空分组名用 ∅ 占位，显示为「未分组」）
 const subgroupKey = (level: string, rawGroup: string) => `${level}::${rawGroup || '∅'}`
 
+// 别名编辑框支持英文逗号、中文逗号、换行混填；拆分后去空白、按首次出现顺序去重
+// （归一化匹配区分大小写，故不做大小写折叠）
+const parseAliases = (raw: string): string[] => {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const part of raw.split(/[,，\n]/)) {
+    const item = part.trim()
+    if (item && !seen.has(item)) {
+      seen.add(item)
+      result.push(item)
+    }
+  }
+  return result
+}
+
 type EditableScopeType = MpScopeType & { isNew?: boolean }
 
 type TypeFormState = {
@@ -58,6 +73,8 @@ type TypeFormState = {
   rule: string
   rule_en: string
   rule_note_en: string
+  // 编辑态用纯文本维护（逗号/换行分隔），保存时拆成数组
+  aliases: string
   sort_order: number
   is_builtin: boolean
   isNew: boolean
@@ -72,6 +89,7 @@ const blankTypeForm = (level: string): TypeFormState => ({
   rule: '',
   rule_en: '',
   rule_note_en: '',
+  aliases: '',
   sort_order: 0,
   is_builtin: false,
   isNew: true,
@@ -210,6 +228,7 @@ const MemprivacyScopeSection = () => {
     rule: row.rule,
     rule_en: row.rule_en ?? '',
     rule_note_en: row.rule_note_en ?? '',
+    aliases: (row.aliases ?? []).join(', '),
     sort_order: row.sort_order ?? 0,
     is_builtin: row.is_builtin,
     isNew: false,
@@ -240,6 +259,7 @@ const MemprivacyScopeSection = () => {
     }
     setFormSaving(true)
     try {
+      const aliasList = parseAliases(typeForm.aliases)
       const payload = {
         privacy_level: typeForm.privacy_level,
         label_en: labelEn,
@@ -249,6 +269,7 @@ const MemprivacyScopeSection = () => {
         rule: typeForm.rule.trim(),
         rule_en: typeForm.rule_en.trim(),
         rule_note_en: typeForm.rule_note_en.trim(),
+        aliases: aliasList,
       }
       if (typeForm.isNew) {
         const res = await createMemprivacyCustomType({
@@ -267,7 +288,7 @@ const MemprivacyScopeSection = () => {
           rule: payload.rule,
           rule_en: payload.rule_en,
           rule_note_en: payload.rule_note_en,
-          aliases: [],
+          aliases: aliasList,
           is_builtin: false,
           enabled: true,
           sort_order: nextSortOrder,
@@ -295,6 +316,7 @@ const MemprivacyScopeSection = () => {
             rule: payload.rule,
             rule_en: payload.rule_en,
             rule_note_en: payload.rule_note_en,
+            aliases: aliasList,
             sort_order: typeForm.sort_order,
           }
         }))
@@ -667,7 +689,7 @@ const MemprivacyScopeSection = () => {
                         )}
                       </td>
                       <td
-                        className="w-32 cursor-pointer px-3 py-1 align-middle text-xs text-text-secondary"
+                        className="w-32 cursor-pointer px-3 py-1 align-middle text-xs break-all text-text-secondary"
                         onClick={() => openViewType(item)}
                       >
                         {item.label_en}
@@ -1006,6 +1028,22 @@ const MemprivacyScopeSection = () => {
                   />
                 </label>
               </div>
+              {/* 别名：只参与检测结果归一化（模型输出标签 → 本类型），不写入 prompt；匹配区分大小写 */}
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldAliases', { ns: 'datasetSettings' })}
+                </span>
+                <Textarea
+                  value={typeForm.aliases}
+                  onValueChange={value => updateFormField('aliases', value)}
+                  placeholder={t('form.mpScope.aliasesPlaceholder', { ns: 'datasetSettings' })}
+                  rows={2}
+                  className="font-mono text-xs"
+                />
+                <span className="text-[11px] leading-4 text-text-tertiary">
+                  {t('form.mpScope.aliasesHint', { ns: 'datasetSettings' })}
+                </span>
+              </label>
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-text-secondary">
                   {t('form.mpScope.fieldRuleZh', { ns: 'datasetSettings' })}
@@ -1161,6 +1199,23 @@ const MemprivacyScopeSection = () => {
                   />
                 </label>
               </div>
+              {/* 别名（只读）：与编辑弹窗位置、样式一一对应 */}
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldAliases', { ns: 'datasetSettings' })}
+                </span>
+                <Textarea
+                  value={viewType.aliases}
+                  onValueChange={() => {}}
+                  readOnly
+                  placeholder={t('form.mpScope.aliasesPlaceholder', { ns: 'datasetSettings' })}
+                  rows={2}
+                  className="font-mono text-xs"
+                />
+                <span className="text-[11px] leading-4 text-text-tertiary">
+                  {t('form.mpScope.aliasesHint', { ns: 'datasetSettings' })}
+                </span>
+              </label>
               {/* 规则要点等文本域保持编辑弹窗的 rows=2，完整内容框内滚动阅读 */}
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-text-secondary">

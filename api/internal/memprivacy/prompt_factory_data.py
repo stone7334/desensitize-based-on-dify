@@ -150,7 +150,8 @@ FACTORY_TYPE_EN: dict[str, FactoryTypeEn] = {
         "group_en": "Documents",
         "rule_en": (
             "ID Card Number, Passport Number, Social Security/Insurance Number, Document "
-            "Photos/Scans, Driver's License Number, License Plate Number, etc."
+            "Photos/Scans, etc.  Vehicle-related document IDs (driver's license, vehicle "
+            "registration, license plate, VIN) belong to VehicleStatus, not this type."
         ),
         "rule_note_en": None,
     },

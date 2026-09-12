@@ -295,6 +295,10 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     savePollingRef.current = setInterval(() => {
       void pollSaveTick(taskId)
     }, SAVE_POLL_INTERVAL_MS)
+    // Fire the first tick immediately so the progress bar picks up real
+    // totals as soon as they exist (single-chunk tasks often finish within
+    // the first 2s interval, which made the bar flash only at completion).
+    void pollSaveTick(taskId)
   }, [pollSaveTick])
 
   const runDetectionAndSave = useCallback(async (datasetId: string, documentId: string) => {

@@ -219,30 +219,34 @@ const MetadataDocument: FC<Props> = ({
               <div>{t('metadata.sensitiveDetection.clear', { ns: 'dataset' })}</div>
             </Button>
           </div>
-          {(isDetecting && detectProgressTotal > 0) && (
+          {isDetecting && (
             <div className="mt-2">
               <div className="flex items-center gap-1 system-xs-medium text-text-tertiary">
                 <i className="i-ri-loader-2-line size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                {t('metadata.sensitiveDetection.progressDetecting', { ns: 'dataset', current: detectProgressCurrent, total: detectProgressTotal })}
+                {detectProgressTotal > 0
+                  ? t('metadata.sensitiveDetection.progressDetecting', { ns: 'dataset', current: detectProgressCurrent, total: detectProgressTotal })
+                  : t('metadata.sensitiveDetection.detecting', { ns: 'dataset' })}
               </div>
               <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
                 <div
-                  className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
-                  style={{ width: `${detectProgressPercent}%` }}
+                  className={cn('h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300', detectProgressTotal === 0 && 'w-full animate-pulse')}
+                  style={detectProgressTotal > 0 ? { width: `${detectProgressPercent}%` } : undefined}
                 />
               </div>
             </div>
           )}
-          {(isSaving && saveProgressTotal > 0) && (
+          {isSaving && (
             <div className="mt-2">
               <div className="flex items-center gap-1 system-xs-medium text-text-tertiary">
                 <i className="i-ri-loader-2-line size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                {t('metadata.sensitiveDetection.progressSaving', { ns: 'dataset', current: saveProgressCurrent, total: saveProgressTotal })}
+                {saveProgressTotal > 0
+                  ? t('metadata.sensitiveDetection.progressSaving', { ns: 'dataset', current: saveProgressCurrent, total: saveProgressTotal })
+                  : t('metadata.sensitiveDetection.detecting', { ns: 'dataset' })}
               </div>
               <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
                 <div
-                  className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
-                  style={{ width: `${saveProgressPercent}%` }}
+                  className={cn('h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300', saveProgressTotal === 0 && 'w-full animate-pulse')}
+                  style={saveProgressTotal > 0 ? { width: `${saveProgressPercent}%` } : undefined}
                 />
               </div>
             </div>

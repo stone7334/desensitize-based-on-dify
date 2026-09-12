@@ -27,7 +27,7 @@ from internal.memprivacy.prompt_factory_data import FACTORY_LEVELS, FACTORY_TYPE
 
 _PROMPTS_DIR = _API_DIR / "internal" / "memprivacy" / "prompts"
 _SKELETON = _PROMPTS_DIR / "detect.skeleton.txt"
-_FACTORY_BACKUP = _PROMPTS_DIR / "backups" / "detect.txt.20260906-pre-structured"
+_FACTORY_DEFAULT = _PROMPTS_DIR / "detect.default.txt"
 _SEED_MIGRATION = (
     _API_DIR
     / "migrations"
@@ -71,7 +71,7 @@ def main() -> int:
         )
 
     assembled = assemble_prompt(skeleton, level_rows, type_rows)
-    factory = _FACTORY_BACKUP.read_text(encoding="utf-8")
+    factory = _FACTORY_DEFAULT.read_text(encoding="utf-8")
 
     if assembled == factory:
         print("[OK] assembled prompt is byte-identical to factory detect.txt")  # noqa: T201

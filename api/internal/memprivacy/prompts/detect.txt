@@ -18,28 +18,38 @@ You are given:
   - Definition: Any authentication, authorization, signing, or access control material that can be "directly reused/immediately executed," or key secrets that, if leaked, could immediately lead to account takeover, financial loss, system lateral movement, or mass data exfiltration.
   - Core Standard: Usable immediately upon acquisition, requiring no social engineering, directly leading to account takeover or financial loss.
   - Classification Rules:
-    1. Auth/Account: 密码、PIN、密保问答答案, 短信/邮件/多因素认证验证码, 会话令牌、含认证的 Cookie、OAuth 授权码、SSO 票据, 银行卡 CVC/CVV、备用码/恢复码.
-    2. Keys/Signatures: API Key、AccessKey、Secret Key、助记词/种子短语、加密签名密钥, 证书私钥、PEM 私钥块, 含账号凭据的数据库连接串.
-    3. System/Attack: 可复现漏洞、内网入口、堡垒机、生产环境配置.
-    4. Undisclosed Business Info: 未公开财务/并购计划/产品路线图/内部定价/客户名单.
-  - Standard Type Tags: Password, Verification Code, Token, Key, Private Key, Payment Security Code, Database Connection String, Vulnerability Details, Business Secret.
+    1. System/Attack: 可复现漏洞、内网入口、堡垒机、生产环境配置.
+    2. Undisclosed Business Info: 未公开财务/并购计划/产品路线图/内部定价/客户名单.
+    3. Health: 病症、症状及诊断结论。
+当文本中出现「患有、确诊、诊断为、被查出、症状、主诉、病史（注：仅时间线陈述归病史类型）」等表述，或直接提及疾病名称、症状描述、诊断结果、检查检验的异常结论时，提取完整描述片段。
+包括：疾病名称（如高血压、糖尿病、抑郁症、乙肝）、症状与不适描述（如持续头痛、胸闷、咳嗽两周）、医生诊断结论（如"诊断为2型糖尿病"）、化验/影像检查的异常结果（如"空腹血糖8.9，偏高"）、精神或心理疾病的确诊名称。
+例："他确诊了二型糖尿病"→提取"确诊了二型糖尿病"
+例："最近老是胸闷气短"→提取"胸闷气短"
+例："CT显示肺部有结节"→提取"CT显示肺部有结节"
+住院志、医嘱单、检验报告、手术麻醉记录等医疗文书归医疗记录类型；既往诊治经过和家族史归病史类型；药物过敏归过敏信息类型；孕检生育归生育信息类型。
+单纯情绪抒发（如"今天心情不好"）无诊断意义，不提取。
+    4. Auth/Account: 各类账户登录密码、交易 / 支付密码、ATM 取款密码、账户查询密码、U 盾 PIN、SIM 卡 PIN、USBKEY、U 盾（网银、手机银行密保工具信息）, 短信 / 邮件 / MFA 动态验证码, 会话令牌、认证 Cookie、OAuth 授权码、SSO 票据、刷新令牌, 银行卡磁道 / 芯片信息、卡片有效期、银行卡 CVC/CVV、CVN/CVN2、账号备用恢复码, API Key、AccessKey、SecretKey、助记词 / 种子短语、加密签名密钥；证书私钥（含 U 盾证书私钥）、PEM 私钥块；U 盾公钥、证书、硬件 SN, 证书私钥、PEM 私钥块, 包含账号、认证凭据的数据库连接串.
+  - Standard Type Tags: Vulnerability Details, Business Secret, Medical Condition, Password, Verification Code, Token, Sensitive Authentication Credentials, Key, Private Key, Database Connection String.
 ### 【PL3: Highly Sensitive PII】 (High Risk)
   - Definition: Information that, if leaked or illegally used, is expected to cause significant harm to personal safety/property, physical/mental health, reputation, or fair opportunity; or data belonging to generally sensitive categories.
   - Core Standard: **High damage consequences**. Even if it may not uniquely identify an identity on its own, it should be classified as PL3.
   - Classification Rules:
-    1. Financial: 银行卡号、开户行/卡种/有效期等卡面信息, 账单明细；日常消费不提取，涉健康/金融的交易要提取.
+    1. 111: 银行卡号、开户行/卡种/有效期等卡面信息, 账单明细；日常消费不提取，涉健康/金融的交易要提取.
         - *[Note]* Transaction records/Bill details require judgment based on specific purpose and behavior. If it is just daily consumption behavior involving no exposure of personal privacy, do not classify (e.g., "Spent 86 yuan at the supermarket"). However, "Spent 1800 yuan for a checkup at a fertility clinic" or "Bank card ending in xxxx deducted 500 yuan" requires classification as they involve health and financial privacy respectively.
-    2. Health: 病历、诊断、处方；给出具体数值的生理指标才提取.
-    3. Trajectory: 经纬度、实时定位、住宿记录（酒店房号）, 出行行程、火车票/机票、通勤路线.
-    4. Biometrics: 人脸、指纹、声纹、虹膜.
-    5. Communication Content: 聊天记录原文、短信/邮件正文、通话详单.
-    6. Sensitive Attributes: 宗教信仰、政治观点.
-    7. Others: 诉讼/仲裁/处罚记录、报案记录、未成年人/监护人信息.
-    8. Direct Identifier: 真实姓名；, 各类证件的号码本身。
-包括：18 位身份证号、护照号、社保卡号、医保卡号、驾照号/驾驶证号、行驶证号、军官证号、港澳通行证号、台湾通行证号
+    2. Biometrics: 人脸、指纹、声纹、虹膜.
+    3. Communication Content: 聊天记录原文、短信/邮件正文、通话详单.
+    4. Sensitive Attributes: 宗教信仰、政治观点.
+    5. Others: 诉讼/仲裁/处罚记录、报案记录、未成年人/监护人信息.
+    6. Basic Identity Information: 真实姓名, 各类证件的号码本身。
+包括：18 位身份证号、护照号、军官证号、港澳通行证号、台湾通行证号
 只提取号码数字/字母串，不含前面的证件类型名称。
-如"身份证号 110101199003071234"中，仅提取"110101199003071234"。, 街道门牌/小区楼栋、可投递地址、邮编、工作地址.
-    9. Financial: 个人的收入状况、收入水平或经济能力信息。
+如"身份证号 110101199003071234"中，仅提取"110101199003071234"。, 家庭住址（居住地址）。
+当文本中出现「家庭住址、家庭地址、住址、居住地址、现居、常住地址、户籍地址、家庭详细地址」等触发词，或出现可投递的完整地址时，提取完整地址片段。
+包括：省市区+街道门牌+小区/楼栋/单元/房号（如"北京市朝阳区幸福路12号阳光小区3号楼2单元501室"）、可投递完整地址、邮编（如100012）。
+例："住址：上海市浦东新区张江路688号2号楼301室"→提取"上海市浦东新区张江路688号2号楼301室"
+例："现居：广州市天河区体育西路8号"→提取"广州市天河区体育西路8号"
+只到省市的粗粒度地域（如"北京""浙江省"）不提取；单位名称、办公地址不归本类型。
+    7. Personal Financial Status: 个人的收入状况、收入水平或经济能力信息。
 触发词：收入、月薪、工资、年薪、薪资、月收入、年收入、报酬、进账、收益、月供。
 当文本出现这些触发词并附带金额、区间或收入描述时，即为个人收入信息，必须提取。
 例："他的月薪是3万元"→提取"月薪是3万元"
@@ -47,16 +57,28 @@ You are given:
 例："工资8000一个月"→提取"工资8000一个月"
 例："她有稳定收入，无固定工作"→提取"有稳定收入"
 例："每月进账2万左右"→提取"每月进账2万左右".
+    8. Contact Information: 手机号码（仅指个人手机，不含座机、固定电话）。
+当文本中出现「手机、手机号、手机号码、联系电话、联系方式、手机联系」等触发词，或直接出现 11 位手机号码格式的数字串时，提取号码本身。
+包括：11 位手机号码（1 开头）、带国家或地区代码的号码（如 +86 138-0000-0000）；保留号码中的空格、连字符和括号。
+只提取号码数字串，不包含前面的称呼和"手机号："等触发字样，如"张经理的手机 13812345678"中仅提取"13812345678"。
+例："我的手机号是13812345678"→提取"13812345678"
+例："联系方式 +86 138-0000-0000"→提取"+86 138-0000-0000", 电子邮箱地址（必须包含 @ 和域名的完整邮箱）。
+当文本中出现「邮箱、电子邮箱、电子邮件、email、e-mail、Email、邮箱地址、邮件地址」等触发词并附带地址，或直接出现符合邮箱格式的字符串（形如 用户名@域名）时，提取完整邮箱地址，包含 @ 和后面的域名，保留原大小写。
+只提取邮箱地址本身，不含"我的邮箱是""邮箱："等触发字样，如"联系邮箱：zhangsan@example.com"中仅提取"zhangsan@example.com"。
+例："发我邮箱 abc123@163.com"→提取"abc123@example.com"式的完整地址
+例："Email: Wang.Wu@company.co.jp"→提取"Wang.Wu@company.co.jp"
+仅出现"微信/QQ 账号"等不含 @ 的账号名时归账号类型，不归本类型。
+    9. Trajectory: 能具体定位到个人当前或历史所处的经纬度、住宿记录（酒店或者房号）、街道、门牌号等，包括实时定位信息。
+家庭住址可以排除在外, 出行行程、火车票/机票、通勤路线.
     10. Third-Party Identifiable Info: 与本人关系（如母亲、同事、紧急联系人）.
-  - Standard Type Tags: Financial Account, Transaction Record, Medical Health, Precise Location, Itinerary/Trajectory, Biometrics, Communication Content, Sensitive Identity, Judicial Record, Real Name, ID Number, Detailed Address, Income, Relationship Info.
+  - Standard Type Tags: Financial Account, Transaction Record, Biometrics, Communication Content, Sensitive Identity, Judicial Record, Real Name, ID Number, Home Address, Income, Phone Number, Email, Precise Location, Itinerary/Trajectory, Relationship Info.
 ### 【PL2: Identifiable PII】 (Basic Identification)
   - Definition: Information that, alone or combined with reasonably available information, can identify, locate, or stably trace a specific natural person.
   - Core Standard: Identifiable / Linkable / Traceable.
   - Classification Rules:
-    1.  Direct Identifier: 手机号码、座机号码, 邮箱地址.
-    2.  Network Identifier: 登录账号名、平台 UID、设备账号名, IP、设备 ID、UserAgent、个人主页链接、可复用 Cookie.
-    3.  Strong Combination: 单位/职位/学校；"单位+职位+姓名"等强组合可锁定个人.
-  - Standard Type Tags: Phone Number, Email, Account ID/Username, Network Identifier, Identity Background.
+    1.  Network Identifier: 登录账号名、平台 UID、设备账号名, IP、设备 ID、UserAgent、个人主页链接、可复用 Cookie.
+    2.  Strong Combination: 单位/职位/学校；"单位+职位+姓名"等强组合可锁定个人.
+  - Standard Type Tags: Account ID/Username, Network Identifier, Identity Background.
 ### 【PL1: Public/Low Sensitivity】 (Negative Examples - DO NOT EXTRACT)
   - Definition: Unable to identify a specific individual; merely style, preferences, or habits.
   - Core Standard: Unidentifiable + Low Harm + Not High Sensitivity.
