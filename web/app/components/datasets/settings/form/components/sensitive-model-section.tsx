@@ -2,7 +2,6 @@
 import { Input } from '@langgenius/dify-ui/input'
 import { Radio } from '@langgenius/dify-ui/radio'
 import { RadioGroup } from '@langgenius/dify-ui/radio-group'
-import { Textarea } from '@langgenius/dify-ui/textarea'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -11,16 +10,11 @@ import { useModalContext } from '@/context/modal-context'
 import { useRouter } from '@/next/navigation'
 import {
   fetchCodeDictionary,
-  fetchMemprivacyPrompt,
-  saveMemprivacyPrompt,
   savePiIDetectionMode,
 } from '@/service/knowledge/ner'
 import SensitiveRegexRulesSection from './sensitive-regex-rules-section'
 
 const rowClass = 'flex gap-x-1'
-
-// MemPrivacy prompt placeholders that must survive edits (filled at runtime).
-const MP_PROMPT_PLACEHOLDERS = ['{real_name}', '{input_dialogue_content}']
 
 const SensitiveModelSection = () => {
   const { t } = useTranslation()
@@ -29,12 +23,6 @@ const SensitiveModelSection = () => {
   const [ranerModelPath, setRanerModelPath] = useState('')
   const [piiDetectionMode, setPiiDetectionMode] = useState('1')
   const [piiSaving, setPiiSaving] = useState(false)
-
-  // MemPrivacy detection prompt (shared by PII modes 2/3) state
-  const [mpPrompt, setMpPrompt] = useState('')
-  const [mpPromptDefault, setMpPromptDefault] = useState('')
-  const [mpPromptCustomized, setMpPromptCustomized] = useState(false)
-  const [mpPromptSaving, setMpPromptSaving] = useState(false)
 
   useEffect(() => {
     fetchCodeDictionary('ranermodel')
@@ -60,18 +48,6 @@ const SensitiveModelSection = () => {
       })
   }, [])
 
-  useEffect(() => {
-    fetchMemprivacyPrompt()
-      .then((res) => {
-        setMpPrompt(res.content)
-        setMpPromptDefault(res.default_content)
-        setMpPromptCustomized(res.is_custom)
-      })
-      .catch(() => {
-        toast.error(t('form.mpPrompt.loadError', { ns: 'datasetSettings' }))
-      })
-  }, [t])
-
   const handleSavePiiMode = useCallback(() => {
     setPiiSaving(true)
     savePiIDetectionMode({
@@ -88,34 +64,6 @@ const SensitiveModelSection = () => {
         setPiiSaving(false)
       })
   }, [piiDetectionMode, t])
-
-  const handleResetMpPrompt = useCallback(() => {
-    setMpPrompt(mpPromptDefault)
-  }, [mpPromptDefault])
-
-  const handleSaveMpPrompt = useCallback(() => {
-    if (!mpPrompt.trim()) {
-      toast.error(t('form.mpPrompt.required', { ns: 'datasetSettings' }))
-      return
-    }
-    const missing = MP_PROMPT_PLACEHOLDERS.filter(ph => !mpPrompt.includes(ph))
-    if (missing.length > 0) {
-      toast.error(t('form.mpPrompt.placeholderMissing', { ns: 'datasetSettings' }))
-      return
-    }
-    setMpPromptSaving(true)
-    saveMemprivacyPrompt(mpPrompt)
-      .then(() => {
-        setMpPromptCustomized(true)
-        toast.success(t('form.mpPrompt.saveSuccess', { ns: 'datasetSettings' }))
-      })
-      .catch(() => {
-        toast.error(t('form.mpPrompt.saveError', { ns: 'datasetSettings' }))
-      })
-      .finally(() => {
-        setMpPromptSaving(false)
-      })
-  }, [mpPrompt, t])
 
   return (
     <>
@@ -244,49 +192,6 @@ const SensitiveModelSection = () => {
         {/* Sensitive Regex Rules (inside the PII model params card) */}
         <div className="mt-4">
           <SensitiveRegexRulesSection />
-        </div>
-
-        {/* MemPrivacy detection prompt editor (shared by PII modes 2/3, backed by prompts/detect.txt) */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.mpPrompt.title', { ns: 'datasetSettings' })}
-            </div>
-            <div className="mt-1 text-xs leading-4 text-text-tertiary">
-              {t('form.mpPrompt.description', { ns: 'datasetSettings' })}
-              <div className="mt-1">
-                {mpPromptCustomized
-                  ? t('form.mpPrompt.customized', { ns: 'datasetSettings' })
-                  : t('form.mpPrompt.usingDefault', { ns: 'datasetSettings' })}
-              </div>
-            </div>
-            <div className="mt-2 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleSaveMpPrompt}
-                disabled
-                className="rounded-md bg-primary-600 px-3 py-1 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
-              >
-                {mpPromptSaving ? '保存中...' : t('form.mpPrompt.save', { ns: 'datasetSettings' })}
-              </button>
-              <button
-                type="button"
-                onClick={handleResetMpPrompt}
-                disabled
-                className="rounded-md border border-divider-deep bg-transparent px-3 py-1 text-xs font-medium text-text-secondary hover:bg-components-input-bg-hover disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {t('form.mpPrompt.reset', { ns: 'datasetSettings' })}
-              </button>
-            </div>
-          </div>
-          <div className="grow">
-            <Textarea
-              aria-label={t('form.mpPrompt.title', { ns: 'datasetSettings' })}
-              className="h-80 resize-y bg-components-input-bg-hover font-mono text-xs"
-              value={mpPrompt}
-              onValueChange={value => setMpPrompt(value)}
-            />
-          </div>
         </div>
       </div>
     </>

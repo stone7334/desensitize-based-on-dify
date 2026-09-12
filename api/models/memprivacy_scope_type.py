@@ -47,11 +47,12 @@ class MemprivacyScopeType(TypeBase):
     - ``enabled``    — the per-type checkbox of the detection-scope feature
                        (replaces the ``mpscope`` code_dictionary rows).
     - ``ui_disabled``— admin lock: when True the type is permanently hidden
-                       from the settings UI (greyed out, checkbox/edit/delete
+                       from the settings UI (greyed out, checkbox/edit
                        disabled) and forced ``enabled=False`` at save time.
                        Used to retire a type without deleting its row.
-    - ``is_builtin`` — builtin rows cannot be deleted (only edited); custom
-                       rows can be deleted outright.
+    - ``is_builtin`` — marks factory-seeded rows. Deletion is allowed for
+                       builtin and custom rows alike; ``ui_disabled`` rows
+                       are still deletable on purpose (hard retirement).
 
     Loaded per detection *task* (not per segment) via
     ``internal.memprivacy.memprivacy_infer.load_memprivacy_scope_context``.

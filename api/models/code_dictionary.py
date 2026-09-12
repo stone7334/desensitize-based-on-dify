@@ -29,7 +29,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from libs.uuid_utils import uuidv7
 
 from .base import TypeBase
-from .types import StringUUID
+from .types import LongText, StringUUID
 
 
 class CodeDictionary(TypeBase):
@@ -66,6 +66,10 @@ class CodeDictionary(TypeBase):
     code_level1: Mapped[str] = mapped_column(sa.String(20), nullable=False)
     code_name: Mapped[str] = mapped_column(sa.String(256), nullable=False)
     code_level2: Mapped[str | None] = mapped_column(sa.String(20), nullable=True, default=None)
+    # Long-form payload for entries whose content exceeds ``code_name``
+    # (256 chars). Currently used by ``code_type='mpstatic'`` rows, which
+    # store the seven read-only MemPrivacy prompt sections (up to ~3k chars).
+    code_content: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     enabled: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, server_default=sa.text("true"), default=True)
     sort_order: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     created_at: Mapped[datetime] = mapped_column(

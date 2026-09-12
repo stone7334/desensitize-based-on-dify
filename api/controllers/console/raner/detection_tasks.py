@@ -157,6 +157,11 @@ def _serialize_task(task: DetectionTask, include_files: bool = False, files: lis
             "live_total_tokens": getattr(task, "live_total_tokens", 0) or 0,
             "live_completion_tokens": getattr(task, "live_completion_tokens", 0) or 0,
             "live_llm_latency": getattr(task, "live_llm_latency", 0.0) or 0.0,
+            # Whether an archived prompt template exists for this task. Only
+            # the boolean is embedded in list/detail payloads — the full text
+            # is fetched on demand from the .../prompt sub-resource so task
+            # lists stay light.
+            "has_prompt": bool(getattr(task, "prompt_snapshot", None)),
             "created_by": task.created_by,
             "created_at": task.created_at.isoformat() if task.created_at else None,
             "updated_at": task.updated_at.isoformat() if task.updated_at else None,
@@ -602,6 +607,59 @@ class DetectionTaskDetailApi(Resource):
             raise
 
         return {"success": True}, 200
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/detection-tasks/<uuid:task_id>/prompt")
+class DetectionTaskPromptApi(Resource):
+    """Read the archived prompt template of a single detection task.
+
+    Every MemPrivacy task (text detection modes 2/3) archives the assembled
+    prompt template once when it starts — static sections + PL manuals +
+    builtin type tags + this task's detection-scope block — with its runtime
+    placeholders intact and without any dialogue content. RaNER tasks (mode
+    1) and historical tasks have no archive (404).
+    """
+
+    @console_ns.doc("get_detection_task_prompt")
+    @console_ns.doc(description="Get the archived prompt template of a detection task")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "task_id": "Task ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID, task_id: UUID):
+        """Return ``{prompt_snapshot, mode}`` for review in a new window."""
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+        task_id_str = str(task_id)
+
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except Exception as e:
+            from werkzeug.exceptions import Forbidden
+
+            raise Forbidden(str(e))
+
+        task = db.session.scalar(
+            select(DetectionTask).where(
+                DetectionTask.id == task_id_str,
+                DetectionTask.tenant_id == current_tenant_id,
+                DetectionTask.dataset_id == dataset_id_str,
+            )
+        )
+        if not task:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Task not found.")
+
+        snapshot = getattr(task, "prompt_snapshot", None)
+        if not snapshot:
+            return {"error": "No archived prompt for this task"}, 404
+        return {"prompt_snapshot": snapshot, "mode": task.mode}, 200
 
 
 @console_ns.route("/datasets/<uuid:dataset_id>/detection-tasks/batch-delete")

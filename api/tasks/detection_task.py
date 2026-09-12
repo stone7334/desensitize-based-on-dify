@@ -69,6 +69,9 @@ from internal.memprivacy.memprivacy_infer import (
 from internal.memprivacy.memprivacy_infer import (
     load_memprivacy_scope_context as _preloaded_load_memprivacy_scope_context,
 )
+from internal.memprivacy.memprivacy_infer import (
+    render_prompt_template as _preloaded_render_prompt_template,
+)
 from internal.raner_local.raner_infer import (
     _ensure_raner_available as _preloaded_ensure_raner_available,
 )
@@ -664,6 +667,41 @@ def _mark_task_failed_globally(task_id: str, error: Exception):
         db.session.rollback()
 
 
+def _archive_task_prompt_snapshot(task_id: str) -> None:
+    """Archive the MemPrivacy task's assembled prompt template, once.
+
+    The archived text is what the model receives minus the per-segment
+    dialogue: seven fixed sections + PL level manuals + the checked types
+    (the selection is enforced purely at assembly time — there is no
+    detection-scope block), with the ``{real_name}`` /
+    ``{input_dialogue_content}`` placeholders intact — so no dialogue
+    content is ever persisted. Stored on
+    ``datasets_detection_tasks.prompt_snapshot`` and reviewable from the
+    task list. A conditional UPDATE makes it a one-shot: worker retries and
+    resumed tasks keep the original archive. Archival is best-effort — a
+    failure is logged and rolled back but never aborts detection.
+    """
+    try:
+        snapshot = _preloaded_render_prompt_template()
+    except Exception:
+        logger.exception("Failed to assemble prompt snapshot for task %s", task_id)
+        db.session.rollback()
+        return
+    try:
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(
+                DetectionTask.id == task_id,
+                DetectionTask.prompt_snapshot.is_(None),
+            )
+            .values(prompt_snapshot=snapshot)
+        )
+        db.session.commit()
+    except Exception:
+        logger.exception("Failed to persist prompt snapshot for task %s", task_id)
+        db.session.rollback()
+
+
 @shared_task(queue="dataset", bind=True, max_retries=None)
 def run_detection_task(self, task_id: str):
     """Execute a detection task asynchronously with a global safety net.
@@ -826,6 +864,21 @@ def _run_detection_task_impl(self, task_id: str):
         db.session.commit()
         return
     account.set_tenant_id(tenant_id)
+
+    # MemPrivacy modes (2/3): load the taxonomy snapshot once per worker
+    # invocation. A taxonomy outage fails the task instead of degrading.
+    # The assembled prompt template is archived on the task row (template
+    # only — placeholders intact, no dialogue content).
+    scope_ctx = None
+    if mode in {"2", "3"}:
+        try:
+            scope_ctx = _preloaded_load_memprivacy_scope_context()
+        except ScopeContextError:
+            logger.exception("Detection taxonomy unavailable for task %s", task_id)
+            task.status = TaskStatus.FAILED
+            db.session.commit()
+            return
+        _archive_task_prompt_snapshot(task_id)
 
     if self.request.retries == 0:
         try:
@@ -1119,6 +1172,7 @@ def _run_detection_task_impl(self, task_id: str):
                     tokens_used, file_completion_tokens, file_llm_latency,
                 ) = _detect_segments_and_update_progress(
                     task_file.document_id, tenant_id, mode, task_id,
+                    scope_ctx=scope_ctx,
                 )
             except ModelUnavailableError as e:
                 # Model backend is down/unauthorized: fail the current
@@ -1560,6 +1614,9 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
             # Taxonomy outage must fail the task — never silently fall back
             # to a default type set (project constraint).
             scope_ctx = _preloaded_load_memprivacy_scope_context()
+            # Archive the assembled template (placeholders intact, no
+            # dialogue content) so it can be reviewed from the task list.
+            _archive_task_prompt_snapshot(task_id)
         else:
             _preloaded_ensure_raner_available()
     except ValueError as e:

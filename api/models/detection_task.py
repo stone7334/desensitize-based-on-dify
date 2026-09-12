@@ -178,6 +178,13 @@ class DetectionTask(TypeBase):
     live_llm_latency: Mapped[float] = mapped_column(
         sa.Float, nullable=False, server_default=sa.text("0"), default=0
     )
+    # MemPrivacy modes (2/3) only: the fully-assembled prompt template of
+    # this task (static sections + level manuals + runtime scope/custom-type
+    # blocks), captured once when the task starts. Deliberately stores the
+    # TEMPLATE — placeholders {real_name}/{input_dialogue_content} are left
+    # intact, so no dialogue content is ever persisted here. NULL for RaNER
+    # tasks and tasks created before this column existed.
+    prompt_snapshot: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp(), init=False
     )

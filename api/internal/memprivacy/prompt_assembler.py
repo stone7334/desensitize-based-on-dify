@@ -10,16 +10,24 @@ sections (PL4/PL3/PL2) are now table-driven:
   the level's Classification Rules bullets and Standard Type Tags line.
 
 Everything else (role, task, core principles, PL1 negatives, granularity
-rules, output format, example, input anchor) stays in the static template
-``prompts/detect.skeleton.txt``. Custom types are NOT part of this static
-manual — they keep being taught via the runtime custom-definitions block in
-``memprivacy_infer._build_instruction_block``.
+rules, output format, example, input anchor) is stored as seven fixed
+sections in ``code_dictionary`` (``code_type='mpstatic'``), seeded from the
+shipped ``prompts/detect.skeleton.txt`` by Alembic migration
+``c1d2e3f4a5b6``. Every scope-type row (builtin seed rows and rows created
+from the settings UI) renders through the same per-type Classification
+Rules bullets — there is no separate custom-type path.
 
-With factory seeds the assembled output is byte-identical to the factory
-``detect.txt`` (verified by ``dev/memprivacy_prompt_zero_diff.py``).
+Runtime assembly (:func:`assemble_detection_prompt`) reads only database
+tables — the on-disk ``detect.txt`` is no longer consulted (the prompt
+files stay on disk solely as migration seed / factory backup). Since the
+Classification Rules flattening (one ``N<sep><English Tag>: <rule>``
+bullet per type, replacing the factory per-theme-group merged bullets)
+the assembled prompt intentionally differs in structure from the factory
+``detect.txt``; ``dev/memprivacy_prompt_zero_diff.py`` therefore verifies
+the section re-stitching glue and per-type bullet presence instead of
+byte identity.
 """
 
-import difflib
 import logging
 from collections import OrderedDict
 from pathlib import Path
@@ -71,6 +79,13 @@ def render_level_section(level_row, builtin_types: list) -> str:
     ``level``/``heading_en``/``heading_tag_en``/``definition_en``/
     ``core_standard_en``/``bullet_sep``; ``builtin_types`` are the level's
     builtin scope-type rows ordered by ``sort_order`` (objects or dicts).
+
+    Classification Rules render one bullet per TYPE (flattened, per-type
+    format): ``N<sep><English Tag>: <rule>``. The bullet label is exactly the
+    ``label_en`` tag the model must output, so every rule is explicitly bound
+    to its output token. All type rows — builtin seeds and admin-created rows
+    alike — render through this single path; no per-theme-group merging and
+    no separate custom-type handling.
     """
 
     def _get(row, name: str):
@@ -78,18 +93,6 @@ def render_level_section(level_row, builtin_types: list) -> str:
 
     members = [t for t in builtin_types if _get(t, "privacy_level") == _get(level_row, "level")]
     members.sort(key=lambda t: _get(t, "sort_order"))
-
-    # Group by theme group, preserving first-appearance (sort) order.
-    groups: OrderedDict[str, dict] = OrderedDict()
-    for t in members:
-        key = _get(t, "group_name") or ""
-        group = groups.setdefault(
-            key,
-            {"group_en": _get(t, "group_en") or "", "members": [], "note": None},
-        )
-        group["members"].append(t)
-        if group["note"] is None and _get(t, "rule_note_en"):
-            group["note"] = _get(t, "rule_note_en")
 
     lines = [
         f"### 【{_get(level_row, 'level')}: {_get(level_row, 'heading_en')}】 {_get(level_row, 'heading_tag_en')}",
@@ -99,19 +102,19 @@ def render_level_section(level_row, builtin_types: list) -> str:
     ]
 
     sep = _get(level_row, "bullet_sep") or ". "
-    for idx, group in enumerate(groups.values(), start=1):
+    for idx, t in enumerate(members, start=1):
         # Prefer the Chinese rule (admin-facing, semantically richest for the
         # Chinese MemPrivacy model); fall back to rule_en when rule is empty.
         # This makes builtin and custom types behave identically — both feed
         # the model through the same field.
-        fragment = ", ".join(_get(m, "rule") or _get(m, "rule_en") or "" for m in group["members"])
+        rule = _get(t, "rule") or _get(t, "rule_en") or ""
         # Append a trailing period for sentence closure. Existing trailing
         # punctuation (".", "等") is preserved to avoid double-termination.
-        if fragment and fragment[-1] not in (".", "等", "。"):
-            fragment += "."
-        lines.append(f"    {idx}{sep}{group['group_en']}: {fragment}")
-        if group["note"]:
-            lines.append(f"        - *[Note]* {group['note']}")
+        if rule and rule[-1] not in (".", "等", "。"):
+            rule += "."
+        lines.append(f"    {idx}{sep}{_get(t, 'label_en')}: {rule}")
+        if _get(t, "rule_note_en"):
+            lines.append(f"        - *[Note]* {_get(t, 'rule_note_en')}")
 
     tags = ", ".join(_get(t, "label_en") for t in members)
     if not tags.endswith("."):
@@ -154,7 +157,14 @@ def read_static_sections(skeleton_text: str | None = None) -> dict[str, str]:
 
 
 def assemble_prompt(skeleton_text: str, level_rows, builtin_types) -> str:
-    """Pure assembly: replace the three section tokens in ``skeleton_text``."""
+    """Pure assembly: replace the three section tokens in ``skeleton_text``.
+
+    Retained for the dev structural check (``dev/
+    memprivacy_prompt_zero_diff.py``): skeleton-token assembly must equal the
+    ``assemble_from_sections`` re-stitching. Runtime assembly goes through
+    :func:`assemble_from_sections` instead and no longer reads any on-disk
+    prompt file.
+    """
     levels = {r.level: r for r in level_rows}
     result = skeleton_text
     for level, token in _SECTION_TOKENS.items():
@@ -168,74 +178,123 @@ def assemble_prompt(skeleton_text: str, level_rows, builtin_types) -> str:
     return result
 
 
+# --- DB-driven assembly (single runtime source) ---------------------------
+
+# The seven fixed sections live in ``code_dictionary`` (code_type below),
+# ordered for assembly. The PL4/PL3/PL2 blocks render between
+# ``core_principles`` and ``pl1_negatives`` from the structured tables.
+STATIC_SECTION_CODE_TYPE = "mpstatic"
+_STATIC_SECTION_ORDER = (
+    "role_task",
+    "core_principles",
+    "pl1_negatives",
+    "granularity",
+    "output_format",
+    "few_shot",
+    "input_anchor",
+)
+
+# The factory skeleton separates granularity/output-format and
+# few-shot/input-anchor with a horizontal rule; all other sections are
+# adjacent lines. The glue reproduces the factory file byte-for-byte.
+_SECTION_SEPARATOR = "\n---\n"
+
+
 class PromptAssemblyError(RuntimeError):
     """Raised when the structured prompt cannot be assembled from the DB."""
 
 
+def load_static_sections() -> dict[str, str]:
+    """Load the seven fixed prompt sections from ``code_dictionary``.
+
+    Returns ``{key: text}`` keyed by :data:`_STATIC_SECTION_ORDER`. Raises
+    :class:`PromptAssemblyError` when any section is missing or empty —
+    callers surface this instead of silently assembling a partial prompt.
+    """
+    from models.code_dictionary import CodeDictionary
+
+    rows = db.session.scalars(
+        select(CodeDictionary)
+        .where(
+            CodeDictionary.code_type == STATIC_SECTION_CODE_TYPE,
+            CodeDictionary.enabled.is_(True),
+        )
+        .order_by(CodeDictionary.sort_order)
+    ).all()
+    sections = {row.code_level1: (row.code_content or "") for row in rows}
+    missing = [key for key in _STATIC_SECTION_ORDER if not sections.get(key)]
+    if missing:
+        raise PromptAssemblyError(
+            f"missing static prompt sections in code_dictionary "
+            f"({STATIC_SECTION_CODE_TYPE}): {', '.join(missing)}"
+        )
+    return sections
+
+
+def assemble_from_sections(
+    sections: dict[str, str],
+    level_rows,
+    builtin_types,
+) -> str:
+    """Assemble the full prompt template purely from DB-sourced parts.
+
+    ``sections`` is the seven fixed sections; ``level_rows`` the three PL
+    heading rows; ``builtin_types`` all non-ui-disabled scope-type rows
+    (builtin and admin-created alike — one unified render path).
+    """
+    levels = {r.level: r for r in level_rows}
+    rendered_levels = []
+    for level in _LEVEL_ORDER:
+        row = levels.get(level)
+        if row is None:
+            raise PromptAssemblyError(f"missing prompt level row: {level}")
+        rendered_levels.append(render_level_section(row, list(builtin_types)))
+
+    # role_task → core_principles → PL4/PL3/PL2 → PL1 → granularity are
+    # adjacent lines; "---" rules precede output_format and input_anchor.
+    adjacent = [
+        sections["role_task"],
+        sections["core_principles"],
+        *rendered_levels,
+        sections["pl1_negatives"],
+        sections["granularity"],
+    ]
+    result = "\n".join(adjacent)
+    result += _SECTION_SEPARATOR + sections["output_format"]
+    result += "\n" + sections["few_shot"]
+    result += _SECTION_SEPARATOR + sections["input_anchor"]
+    # Match the factory file, which ends with a trailing newline.
+    if not result.endswith("\n"):
+        result += "\n"
+    for marker in _REQUIRED_MARKERS:
+        if marker not in result:
+            raise PromptAssemblyError(f"assembled prompt is missing required marker: {marker}")
+    return result
+
+
 def assemble_detection_prompt() -> str:
-    """Render the full detection prompt from skeleton + DB rows."""
+    """Render the full detection prompt template from the DB tables.
+
+    Static sections (``code_dictionary`` code_type='mpstatic'), PL heading
+    rows (``memprivacy_prompt_levels``) and the checked (``enabled``),
+    non-ui-disabled type rows (``memprivacy_scope_types`` — builtin and
+    admin-created rows alike, one unified logic) are the single source — no
+    on-disk prompt file is read at runtime. Unchecked types are simply absent
+    from the manual; there is no separate whitelist block.
+    """
     from models.memprivacy_prompt_level import MemprivacyPromptLevel
     from models.memprivacy_scope_type import MemprivacyScopeType
 
-    try:
-        skeleton = _SKELETON_FILE.read_text(encoding="utf-8")
-    except OSError as e:
-        raise PromptAssemblyError(f"prompt skeleton unreadable: {_SKELETON_FILE}: {e}") from e
-
+    sections = load_static_sections()
     level_rows = list(db.session.scalars(select(MemprivacyPromptLevel)).all())
-    builtin_rows = list(
+    type_rows = list(
         db.session.scalars(
             select(MemprivacyScopeType)
             .where(
-                MemprivacyScopeType.is_builtin.is_(True),
                 MemprivacyScopeType.ui_disabled.is_(False),
+                MemprivacyScopeType.enabled.is_(True),
             )
             .order_by(MemprivacyScopeType.sort_order)
         ).all()
     )
-    return assemble_prompt(skeleton, level_rows, builtin_rows)
-
-
-def rewrite_detection_prompt() -> str:
-    """Assemble from the DB and overwrite ``detect.txt``.
-
-    Returns the assembled text. Raises :class:`PromptAssemblyError` on
-    failure (the on-disk file is left untouched). Callers invoke this after
-    structured-section edits so the file and the settings table stay in sync;
-    detection itself re-reads the file on every call, so no restart needed.
-    """
-    from .memprivacy_infer import save_detection_prompt_file
-
-    assembled = assemble_detection_prompt()
-    save_detection_prompt_file(assembled)
-    return assembled
-
-
-def diff_detection_prompt() -> dict:
-    """Compare assembled (DB-driven) text vs the on-disk ``detect.txt``.
-
-    Returns ``{identical, diff, assembled, current}`` where ``diff`` is a
-    unified-diff string (empty when identical).
-    """
-    from .memprivacy_infer import _PROMPT_FILE
-
-    assembled = assemble_detection_prompt()
-    try:
-        current = _PROMPT_FILE.read_text(encoding="utf-8")
-    except OSError:
-        current = ""
-
-    identical = assembled == current
-    diff_lines = difflib.unified_diff(
-        current.splitlines(),
-        assembled.splitlines(),
-        fromfile="current detect.txt",
-        tofile="assembled from settings",
-        lineterm="",
-    )
-    return {
-        "identical": identical,
-        "diff": "\n".join(diff_lines),
-        "assembled": assembled,
-        "current": current,
-    }
+    return assemble_from_sections(sections, level_rows, type_rows)

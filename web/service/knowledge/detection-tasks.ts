@@ -61,6 +61,9 @@ export type DetectionTask = {
   live_total_tokens: number
   live_completion_tokens: number
   live_llm_latency: number
+  // True when the task archived an assembled prompt template (MemPrivacy
+  // modes 2/3). The full text is fetched on demand via getDetectionTaskPrompt.
+  has_prompt?: boolean
   created_by: string
   created_at: string | null
   updated_at: string | null
@@ -171,6 +174,19 @@ export function stopDetectionTask(
   taskId: string,
 ): Promise<DetectionTask> {
   return post<DetectionTask>(`/datasets/${datasetId}/detection-tasks/${taskId}/stop`, { body: {} })
+}
+
+export type DetectionTaskPromptResponse = {
+  // The archived prompt TEMPLATE (placeholders intact, no dialogue content).
+  prompt_snapshot: string
+  mode: string
+}
+
+export function getDetectionTaskPrompt(
+  datasetId: string,
+  taskId: string,
+): Promise<DetectionTaskPromptResponse> {
+  return get<DetectionTaskPromptResponse>(`/datasets/${datasetId}/detection-tasks/${taskId}/prompt`)
 }
 
 // ----------------------------------------------------------------------------

@@ -25,6 +25,7 @@ import {
   batchDeleteDetectionTasks,
   getDetectionTask,
   getDetectionTaskProgress,
+  getDetectionTaskPrompt,
   listDetectionTasks,
   runDetectionTask,
   stopDetectionTask,
@@ -446,6 +447,25 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     })
   }, [])
 
+  // 新窗口查阅任务启动时存档的 prompt 模板（MemPrivacy 模式，占位符原样、不含对话）
+  const handleViewPrompt = useCallback((task: DetectionTask) => {
+    const win = window.open()
+    if (!win) {
+      toast.error(t('detectionTasks.prompt.error', { ns: 'dataset' }))
+      return
+    }
+    win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${task.name}</title></head><body style="margin:0"><pre id="prompt" style="margin:0;padding:16px;font-size:13px;line-height:1.6;white-space:pre-wrap;word-break:break-word;font-family:Menlo,Consolas,monospace">${t('detectionTasks.prompt.loading', { ns: 'dataset' })}</pre></body></html>`)
+    win.document.close()
+    getDetectionTaskPrompt(datasetId, task.id)
+      .then((res) => {
+        win.document.getElementById('prompt')!.textContent = res.prompt_snapshot
+      })
+      .catch(() => {
+        win.document.getElementById('prompt')!.textContent = t('detectionTasks.prompt.error', { ns: 'dataset' })
+        toast.error(t('detectionTasks.prompt.error', { ns: 'dataset' }))
+      })
+  }, [datasetId, t])
+
   const handleToggleSelectAll = useCallback((checked: boolean) => {
     const nonRunningIds = taskList
       .filter(t => t.status !== 'running')
@@ -735,7 +755,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                     onMouseEnter={() => setTaskListHover(true)}
                     onMouseLeave={() => setTaskListHover(false)}
                   >
-                    <table className="w-full min-w-[992px] border-collapse border-0 text-sm">
+                    <table className="w-full min-w-[1056px] border-collapse border-0 text-sm">
                       <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
                         <tr>
                           <td className="w-6 px-2">
@@ -766,6 +786,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           <td className="w-20">{t('detectionTasks.col.completedAt', { ns: 'dataset' })}</td>
                           <td className="w-16">{t('detectionTasks.col.durationSec', { ns: 'dataset' })}</td>
                           <td className="w-24">{t('detectionTasks.col.rate', { ns: 'dataset' })}</td>
+                          <td className="w-16">{t('detectionTasks.col.prompt', { ns: 'dataset' })}</td>
                         </tr>
                       </thead>
                       <tbody className="text-text-secondary">
@@ -872,6 +893,22 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                               </td>
                               <td className="w-24 px-3 py-2 text-xs text-text-secondary">
                                 {taskRateText}
+                              </td>
+                              <td className="w-16 px-3 py-2 text-xs">
+                                {task.has_prompt
+                                  ? (
+                                      <span
+                                        className="cursor-pointer text-text-accent hover:underline"
+                                        title={t('detectionTasks.col.prompt', { ns: 'dataset' })}
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          handleViewPrompt(task)
+                                        }}
+                                      >
+                                        {t('detectionTasks.col.prompt', { ns: 'dataset' })}
+                                      </span>
+                                    )
+                                  : <span className="text-text-tertiary">-</span>}
                               </td>
                             </tr>
                           )

@@ -181,13 +181,9 @@ export function saveVlPrompt(content: string): Promise<{ success: boolean }> {
   return post<{ success: boolean }>('/inner/raner/vl-prompt', { body: { content } })
 }
 
-export function fetchMemprivacyPrompt(): Promise<VlPromptResponse> {
-  return get<VlPromptResponse>('/inner/raner/memprivacy-prompt')
-}
-
-export function saveMemprivacyPrompt(content: string): Promise<{ success: boolean }> {
-  return post<{ success: boolean }>('/inner/raner/memprivacy-prompt', { body: { content } })
-}
+// MemPrivacy text detection no longer has an editable prompt file: the
+// template is assembled from DB tables at runtime. Use
+// fetchMemprivacyPromptPreview to view the currently assembled template.
 
 // MemPrivacy configurable detection scope (text modes 2/3): taxonomy rows
 // (28 factory types + admin-defined custom ones) live in the
@@ -226,10 +222,10 @@ export type MpPromptLevel = {
   is_customized: boolean
 }
 
-// Read-only skeleton sections (detect.skeleton.txt fragments shown in the
-// settings UI for reference; they are not editable there). Together they
-// cover every skeleton line except the three {{PLx_SECTION}} tokens, which
-// are edited via the level modals and the type tables.
+// Read-only fixed sections stored in code_dictionary (code_type='mpstatic'),
+// shown in the settings UI for reference; they are not editable there.
+// Together they cover every template line except the three PL4/PL3/PL2
+// sections, which are edited via the level modals and the type tables.
 export type MpStaticSections = {
   role_task: string
   core_principles: string
@@ -301,17 +297,15 @@ export function deleteMemprivacyScopeType(id: string): Promise<void> {
   return withReadableError(del<void>(`/inner/raner/memprivacy-custom-types/${id}`))
 }
 
-// --- structured prompt assembly (detect.txt rendered from the tables) ---
+// --- structured prompt assembly (template rendered from the DB tables) ---
 
-export type MpPromptDiffResponse = {
-  identical: boolean
-  diff: string
+export type MpPromptPreviewResponse = {
+  /** Fully assembled current prompt template; placeholders kept intact. */
   assembled: string
-  current: string
 }
 
-export function fetchMemprivacyPromptDiff(): Promise<MpPromptDiffResponse> {
-  return get<MpPromptDiffResponse>('/inner/raner/memprivacy-prompt/diff')
+export function fetchMemprivacyPromptPreview(): Promise<MpPromptPreviewResponse> {
+  return get<MpPromptPreviewResponse>('/inner/raner/memprivacy-prompt/preview')
 }
 
 export type UpdateMpPromptLevelRequest = {

@@ -34,13 +34,16 @@ Key invariants & gotchas
   array, but there is no structured-output / schema enforcement layer. The
   raw text is parsed with ``json_repair`` to be robust against stray
   characters, extra commas, or trailing non-JSON content.
-- **Editable prompt file**: the prompt lives in ``prompts/detect.txt`` and is
-  re-read from disk on every call (no in-memory cache), so console edits
-  take effect immediately without a restart. Placeholders ``{real_name}``
+- **DB-assembled prompt**: the prompt template is assembled from database
+  tables on every call (seven fixed sections in ``code_dictionary`` plus
+  the PL level rows and builtin type rows — see
+  :func:`internal.memprivacy.prompt_assembler.assemble_detection_prompt`),
+  so console edits take effect immediately without a restart and no
+  on-disk prompt file is read at runtime. Placeholders ``{real_name}``
   and ``{input_dialogue_content}`` are filled with plain ``str.replace`` —
   never ``str.format`` — so arbitrary braces/JSON examples in the template
-  are safe. ``prompts/detect.default.txt`` is the factory backup powering
-  the console "reset to default" action and is never written at runtime.
+  are safe. The shipped ``prompts/detect.*.txt`` files are only the
+  migration seed / factory backup and are never written at runtime.
 - **Table-driven detection taxonomy**: the sensitive-type definitions (28
   factory types plus admin-defined custom ones) live in the
   ``memprivacy_scope_types`` table (see ``models/memprivacy_scope_type.py``)
@@ -62,7 +65,6 @@ import logging
 import operator
 import re
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 try:
@@ -94,11 +96,6 @@ _MODE_LABELS = {
     "3": "Qwen3-1.7B-MemPrivacy-1.7B-RL",
 }
 
-# Directory holding prompt template files (shipped with this module).
-_PROMPT_DIR = Path(__file__).parent / "prompts"
-_PROMPT_FILE = _PROMPT_DIR / "detect.txt"
-_DEFAULT_PROMPT_FILE = _PROMPT_DIR / "detect.default.txt"
-
 # Placeholders substituted at runtime. Kept as plain string tokens (filled
 # with str.replace, not str.format) so the template can contain arbitrary
 # braces / JSON examples without escaping.
@@ -106,42 +103,31 @@ _PLACEHOLDER_REAL_NAME = "{real_name}"
 _PLACEHOLDER_DIALOGUE = "{input_dialogue_content}"
 
 
-def _load_prompt_template() -> str:
-    """Read the live prompt template from disk (re-read on every call)."""
-    return _PROMPT_FILE.read_text(encoding="utf-8")
+def render_prompt_template() -> str:
+    """Assemble the task's prompt template from the database.
 
+    The base template (seven fixed sections + PL level manuals + the checked
+    types) is assembled from the structured tables by
+    :func:`internal.memprivacy.prompt_assembler.assemble_detection_prompt`.
+    Unchecked types are simply absent from the manual — there is no separate
+    detection-scope block; the selection is enforced solely by which types
+    are rendered (plus the entity post-filter).
 
-def get_detection_prompt_files() -> tuple[str, str]:
-    """Return ``(current, default)`` prompt texts for the console API.
-
-    ``current`` is the live ``detect.txt`` used by :func:`_build_prompt_messages`;
-    ``default`` is the factory backup ``detect.default.txt`` backing the
-    console "reset to default" action. Both read fresh from disk.
-
-    Raises:
-        OSError: when either prompt file is missing/unreadable; the console
-            controller translates this into a 404 response.
+    Returns the TEMPLATE with ``{real_name}`` / ``{input_dialogue_content}``
+    placeholders intact — this exact text is the per-task archive stored on
+    ``datasets_detection_tasks.prompt_snapshot`` and must never contain
+    dialogue content. Re-assembled on every inference call, so settings
+    edits take effect immediately without a restart.
     """
-    current = _PROMPT_FILE.read_text(encoding="utf-8")
-    default = _DEFAULT_PROMPT_FILE.read_text(encoding="utf-8")
-    return current.strip(), default.strip()
+    from .prompt_assembler import assemble_detection_prompt
+
+    return assemble_detection_prompt()
 
 
-def save_detection_prompt_file(content: str) -> None:
-    """Persist an edited detection prompt back to ``detect.txt``.
-
-    Direct overwrite; :func:`_load_prompt_template` re-reads the file on
-    every call, so a saved prompt takes effect without a process restart.
-    The caller (console controller) validates ``content`` (non-empty, length
-    cap, both placeholders present) before invoking this.
-    """
-    _PROMPT_FILE.write_text(content, encoding="utf-8")
-
-
-def _build_prompt_messages(text: str, scope_ctx: "MemprivacyScopeContext") -> list:
+def _build_prompt_messages(text: str) -> list:
     """Build the prompt messages for MemPrivacy following the official reference.
 
-    The prompt template (``prompts/detect.txt``, synced with
+    The prompt template (DB-assembled, synced with
     MemTensor/MemPrivacy ``src/prompts/extract_privacy.txt``) carries two
     placeholders:
 
@@ -155,14 +141,8 @@ def _build_prompt_messages(text: str, scope_ctx: "MemprivacyScopeContext") -> li
     - ``{input_dialogue_content}`` — the dialogue text, JSON-serialised so
       the model sees a clear boundary between instructions and data.
 
-    ``scope_ctx`` is the task-level taxonomy snapshot (see
-    :func:`load_memprivacy_scope_context`). Its ``instruction_block`` is
-    injected immediately before the ``# Input`` section and may contain:
-
-    - a detection-scope section restricting extraction to the enabled types
-      (only when the selection is narrower than the full taxonomy), and/or
-    - definitions of the admin-defined custom types so the model can emit
-      their tags.
+    Scope enforcement happens at assembly time (unchecked types are absent
+    from the manual) plus the entity post-filter at parse time.
 
     The official reference implementation (MemTensor/MemPrivacy README and
     ``src/`` writer function) concatenates ``system_prompt + query`` and
@@ -174,16 +154,7 @@ def _build_prompt_messages(text: str, scope_ctx: "MemprivacyScopeContext") -> li
     Placeholders are filled with ``str.replace`` (not ``str.format``), so
     braces in the template's JSON examples need no escaping.
     """
-    template = _load_prompt_template()
-
-    scope_block = scope_ctx.instruction_block
-    if scope_block:
-        if _SCOPE_ANCHOR in template:
-            template = template.replace(_SCOPE_ANCHOR, f"{scope_block}{_SCOPE_ANCHOR}", 1)
-        else:
-            # Customised prompt with the anchor removed: append at the end so
-            # the scope restriction still reaches the model.
-            template = f"{template.rstrip()}\n\n{scope_block}"
+    template = render_prompt_template()
 
     dialogue_content = json.dumps(
         {"role": "user", "content": text},
@@ -252,9 +223,6 @@ class MemprivacyScopeContext:
             detected entities' ``entity_type``).
         enabled_codes: canonical codes whose checkbox is on.
         scope_codes: every known canonical code (enabled or not).
-        instruction_block: prebuilt prompt fragment (detection scope when the
-            selection is narrower than the full taxonomy, plus definitions
-            of enabled custom types) injected before the ``# Input`` anchor.
     """
 
     __slots__ = (
@@ -263,7 +231,6 @@ class MemprivacyScopeContext:
         "code_to_zh",
         "enabled_codes",
         "scope_codes",
-        "instruction_block",
     )
 
     def __init__(self, rows: list) -> None:
@@ -299,49 +266,6 @@ class MemprivacyScopeContext:
 
         self.enabled_codes = frozenset(r.code for r in rows if r.enabled)
         self.scope_codes = frozenset(r.code for r in rows)
-        self.instruction_block = self._build_instruction_block()
-
-    def _build_instruction_block(self) -> str:
-        blocks: list[str] = []
-
-        # 1) Detection scope: only injected when the selection is narrower
-        #    than the full taxonomy (the stock prompt already extracts everything).
-        if self.enabled_codes < self.scope_codes:
-            lines = [
-                "# Detection Scope",
-                "For THIS analysis only, extract information of EXACTLY the privacy types listed below. "
-                "Do NOT extract any other type even if it matches the PL2-PL4 rules above.",
-            ]
-            by_level: dict[str, list[str]] = {}
-            for t in self.types:
-                if t["code"] in self.enabled_codes:
-                    by_level.setdefault(str(t["privacy_level"]), []).append(str(t["label_en"]))
-            for level in ("PL4", "PL3", "PL2"):
-                labels = by_level.get(level)
-                if labels:
-                    lines.append(f"- {level}: {', '.join(labels)}")
-            blocks.append("\n".join(lines))
-
-        # 2) Custom type definitions: the stock prompt knows nothing about
-        #    admin-defined types, so teach the model their tags + rules.
-        custom = [
-            t
-            for t in self.types
-            if not t["is_builtin"] and t["code"] in self.enabled_codes and t["rule"]
-        ]
-        if custom:
-            lines = [
-                "# Custom Type Definitions (Admin-Configured)",
-                "Besides the standard PL2-PL4 types above, also extract the following "
-                "user-defined sensitive types when the content matches their description:",
-            ]
-            for t in custom:
-                lines.append(f"- `{t['label_en']}` (privacy level {t['privacy_level']}): {t['rule']}")
-            blocks.append("\n".join(lines))
-
-        if not blocks:
-            return ""
-        return "\n\n".join(blocks) + "\n\n"
 
 
 def load_memprivacy_scope_context() -> MemprivacyScopeContext:
@@ -380,17 +304,11 @@ def load_memprivacy_scope_context() -> MemprivacyScopeContext:
 
     ctx = MemprivacyScopeContext(rows)
     _logger.info(
-        "MemPrivacy taxonomy loaded: %d types (%d enabled, %d custom)",
+        "MemPrivacy taxonomy loaded: %d types (%d enabled)",
         len(ctx.scope_codes),
         len(ctx.enabled_codes),
-        sum(1 for t in ctx.types if not t["is_builtin"]),
     )
     return ctx
-
-
-# Anchor in the prompt template where the detection-scope block is inserted
-# (just before the runtime input section).
-_SCOPE_ANCHOR = "# Input"
 
 
 def _strip_think_block(content: str) -> str:
@@ -600,7 +518,7 @@ def memprivacy_predict(
         mode,
     )
 
-    prompt_messages = _build_prompt_messages(text, scope_ctx)
+    prompt_messages = _build_prompt_messages(text)
     _logger.debug("MemPrivacy prompt built (mode=%s, model=%s, text_len=%d)", mode, model_name, len(text))
 
     model_parameters = {

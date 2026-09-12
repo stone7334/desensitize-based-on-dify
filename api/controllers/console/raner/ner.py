@@ -35,12 +35,6 @@ from internal.memprivacy.memprivacy_infer import (
     load_memprivacy_scope_context,
     record_failed_segment_usage,
 )
-from internal.memprivacy.memprivacy_infer import (
-    get_detection_prompt_files as get_memprivacy_prompt_files,
-)
-from internal.memprivacy.memprivacy_infer import (
-    save_detection_prompt_file as save_memprivacy_prompt_file,
-)
 from internal.paddle_ocr.ocr_infer import (
     detect_image_sensitive_entities_via_ocr,
     is_ocr_available,
@@ -71,22 +65,6 @@ from services.file_service import FileService
 logger = logging.getLogger(__name__)
 
 LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xls", "xlsx", "csv"}
-
-
-def _rewrite_memprivacy_prompt_safe() -> None:
-    """Re-assemble ``detect.txt`` from the structured tables after an edit.
-
-    Invoked after builtin-type / level text edits so the on-disk prompt the
-    model loads stays in sync with the settings table. Failures are logged but
-    never fail the CRUD request — the settings tables are the source of truth,
-    and the raw prompt editor in the model settings tab can repair the file.
-    """
-    try:
-        from internal.memprivacy.prompt_assembler import rewrite_detection_prompt
-
-        rewrite_detection_prompt()
-    except Exception:
-        logger.exception("Failed to re-assemble detect.txt after structured-prompt edit")
 
 
 def _get_local_file_browse_roots() -> list[str]:
@@ -1188,115 +1166,51 @@ class VlPromptApi(Resource):
         return {"success": True}, 200
 
 
-@console_ns.route("/inner/raner/memprivacy-prompt")
-class MemprivacyPromptApi(Resource):
-    """Read/write the MemPrivacy text-detection prompt file (``detect.txt``).
+@console_ns.route("/inner/raner/memprivacy-prompt/preview")
+class MemprivacyPromptPreviewApi(Resource):
+    """Render the full MemPrivacy prompt template from the current DB config.
 
-    Mirrors :class:`VlPromptApi`: the prompt lives on disk under
-    ``api/internal/memprivacy/prompts/`` and is re-read on every inference
-    call (module-level cache was removed), so saving here takes effect
-    immediately. The template is shared by PII modes 2 (4B) and 3 (1.7B) —
-    only the model weights differ.
-
-    Unlike the VL prompt, this template carries two runtime placeholders
-    (``{real_name}``, ``{input_dialogue_content}``) that MUST survive edits;
-    POST rejects content missing either placeholder.
+    Read-only preview powering the settings screen's "Prompt 预览" button.
+    Renders exactly what the next detection task would send to the model:
+    the DB-assembled base (seven fixed sections + PL level manuals + the
+    checked types — unchecked types are simply absent from the manual; there
+    is no separate detection-scope block). No dialogue content is involved —
+    the ``{real_name}`` / ``{input_dialogue_content}`` placeholders are
+    returned intact. Callers should save before previewing so the rendered
+    text mirrors the stored configuration.
     """
 
-    MAX_PROMPT_LENGTH = 20000
-    REQUIRED_PLACEHOLDERS = ("{real_name}", "{input_dialogue_content}")
-
-    @console_ns.doc("get_memprivacy_prompt")
-    @console_ns.doc(description="Get the current and default MemPrivacy detection prompt")
+    @console_ns.doc("preview_memprivacy_prompt")
+    @console_ns.doc(description="Assemble and return the current MemPrivacy prompt template")
     @setup_required
     @login_required
     @account_initialization_required
     def get(self):
-        """Return the live prompt, the factory default, and whether customized."""
-        try:
-            current, default = get_memprivacy_prompt_files()
-        except OSError:
-            return {"error": "Prompt file is missing or unreadable"}, 404
-
-        return {
-            "content": current,
-            "default_content": default,
-            "is_custom": current != default,
-        }, 200
-
-    @console_ns.doc("save_memprivacy_prompt")
-    @console_ns.doc(description="Save an edited MemPrivacy detection prompt to detect.txt")
-    @console_ns.expect(
-        console_ns.model(
-            "SaveMemprivacyPromptRequest",
-            {
-                "content": fields.String(
-                    required=True,
-                    description=(
-                        "Full prompt text to persist (non-empty, <= 20000 chars, "
-                        "must contain {real_name} and {input_dialogue_content})"
-                    ),
-                ),
-            },
+        from internal.memprivacy.memprivacy_infer import (
+            ScopeContextError,
+            load_memprivacy_scope_context,
+            render_prompt_template,
         )
-    )
-    @setup_required
-    @login_required
-    @account_initialization_required
-    def post(self):
-        """Persist the edited prompt back to ``detect.txt`` (immediate effect)."""
-        data = request.json or {}
-        content = (data.get("content") or "").strip()
-
-        if not content:
-            return {"error": "content is required"}, 400
-        if len(content) > self.MAX_PROMPT_LENGTH:
-            return {"error": f"content exceeds {self.MAX_PROMPT_LENGTH} characters"}, 400
-
-        missing = [ph for ph in self.REQUIRED_PLACEHOLDERS if ph not in content]
-        if missing:
-            return {"error": f"missing required placeholder(s): {', '.join(missing)}"}, 400
+        from internal.memprivacy.prompt_assembler import PromptAssemblyError
 
         try:
-            save_memprivacy_prompt_file(content)
-        except OSError:
-            return {"error": "Prompt file is not writable"}, 500
-
-        return {"success": True}, 200
-
-
-@console_ns.route("/inner/raner/memprivacy-prompt/diff")
-class MemprivacyPromptDiffApi(Resource):
-    """Compare the table-driven prompt assembly with the on-disk detect.txt.
-
-    Powers the settings screen's "compare with prompt" button: ``identical``
-    is true when the structured tables assemble to exactly the file the model
-    currently loads; otherwise ``diff`` carries a unified diff and ``assembled``
-    the full rendered text (which the UI can persist via the existing
-    ``/inner/raner/memprivacy-prompt`` save endpoint).
-    """
-
-    @console_ns.doc("diff_memprivacy_prompt")
-    @console_ns.doc(description="Diff detect.txt against the table-assembled prompt")
-    @setup_required
-    @login_required
-    @account_initialization_required
-    def get(self):
-        from internal.memprivacy.prompt_assembler import PromptAssemblyError, diff_detection_prompt
-
-        try:
-            result = diff_detection_prompt()
-        except PromptAssemblyError as e:
+            # Loaded first as a taxonomy sanity guard (empty/corrupt tables
+            # surface as a 500 with the loader's message, not a silent
+            # near-empty prompt).
+            load_memprivacy_scope_context()
+            assembled = render_prompt_template()
+        except (PromptAssemblyError, ScopeContextError) as e:
             return {"error": str(e)}, 500
-        return result, 200
+        return {"assembled": assembled}, 200
 
 
 @console_ns.route("/inner/raner/memprivacy-prompt-levels/<string:level>")
 class MemprivacyPromptLevelApi(Resource):
     """Edit one Privacy Level section's English text (heading/definition/core).
 
-    Saves to ``memprivacy_prompt_levels`` and re-assembles detect.txt so the
-    change reaches the model on the next detection run (no restart).
+    Saves to ``memprivacy_prompt_levels``; the prompt is assembled from this
+    table on every detection call, so the change reaches the model on the
+    next detection run (no restart).
     """
 
     @console_ns.doc("update_memprivacy_prompt_level")
@@ -1334,7 +1248,8 @@ class MemprivacyPromptLevelApi(Resource):
         row.is_customized = True
 
         db.session.commit()
-        _rewrite_memprivacy_prompt_safe()
+        # The prompt is assembled from these tables on every detection call,
+        # so the edit reaches the model on the next run without any rewrite.
         return {"success": True, "level": row.level}, 200
 
 
@@ -1403,17 +1318,18 @@ class MemprivacyScopeApi(Resource):
         ]
         levels.sort(key=operator.itemgetter("level"), reverse=True)
 
-        # Read-only skeleton sections (core principles / PL1 negatives /
-        # granularity rules / few-shot example) shown in the settings UI for
-        # reference. Missing skeleton markers degrade to an empty dict so the
-        # taxonomy management above still loads.
+        # Read-only fixed sections (core principles / PL1 negatives /
+        # granularity rules / few-shot example …) shown in the settings UI
+        # for reference. They live in code_dictionary (code_type='mpstatic');
+        # a failure to load degrades to an empty dict so the taxonomy
+        # management above still loads.
         static_sections: dict[str, str] = {}
         try:
-            from internal.memprivacy.prompt_assembler import read_static_sections
+            from internal.memprivacy.prompt_assembler import load_static_sections
 
-            static_sections = read_static_sections()
+            static_sections = load_static_sections()
         except Exception:
-            logger.exception("Failed to read static prompt sections for settings UI")
+            logger.exception("Failed to load static prompt sections for settings UI")
 
         # ``configured`` kept for frontend compatibility; the taxonomy is now
         # always table-driven so it is always true.
@@ -1660,27 +1576,32 @@ class MemprivacyCustomTypeApi(Resource):
             row.sort_order = sort_order
 
         db.session.commit()
-        # Builtin text fields are assembled into detect.txt; keep the file in
-        # sync (no-op for pure custom rows — the assembled text is unchanged).
-        _rewrite_memprivacy_prompt_safe()
+        # Builtin text fields are read from this table when the prompt is
+        # assembled at detection time, so edits take effect on the next run.
         return {"id": str(row.id), "code": row.code, "label_en": row.label_en, "label_zh": row.label_zh}, 200
 
     @console_ns.doc("delete_memprivacy_custom_type")
-    @console_ns.doc(description="Delete a custom sensitive type")
+    @console_ns.doc(description="Delete a sensitive type (builtin and ui-disabled rows included)")
     @setup_required
     @login_required
     @account_initialization_required
     def delete(self, type_id: str):
-        """Delete a custom taxonomy row (builtin rows are protected)."""
+        """Delete a taxonomy row — builtin and ui-disabled rows included.
+
+        Deletion is a hard row delete: memprivacy_scope_types is not referenced
+        by any foreign key, and the detection prompt is re-assembled from the
+        DB on the next run, so the removed type simply stops appearing there.
+        Rows still ticked in some saved scope stop being effective as soon as
+        the row is gone; historical results keep their code/label snapshots.
+        Note the post-filter treats a now-unknown code emitted by the model as
+        an unknown NEW type (fail-open) — that is pre-existing behaviour, not
+        specific to deletion.
+        """
         from models.memprivacy_scope_type import MemprivacyScopeType
 
         row = db.session.get(MemprivacyScopeType, type_id)
         if not row:
             return {"error": "Type not found"}, 404
-        if row.ui_disabled:
-            return {"error": "This type is permanently disabled and cannot be deleted"}, 403
-        if row.is_builtin:
-            return {"error": "Builtin types cannot be deleted — disable them via the scope checkbox instead"}, 403
 
         db.session.delete(row)
         db.session.commit()

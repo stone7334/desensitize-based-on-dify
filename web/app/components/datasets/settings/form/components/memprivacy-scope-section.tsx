@@ -1,5 +1,5 @@
 'use client'
-import type { MpPromptDiffResponse, MpPromptLevel, MpScopeType, MpStaticSections } from '@/service/knowledge/ner'
+import type { MpPromptLevel, MpScopeType, MpStaticSections } from '@/service/knowledge/ner'
 import {
   AlertDialog,
   AlertDialogActions,
@@ -21,12 +21,12 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Infotip } from '@/app/components/base/infotip'
+import { Markdown } from '@/app/components/base/markdown'
 import {
   createMemprivacyCustomType,
   deleteMemprivacyScopeType,
-  fetchMemprivacyPromptDiff,
+  fetchMemprivacyPromptPreview,
   fetchMemprivacyScope,
-  saveMemprivacyPrompt,
   saveMemprivacyScope,
   updateMemprivacyPromptLevel,
   updateMemprivacyScopeType,
@@ -36,10 +36,13 @@ import {
 // 类型定义（28 个内置类型 + 管理员自定义类型）持久化在 memprivacy_scope_types
 // 表，是检测时的唯一数据源（任务级加载一次）；勾选状态对应行内 enabled 字段。
 // 级别（PL4/3/2）的英文标题/定义/核心标准存在 memprivacy_prompt_levels 表。
-// 后端 prompt_assembler 用这两张表渲染 detect.txt：保存级别/类型文案后会同步
-// 重组写回 detect.txt；「与 prompt 比对」可查看界面配置与当前 detect.txt 的
-// 差异并一键覆盖。自定义类型可删除，内置类型只能通过勾选停用。
-// 正则+RaNER 模式（mode=1）与图像检测不受影响。
+// 7 段固定文本存在 code_dictionary（code_type='mpstatic' 的 code_content）。
+// 检测时 prompt 完全由这些数据库表现拼装（运行时不再读取 detect.txt）；
+// 「Prompt 预览」按当前配置拼装一次并弹出全文供查阅（只读，不再有差异比对/
+// 覆盖）。每个检测任务启动时会把当次拼装的模板（占位符原样、不含对话）存档
+// 到任务行，可在检测任务列表中打开新窗口查阅。所有类型均可删除（含内置类型
+// 与已停用行），删除后下一次检测的拼装结果自动生效。正则+RaNER 模式（mode=1）
+// 与图像检测不受影响。
 
 const LEVEL_GROUPS = ['PL4', 'PL3', 'PL2'] as const
 
@@ -114,11 +117,10 @@ const MemprivacyScopeSection = () => {
   // 级别英文文案编辑弹窗
   const [levelForm, setLevelForm] = useState<MpPromptLevel | null>(null)
   const [levelSaving, setLevelSaving] = useState(false)
-  // 与 detect.txt 比对弹窗
-  const [diffOpen, setDiffOpen] = useState(false)
-  const [diffLoading, setDiffLoading] = useState(false)
-  const [diffData, setDiffData] = useState<MpPromptDiffResponse | null>(null)
-  const [overwriting, setOverwriting] = useState(false)
+  // Prompt 预览弹窗（只读：按当前配置拼装一次全文）
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewText, setPreviewText] = useState('')
   // 删除确认
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
@@ -372,39 +374,20 @@ const MemprivacyScopeSection = () => {
     }
   }, [levelForm, t])
 
-  // ---- 与 detect.txt 比对 ----
-  const openDiff = useCallback(() => {
-    setDiffOpen(true)
-    setDiffLoading(true)
-    setDiffData(null)
-    fetchMemprivacyPromptDiff()
+  // ---- Prompt 预览：按当前配置拼装一次全文，只读展示 ----
+  const openPreview = useCallback(() => {
+    setPreviewOpen(true)
+    setPreviewLoading(true)
+    setPreviewText('')
+    fetchMemprivacyPromptPreview()
       .then((res) => {
-        setDiffData(res)
+        setPreviewText(res.assembled)
       })
       .catch(() => {
-        toast.error(t('form.mpScope.diffError', { ns: 'datasetSettings' }))
+        toast.error(t('form.mpScope.previewError', { ns: 'datasetSettings' }))
       })
-      .finally(() => setDiffLoading(false))
+      .finally(() => setPreviewLoading(false))
   }, [t])
-
-  const handleOverwrite = useCallback(async () => {
-    if (!diffData)
-      return
-    setOverwriting(true)
-    try {
-      await saveMemprivacyPrompt(diffData.assembled)
-      toast.success(t('form.mpScope.overwriteSuccess', { ns: 'datasetSettings' }))
-      const fresh = await fetchMemprivacyPromptDiff()
-      setDiffData(fresh)
-    }
-    catch (error: unknown) {
-      const err = error as { message?: string }
-      toast.error(err?.message || t('form.mpScope.overwriteError', { ns: 'datasetSettings' }))
-    }
-    finally {
-      setOverwriting(false)
-    }
-  }, [diffData, t])
 
   const handleDelete = useCallback(async () => {
     if (!deleteConfirmId)
@@ -440,8 +423,6 @@ const MemprivacyScopeSection = () => {
     () => types.filter(item => !item.ui_disabled && checkedCodes.has(item.code)).length,
     [types, checkedCodes],
   )
-
-  const diffLines = useMemo(() => (diffData?.diff ?? '').split('\n'), [diffData])
 
   // 左侧树数据：level -> 主题分组列表（分组顺序按数据出现顺序，与表格折叠行一致）
   const treeData = useMemo(() => LEVEL_GROUPS.map((level) => {
@@ -520,8 +501,8 @@ const MemprivacyScopeSection = () => {
               </Button>
             </div>
             <span className="h-3 w-px bg-divider-subtle" />
-            <Button variant="primary" size="small" onClick={openDiff}>
-              {t('form.mpScope.comparePrompt', { ns: 'datasetSettings' })}
+            <Button variant="primary" size="small" onClick={openPreview}>
+              {t('form.mpScope.previewPrompt', { ns: 'datasetSettings' })}
             </Button>
             <span className="h-3 w-px bg-divider-subtle" />
             <Button
@@ -719,24 +700,21 @@ const MemprivacyScopeSection = () => {
                           >
                             <i className="i-ri-edit-line size-4" />
                           </Button>
-                          {!item.is_builtin
-                            ? (
-                                <Button
-                                  variant="ghost"
-                                  tone="destructive"
-                                  size="small"
-                                  className="px-1"
-                                  disabled={locked || isBeingDeleted}
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    setDeleteConfirmId(item.id)
-                                  }}
-                                  title={locked ? t('form.mpScope.deleteLockedTitle', { ns: 'datasetSettings' }) : t('form.mpScope.delete', { ns: 'datasetSettings' })}
-                                >
-                                  <i className="i-ri-delete-bin-line size-4" />
-                                </Button>
-                              )
-                            : null}
+                          {/* 所有类型均可删除（含内置与已停用行），后端无删除限制 */}
+                          <Button
+                            variant="ghost"
+                            tone="destructive"
+                            size="small"
+                            className="px-1"
+                            disabled={isBeingDeleted}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setDeleteConfirmId(item.id)
+                            }}
+                            title={t('form.mpScope.delete', { ns: 'datasetSettings' })}
+                          >
+                            <i className="i-ri-delete-bin-line size-4" />
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -1363,61 +1341,51 @@ const MemprivacyScopeSection = () => {
         </DialogContent>
       </Dialog>
 
-      {/* 与 detect.txt 比对弹窗 */}
+      {/* Prompt 预览弹窗：按当前配置拼装的全文（只读，占位符原样，不含对话） */}
       <Dialog
-        open={diffOpen}
-        onOpenChange={open => !open && setDiffOpen(false)}
+        open={previewOpen}
+        onOpenChange={open => !open && setPreviewOpen(false)}
       >
-        <DialogContent className="max-w-3xl">
+        {/* 预览窗口宽度：4xl(896px) + 5cm(≈189px) = 1085px；!w 盖过 dify-ui 默认宽度，90vw 兜底小屏 */}
+        <DialogContent className="!w-[1085px] max-w-[90vw]">
           <DialogTitle className="title-2xl-semi-bold text-text-primary">
-            {t('form.mpScope.diffTitle', { ns: 'datasetSettings' })}
+            {t('form.mpScope.previewTitle', { ns: 'datasetSettings' })}
           </DialogTitle>
           <div className="mt-3 flex flex-col gap-3 px-1 pb-2">
-            {diffLoading && (
+            <p className="text-xs leading-5 text-text-tertiary">
+              {t('form.mpScope.previewDesc', { ns: 'datasetSettings' })}
+            </p>
+            {previewLoading && (
               <div className="py-8 text-center text-xs text-text-tertiary">
-                {t('form.mpScope.diffLoading', { ns: 'datasetSettings' })}
+                {t('form.mpScope.previewLoading', { ns: 'datasetSettings' })}
               </div>
             )}
-            {!diffLoading && diffData?.identical && (
-              <div className="flex items-center gap-2 rounded-lg bg-util-colors-green-green-50 px-3 py-2 text-xs text-util-colors-green-green-600">
-                <i className="i-ri-checkbox-circle-line size-4" />
-                {t('form.mpScope.diffIdentical', { ns: 'datasetSettings' })}
+            {!previewLoading && previewText && (
+              /* 上下文计数：字符精确值 + tokens 粗估（中英混合按 3 字符/token） */
+              <div className="flex justify-end text-xs text-text-tertiary">
+                {t('form.mpScope.previewCount', {
+                  ns: 'datasetSettings',
+                  count: previewText.length.toLocaleString(),
+                  tokens: Math.round(previewText.length / 3).toLocaleString(),
+                })}
               </div>
             )}
-            {!diffLoading && diffData && !diffData.identical && (
-              <>
-                <p className="text-xs leading-5 text-text-tertiary">
-                  {t('form.mpScope.diffDiffer', { ns: 'datasetSettings' })}
-                </p>
-                <pre className="max-h-96 overflow-auto rounded-lg bg-components-input-bg-normal p-3 font-mono text-[11px] leading-5">
-                  {diffLines.map((line, idx) => {
-                    const cls = line.startsWith('+') && !line.startsWith('+++')
-                      ? 'text-util-colors-green-green-600'
-                      : line.startsWith('-') && !line.startsWith('---')
-                        ? 'text-util-colors-red-red-600'
-                        : line.startsWith('@')
-                          ? 'text-util-colors-blue-blue-600'
-                          : 'text-text-tertiary'
-                    return (
-                      <div key={idx} className={cls}>{line || ' '}</div>
-                    )
-                  })}
-                </pre>
-                <div className="flex justify-end gap-2">
-                  <Button variant="secondary" size="small" onClick={() => setDiffOpen(false)}>
-                    {t('form.mpScope.close', { ns: 'datasetSettings' })}
-                  </Button>
-                  <Button variant="primary" size="small" loading={overwriting} onClick={handleOverwrite}>
-                    {t('form.mpScope.diffOverwrite', { ns: 'datasetSettings' })}
-                  </Button>
-                </div>
-              </>
+            {!previewLoading && previewText && (
+              /* Markdown 渲染（复用聊天回答的 base/markdown 组件）；markdown-body 为固定 px 字号，用 zoom 整体统一小一号 */
+              <div className="max-h-[70vh] overflow-auto rounded-lg bg-components-input-bg-normal p-3">
+                <Markdown content={previewText} className="[zoom:0.85] break-words" />
+              </div>
             )}
+            <div className="flex justify-end">
+              <Button variant="secondary" size="small" onClick={() => setPreviewOpen(false)}>
+                {t('form.mpScope.close', { ns: 'datasetSettings' })}
+              </Button>
+            </div>
           </div>
         </DialogContent>
       </Dialog>
 
-      {/* 删除确认（仅自定义类型可删除） */}
+      {/* 删除确认（所有类型均可删除） */}
       <AlertDialog
         open={deleteConfirmId !== null}
         onOpenChange={open => !open && setDeleteConfirmId(null)}
