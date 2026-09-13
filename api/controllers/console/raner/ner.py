@@ -28,7 +28,7 @@ from graphon.model_runtime.errors.invoke import (
     InvokeAuthorizationError,
     InvokeServerUnavailableError,
 )
-from internal.image_mask.burn_in import delete_masked_copies
+from internal.image_mask.burn_in import delete_masked_copies, get_or_burn_masked_image
 from internal.memprivacy.memprivacy_infer import (
     ScopeContextError,
     apply_segment_token_usage,
@@ -192,9 +192,7 @@ def get_current_pii_mode() -> str:
     """
     from models.code_dictionary import CodeDictionary
 
-    entry = db.session.scalar(
-        select(CodeDictionary).where(CodeDictionary.code_type == "piimodeselect")
-    )
+    entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == "piimodeselect"))
     mode = entry.code_name if entry else "1"
     return mode
 
@@ -218,9 +216,7 @@ def get_image_detection_enabled() -> bool:
     """
     from models.code_dictionary import CodeDictionary
 
-    entry = db.session.scalar(
-        select(CodeDictionary).where(CodeDictionary.code_type == "imgdetect")
-    )
+    entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == "imgdetect"))
     if not entry:
         return False
     return (entry.code_name or "").strip().lower() == "true"
@@ -249,9 +245,7 @@ def get_image_detection_engine() -> str:
     """
     from models.code_dictionary import CodeDictionary
 
-    entry = db.session.scalar(
-        select(CodeDictionary).where(CodeDictionary.code_type == "imgdetectengine")
-    )
+    entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == "imgdetectengine"))
     if not entry:
         return "vl"
     value = (entry.code_name or "").strip().lower()
@@ -526,11 +520,7 @@ def _detect_and_persist_segments(
         col = DocumentSegment.sensitive_entities_memprivacy
     else:
         col = DocumentSegment.sensitive_entities
-    db.session.execute(
-        update(DocumentSegment)
-        .where(DocumentSegment.document_id == document_id)
-        .values({col: None})
-    )
+    db.session.execute(update(DocumentSegment).where(DocumentSegment.document_id == document_id).values({col: None}))
 
     # NOTE: image column is no longer bulk-cleared here.  Each engine's key
     # is merged/removed per-segment inside ``_run_image_detection`` so results
@@ -586,6 +576,28 @@ def _detect_and_persist_segments(
         logger.exception("Database commit failed during detection")
         db.session.rollback()
         raise
+
+    # Pre-burn masked copies for every image that got sensitive entities, so
+    # the first time a user opens the document the masked-image endpoint hits
+    # the storage cache directly instead of burning on the fly (which caused
+    # a 1–3s delay and could flash the original image). Failures here are
+    # non-fatal — the endpoint still falls back to lazy burn on the next view.
+    if image_enabled:
+        for seg in segments:
+            image_ents = seg.sensitive_entities_image
+            if not isinstance(image_ents, dict):
+                continue
+            uuids: set[str] = set()
+            for ents in image_ents.values():
+                for ent in ents or []:
+                    m = _FILE_PREVIEW_URL_RE.search((ent or {}).get("image_url") or "")
+                    if m:
+                        uuids.add(m.group(1))
+            for image_uuid in uuids:
+                try:
+                    get_or_burn_masked_image(image_uuid, tenant_id)
+                except Exception:
+                    logger.exception("pre-burn masked image failed for %s", image_uuid)
 
     return updated, failed, len(segments)
 
@@ -678,8 +690,7 @@ def _run_image_detection(seg: DocumentSegment, tenant_id: str, *, mode: str = "1
     engine = get_image_detection_engine()
     if engine == "ocr" and not is_ocr_available():
         logger.warning(
-            "imgdetectengine=ocr but paddleocr is not installed; "
-            "falling back to Qwen2-VL for segment %s", seg.id
+            "imgdetectengine=ocr but paddleocr is not installed; falling back to Qwen2-VL for segment %s", seg.id
         )
         engine = "vl"
 
@@ -691,9 +702,7 @@ def _run_image_detection(seg: DocumentSegment, tenant_id: str, *, mode: str = "1
             continue
         try:
             if engine == "ocr":
-                ents = detect_image_sensitive_entities_via_ocr(
-                    img_bytes, url, mode=mode, tenant_id=tenant_id
-                )
+                ents = detect_image_sensitive_entities_via_ocr(img_bytes, url, mode=mode, tenant_id=tenant_id)
             else:
                 ents = detect_image_sensitive_entities(img_bytes, url)
             if ents:
@@ -702,7 +711,8 @@ def _run_image_detection(seg: DocumentSegment, tenant_id: str, *, mode: str = "1
             logger.exception(
                 "%s detection failed for image %s (segment %s)",
                 "PP-OCRv6" if engine == "ocr" else "Qwen2-VL",
-                url, seg.id,
+                url,
+                seg.id,
             )
         # Any burned masked copy of this image is now potentially stale
         # (entities changed, or the attempt failed while old results remain).
@@ -981,9 +991,7 @@ class DatasetSensitiveDetectSaveStreamApi(Resource):
             raise InternalServerError(str(e))
 
         return Response(
-            stream_with_context(
-                _stream_detect_and_persist(document_id_str, current_tenant_id, scope_ctx=scope_ctx)
-            ),
+            stream_with_context(_stream_detect_and_persist(document_id_str, current_tenant_id, scope_ctx=scope_ctx)),
             mimetype="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -1074,9 +1082,7 @@ class CodeDictionaryApi(Resource):
         if not code_type or not code_name:
             return {"error": "code_type and code_name are required"}, 400
 
-        existing = db.session.scalar(
-            select(CodeDictionary).where(CodeDictionary.code_type == code_type)
-        )
+        existing = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == code_type))
 
         if existing:
             existing.code_name = code_name
@@ -1338,9 +1344,7 @@ class MemprivacyScopeApi(Resource):
         try:
             from models.code_dictionary import CodeDictionary
 
-            tip_rows = db.session.scalars(
-                select(CodeDictionary).where(CodeDictionary.code_type == "mptip")
-            ).all()
+            tip_rows = db.session.scalars(select(CodeDictionary).where(CodeDictionary.code_type == "mptip")).all()
             static_tips = {row.code_level1: (row.code_content or "") for row in tip_rows}
         except Exception:
             logger.exception("Failed to load static prompt section tips for settings UI")
@@ -1561,10 +1565,7 @@ class MemprivacyCustomTypesApi(Resource):
 
         # The English tag doubles as the output normaliser key: it must not
         # collide with any existing tag or alias.
-        existing_labels = {
-            row.label_en.casefold()
-            for row in db.session.scalars(select(MemprivacyScopeType)).all()
-        }
+        existing_labels = {row.label_en.casefold() for row in db.session.scalars(select(MemprivacyScopeType)).all()}
         if label_en.casefold() in existing_labels:
             return {"error": f"A type with the tag '{label_en}' already exists"}, 409
 
@@ -1742,10 +1743,7 @@ class SensitiveRegexRulesApi(Resource):
         """Get all sensitive regex rules ordered by priority (for management)."""
         from models.sensitive_regex_rule import SensitiveRegexRule
 
-        rules = db.session.scalars(
-            select(SensitiveRegexRule)
-            .order_by(SensitiveRegexRule.priority.asc())
-        ).all()
+        rules = db.session.scalars(select(SensitiveRegexRule).order_by(SensitiveRegexRule.priority.asc())).all()
 
         return {
             "rules": [
@@ -1770,23 +1768,11 @@ class SensitiveRegexRulesApi(Resource):
             "CreateSensitiveRegexRuleRequest",
             {
                 "name": fields.String(required=True, description="Rule display name"),
-                "entity_type": fields.String(
-                    required=True, description="Entity type identifier"
-                ),
-                "pattern": fields.String(
-                    required=True, description="Regex pattern string"
-                ),
-                "priority": fields.Integer(
-                    required=False, default=0,
-                    description="Match priority (lower = first)"
-                ),
-                "enabled": fields.Boolean(
-                    required=False, default=True,
-                    description="Whether the rule is enabled"
-                ),
-                "description": fields.String(
-                    required=False, description="Rule description"
-                ),
+                "entity_type": fields.String(required=True, description="Entity type identifier"),
+                "pattern": fields.String(required=True, description="Regex pattern string"),
+                "priority": fields.Integer(required=False, default=0, description="Match priority (lower = first)"),
+                "enabled": fields.Boolean(required=False, default=True, description="Whether the rule is enabled"),
+                "description": fields.String(required=False, description="Rule description"),
             },
         )
     )
@@ -1957,15 +1943,15 @@ class DatasetClearSensitiveApi(Resource):
 
         # Clear the text-mode column for all segments of this document.
         db.session.execute(
-            update(DocumentSegment)
-            .where(DocumentSegment.document_id == document_id)
-            .values({text_col: None})
+            update(DocumentSegment).where(DocumentSegment.document_id == document_id).values({text_col: None})
         )
 
         # Also clear the matching entry in detection_token_usage (per-mode key).
-        segments = db.session.execute(
-            select(DocumentSegment).where(DocumentSegment.document_id == document_id)
-        ).scalars().all()
+        segments = (
+            db.session.execute(select(DocumentSegment).where(DocumentSegment.document_id == document_id))
+            .scalars()
+            .all()
+        )
         for seg in segments:
             usage = seg.detection_token_usage
             if usage and mode in usage:
@@ -2092,20 +2078,22 @@ class DatasetSensitiveEntitiesApi(Resource):
             # second) so entity_index points at the same entity in the merged
             # ``sensitive_entities`` array the segment cards render.
             for idx, ent in enumerate(list(text_ents) + list(image_ents)):
-                entities.append({
-                    "segment_id": seg.id,
-                    "segment_position": seg.position,
-                    "entity_index": idx,
-                    "entity_text": ent.get("entity_text", ""),
-                    "entity_type": ent.get("entity_type", ""),
-                    "code": ent.get("code"),
-                    "start": ent.get("start", 0),
-                    "end": ent.get("end", 0),
-                    "prob": ent.get("prob"),
-                    "source": ent.get("source"),
-                    "privacy_level": ent.get("privacy_level"),
-                    "image_url": ent.get("image_url"),
-                })
+                entities.append(
+                    {
+                        "segment_id": seg.id,
+                        "segment_position": seg.position,
+                        "entity_index": idx,
+                        "entity_text": ent.get("entity_text", ""),
+                        "entity_type": ent.get("entity_type", ""),
+                        "code": ent.get("code"),
+                        "start": ent.get("start", 0),
+                        "end": ent.get("end", 0),
+                        "prob": ent.get("prob"),
+                        "source": ent.get("source"),
+                        "privacy_level": ent.get("privacy_level"),
+                        "image_url": ent.get("image_url"),
+                    }
+                )
 
         return {
             "entities": entities,
@@ -2201,9 +2189,9 @@ class BatchSensitiveDetectSaveStreamApi(Resource):
         def _batch_stream():
             total_docs = len(document_ids)
             batch_start_evt = {
-                'event': 'batch_start',
-                'total_documents': total_docs,
-                'mode': mode,
+                "event": "batch_start",
+                "total_documents": total_docs,
+                "mode": mode,
             }
             yield f"data: {json.dumps(batch_start_evt)}\n\n"
 
@@ -2212,18 +2200,16 @@ class BatchSensitiveDetectSaveStreamApi(Resource):
 
             for doc_idx, doc_id in enumerate(document_ids):
                 doc_start_evt = {
-                    'event': 'document_start',
-                    'current_doc': doc_idx + 1,
-                    'total_documents': total_docs,
-                    'document_id': doc_id,
+                    "event": "document_start",
+                    "current_doc": doc_idx + 1,
+                    "total_documents": total_docs,
+                    "document_id": doc_id,
                 }
                 yield f"data: {json.dumps(doc_start_evt)}\n\n"
 
                 # Run per-document detection using the existing generator
                 batch_aborted = False
-                for event_line in _stream_detect_and_persist(
-                    doc_id, current_tenant_id, scope_ctx=scope_ctx
-                ):
+                for event_line in _stream_detect_and_persist(doc_id, current_tenant_id, scope_ctx=scope_ctx):
                     # Parse the inner event to enrich with doc-level progress
                     try:
                         inner_json = event_line.strip()
@@ -2255,21 +2241,21 @@ class BatchSensitiveDetectSaveStreamApi(Resource):
                         yield event_line
                 if batch_aborted:
                     batch_done_evt = {
-                        'event': 'batch_done',
-                        'total_documents': total_docs,
-                        'total_updated': total_updated,
-                        'total_failed': total_failed,
-                        'aborted': True,
-                        'error': 'Model service unavailable',
+                        "event": "batch_done",
+                        "total_documents": total_docs,
+                        "total_updated": total_updated,
+                        "total_failed": total_failed,
+                        "aborted": True,
+                        "error": "Model service unavailable",
                     }
                     yield f"data: {json.dumps(batch_done_evt)}\n\n"
                     return
 
             batch_done_evt = {
-                'event': 'batch_done',
-                'total_documents': total_docs,
-                'total_updated': total_updated,
-                'total_failed': total_failed,
+                "event": "batch_done",
+                "total_documents": total_docs,
+                "total_updated": total_updated,
+                "total_failed": total_failed,
             }
             yield f"data: {json.dumps(batch_done_evt)}\n\n"
 
@@ -2328,8 +2314,7 @@ class SensitiveEntitiesSummaryApi(Resource):
         # entities for the currently selected image engine, so image-only hits
         # are counted the same way the all-entities endpoint lists them.
         segments = db.session.scalars(
-            select(DocumentSegment)
-            .where(
+            select(DocumentSegment).where(
                 DocumentSegment.dataset_id == dataset_id_str,
                 DocumentSegment.tenant_id == current_tenant_id,
                 DocumentSegment.enabled == True,
@@ -2361,17 +2346,11 @@ class SensitiveEntitiesSummaryApi(Resource):
 
         # Sort entity types by count desc
         sorted_types = sorted(entity_type_counts.items(), key=operator.itemgetter(1), reverse=True)
-        entity_type_distribution = [
-            {"entity_type": t, "count": c}
-            for t, c in sorted_types[:20]
-        ]
+        entity_type_distribution = [{"entity_type": t, "count": c} for t, c in sorted_types[:20]]
 
         # Sort top documents by entity count desc
         sorted_docs = sorted(doc_entity_counts.items(), key=operator.itemgetter(1), reverse=True)
-        top_documents = [
-            {"document_id": d, "entity_count": c}
-            for d, c in sorted_docs[:50]
-        ]
+        top_documents = [{"document_id": d, "entity_count": c} for d, c in sorted_docs[:50]]
 
         return {
             "document_count": len({seg.document_id for seg in segments}) or len(doc_entity_counts),
@@ -2456,11 +2435,13 @@ class LocalFileBrowseApi(Resource):
                             display_name = display_name  # keep "d:\" shape for display
                         else:
                             display_name = os.path.basename(root.rstrip("/\\")) or root
-                        root_folders.append({
-                            "name": display_name,
-                            "path": root,
-                            "has_children": has_children,
-                        })
+                        root_folders.append(
+                            {
+                                "name": display_name,
+                                "path": root,
+                                "has_children": has_children,
+                            }
+                        )
                 except (PermissionError, OSError):
                     continue
             return {
@@ -2500,11 +2481,13 @@ class LocalFileBrowseApi(Resource):
                                         break
                             except (PermissionError, OSError):
                                 has_children = False
-                            folders.append({
-                                "name": entry.name,
-                                "path": entry.path,
-                                "has_children": has_children,
-                            })
+                            folders.append(
+                                {
+                                    "name": entry.name,
+                                    "path": entry.path,
+                                    "has_children": has_children,
+                                }
+                            )
                         elif entry.is_file(follow_symlinks=False):
                             ext = os.path.splitext(entry.name)[1].lstrip(".").lower()
                             if ext not in LOCAL_FILE_ALLOWED_EXTENSIONS:
@@ -2516,13 +2499,15 @@ class LocalFileBrowseApi(Resource):
                             except OSError:
                                 size = 0
                                 mtime = 0
-                            files.append({
-                                "name": entry.name,
-                                "absolute_path": os.path.normcase(os.path.normpath(entry.path)),
-                                "extension": ext,
-                                "size": size,
-                                "mtime": mtime,
-                            })
+                            files.append(
+                                {
+                                    "name": entry.name,
+                                    "absolute_path": os.path.normcase(os.path.normpath(entry.path)),
+                                    "extension": ext,
+                                    "size": size,
+                                    "mtime": mtime,
+                                }
+                            )
                     except (PermissionError, OSError):
                         # skip entries we cannot read
                         continue
@@ -2531,9 +2516,7 @@ class LocalFileBrowseApi(Resource):
             return {
                 "current_path": raw_path,
                 "parent_path": (
-                    os.path.dirname(raw_path)
-                    if raw_path and raw_path != os.path.dirname(raw_path)
-                    else None
+                    os.path.dirname(raw_path) if raw_path and raw_path != os.path.dirname(raw_path) else None
                 ),
                 "folders": [],
                 "files": {
@@ -2732,14 +2715,10 @@ class BatchLocalFileDetectStreamApi(Resource):
 
         # ---- Fallback doc_form when the dataset does not already define one
         default_doc_form = (
-            dataset.doc_form
-            if getattr(dataset, "doc_form", None)
-            else IndexStructureType.PARAGRAPH_INDEX
+            dataset.doc_form if getattr(dataset, "doc_form", None) else IndexStructureType.PARAGRAPH_INDEX
         )
         default_indexing = (
-            dataset.indexing_technique.value
-            if getattr(dataset, "indexing_technique", None)
-            else "economy"
+            dataset.indexing_technique.value if getattr(dataset, "indexing_technique", None) else "economy"
         )
 
         # ---------------------------------------------------------------------
@@ -2751,9 +2730,7 @@ class BatchLocalFileDetectStreamApi(Resource):
 
             deadline = time.monotonic() + timeout_s
             while time.monotonic() < deadline:
-                doc = db.session.scalar(
-                    select(Document).where(Document.id == document_id).limit(1)
-                )
+                doc = db.session.scalar(select(Document).where(Document.id == document_id).limit(1))
                 if not doc:
                     return False
                 status = doc.indexing_status
@@ -2768,9 +2745,9 @@ class BatchLocalFileDetectStreamApi(Resource):
         def _batch_stream():
             total_docs = len(validated)
             batch_start_evt = {
-                'event': 'batch_start',
-                'total_documents': total_docs,
-                'mode': mode,
+                "event": "batch_start",
+                "total_documents": total_docs,
+                "mode": mode,
             }
             yield f"data: {json.dumps(batch_start_evt)}\n\n"
 
@@ -2780,10 +2757,10 @@ class BatchLocalFileDetectStreamApi(Resource):
             for doc_idx, (abs_path, ext) in enumerate(validated):
                 file_basename = os.path.basename(abs_path)
                 doc_start_evt = {
-                    'event': 'document_start',
-                    'current_doc': doc_idx + 1,
-                    'total_documents': total_docs,
-                    'path': abs_path,
+                    "event": "document_start",
+                    "current_doc": doc_idx + 1,
+                    "total_documents": total_docs,
+                    "path": abs_path,
                 }
                 yield f"data: {json.dumps(doc_start_evt)}\n\n"
 
@@ -2795,10 +2772,10 @@ class BatchLocalFileDetectStreamApi(Resource):
                 try:
                     # ---- Stage A: read bytes + size limit
                     upload_evt = {
-                        'event': 'upload_progress',
-                        'current_doc': doc_idx + 1,
-                        'total_documents': total_docs,
-                        'stage': 'uploading',
+                        "event": "upload_progress",
+                        "current_doc": doc_idx + 1,
+                        "total_documents": total_docs,
+                        "stage": "uploading",
                     }
                     yield f"data: {json.dumps(upload_evt)}\n\n"
                     try:
@@ -2866,7 +2843,7 @@ class BatchLocalFileDetectStreamApi(Resource):
                         doc_obj = db.session.query(Document).filter(Document.id == doc_id).first()
                         if doc_obj:
                             metadata = doc_obj.doc_metadata or {}
-                            metadata['local_file_path'] = normalized_path
+                            metadata["local_file_path"] = normalized_path
                             doc_obj.doc_metadata = metadata
                             db.session.commit()
                     except Exception:
@@ -2874,20 +2851,20 @@ class BatchLocalFileDetectStreamApi(Resource):
 
                     # ---- Send mapping event so frontend can build path→docId map ----
                     mapping_evt = {
-                        'event': 'document_id_mapping',
-                        'current_doc': doc_idx + 1,
-                        'total_documents': total_docs,
-                        'path': os.path.normcase(os.path.normpath(abs_path)),
-                        'document_id': doc_id,
+                        "event": "document_id_mapping",
+                        "current_doc": doc_idx + 1,
+                        "total_documents": total_docs,
+                        "path": os.path.normcase(os.path.normpath(abs_path)),
+                        "document_id": doc_id,
                     }
                     yield f"data: {json.dumps(mapping_evt)}\n\n"
 
                     # ---- Stage E: wait for indexing completion
                     indexing_evt = {
-                        'event': 'upload_progress',
-                        'current_doc': doc_idx + 1,
-                        'total_documents': total_docs,
-                        'stage': 'indexing',
+                        "event": "upload_progress",
+                        "current_doc": doc_idx + 1,
+                        "total_documents": total_docs,
+                        "stage": "indexing",
                     }
                     yield f"data: {json.dumps(indexing_evt)}\n\n"
                     indexing_ok = _wait_for_indexing(doc_id)
@@ -2897,9 +2874,7 @@ class BatchLocalFileDetectStreamApi(Resource):
                     # ---- Stage F: reuse existing detection generator
                     file_updated_count = 0
                     file_failed_count = 0
-                    for event_line in _stream_detect_and_persist(
-                        doc_id, current_tenant_id, scope_ctx=scope_ctx
-                    ):
+                    for event_line in _stream_detect_and_persist(doc_id, current_tenant_id, scope_ctx=scope_ctx):
                         try:
                             inner_json = event_line.strip()
                             inner_json = inner_json.removeprefix("data: ")
@@ -2938,32 +2913,32 @@ class BatchLocalFileDetectStreamApi(Resource):
                     total_updated += file_updated
                     total_failed += file_failed
                     doc_done_evt = {
-                        'event': 'document_done',
-                        'current_doc': doc_idx + 1,
-                        'total_documents': total_docs,
-                        'document_id': doc_id or '',
-                        'updated': file_updated,
-                        'failed': file_failed,
+                        "event": "document_done",
+                        "current_doc": doc_idx + 1,
+                        "total_documents": total_docs,
+                        "document_id": doc_id or "",
+                        "updated": file_updated,
+                        "failed": file_failed,
                     }
                     yield f"data: {json.dumps(doc_done_evt)}\n\n"
 
                 if batch_aborted:
                     batch_done_evt = {
-                        'event': 'batch_done',
-                        'total_documents': total_docs,
-                        'total_updated': total_updated,
-                        'total_failed': total_failed,
-                        'aborted': True,
-                        'error': 'Model service unavailable',
+                        "event": "batch_done",
+                        "total_documents": total_docs,
+                        "total_updated": total_updated,
+                        "total_failed": total_failed,
+                        "aborted": True,
+                        "error": "Model service unavailable",
                     }
                     yield f"data: {json.dumps(batch_done_evt)}\n\n"
                     return
 
             batch_done_evt = {
-                'event': 'batch_done',
-                'total_documents': total_docs,
-                'total_updated': total_updated,
-                'total_failed': total_failed,
+                "event": "batch_done",
+                "total_documents": total_docs,
+                "total_updated": total_updated,
+                "total_failed": total_failed,
             }
             yield f"data: {json.dumps(batch_done_evt)}\n\n"
 

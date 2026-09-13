@@ -181,11 +181,14 @@ const MemprivacyScopeSection = () => {
     })
   }, [])
 
-  const toggleGroup = useCallback((level: string, checked: boolean) => {
+  // group 为 null 时作用于整个级别（一级节点）；传入分组名时仅作用于该主题分组（二级节点）
+  const toggleGroup = useCallback((level: string, checked: boolean, group: string | null = null) => {
     setCheckedCodes((prev) => {
       const next = new Set(prev)
       types
-        .filter(item => item.privacy_level === level && !item.ui_disabled)
+        .filter(item => item.privacy_level === level
+          && (group === null || (item.group?.trim() || '') === group)
+          && !item.ui_disabled)
         .forEach((item) => {
           if (checked)
             next.add(item.code)
@@ -701,10 +704,6 @@ const MemprivacyScopeSection = () => {
                     : t('form.mpScope.corePl2', { ns: 'datasetSettings' })
                 const levelRow = levels.find(item => item.level === level)
                 const groupTypes = types.filter(item => item.privacy_level === level)
-                const activeTypes = groupTypes.filter(item => !item.ui_disabled)
-                const groupChecked = activeTypes.filter(item => checkedCodes.has(item.code)).length
-                const groupAll = groupChecked === activeTypes.length && activeTypes.length > 0
-                const groupSome = groupChecked > 0 && !groupAll
                 // 主题分组：按数据中的出现顺序归组，空分组名归为「未分组」
                 const subgroupMap = new Map<string, EditableScopeType[]>()
                 groupTypes.forEach((item) => {
@@ -721,6 +720,17 @@ const MemprivacyScopeSection = () => {
                 const visibleSubgroups = singleGroupMode
                   ? subgroups.filter(sg => sg.raw === effectiveSelection.group)
                   : subgroups
+                // 表头复选框/计数/标题的作用域随左侧选中节点走：二级节点 = 当前主题分组，一级节点 = 整级别
+                const scopeItems = singleGroupMode
+                  ? (visibleSubgroups[0]?.items ?? [])
+                  : groupTypes
+                const scopeActive = scopeItems.filter(item => !item.ui_disabled)
+                const scopeCheckedCount = scopeActive.filter(item => checkedCodes.has(item.code)).length
+                const scopeAll = scopeCheckedCount === scopeActive.length && scopeActive.length > 0
+                const scopeSome = scopeCheckedCount > 0 && !scopeAll
+                const headerTitle = singleGroupMode
+                  ? (effectiveSelection.group || t('form.mpScope.ungrouped', { ns: 'datasetSettings' }))
+                  : titleKey
                 // 明细行渲染（两种模式共用）：整行点击切换勾选
                 const renderRow = (item: EditableScopeType) => {
                   const checked = checkedCodes.has(item.code)
@@ -863,18 +873,18 @@ const MemprivacyScopeSection = () => {
                     <div className="flex items-center justify-between gap-4">
                       <label className="flex cursor-pointer items-center gap-x-2">
                         <Checkbox
-                          checked={groupAll}
-                          indeterminate={groupSome}
-                          onCheckedChange={checked => toggleGroup(level, !!checked)}
-                          aria-label={titleKey}
+                          checked={scopeAll}
+                          indeterminate={scopeSome}
+                          onCheckedChange={checked => toggleGroup(level, !!checked, singleGroupMode ? effectiveSelection.group : null)}
+                          aria-label={headerTitle}
                         />
                         <span className="system-sm-medium text-text-secondary">
-                          {titleKey}
+                          {headerTitle}
                         </span>
                         <span className="text-xs text-text-tertiary">
-                          {groupChecked}
+                          {scopeCheckedCount}
                           /
-                          {groupTypes.length}
+                          {scopeItems.length}
                         </span>
                       </label>
                       <div className="flex items-center gap-2">

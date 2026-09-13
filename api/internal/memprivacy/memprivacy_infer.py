@@ -69,6 +69,7 @@ from typing import Any
 
 try:
     import json_repair
+
     _HAS_JSON_REPAIR = True
 except ImportError:
     _HAS_JSON_REPAIR = False
@@ -165,11 +166,7 @@ def _build_prompt_messages(text: str) -> list:
     # the real-name field is left empty: the model then classifies every name
     # in the text as third-party identifiable info (P208). Names are still
     # detected either way — P201/P208 are both in-scope PL2 types.
-    full_prompt = (
-        template
-        .replace(_PLACEHOLDER_REAL_NAME, "")
-        .replace(_PLACEHOLDER_DIALOGUE, dialogue_content)
-    )
+    full_prompt = template.replace(_PLACEHOLDER_REAL_NAME, "").replace(_PLACEHOLDER_DIALOGUE, dialogue_content)
     return [
         UserPromptMessage(content=full_prompt),
     ]
@@ -541,16 +538,16 @@ def memprivacy_predict(
             model_parameters=model_parameters,
             stream=False,
         )
-        if hasattr(response, 'usage') and response.usage:
+        if hasattr(response, "usage") and response.usage:
             usage = response.usage
             token_metadata = {
-                "prompt_tokens": getattr(usage, 'prompt_tokens', 0) or 0,
-                "completion_tokens": getattr(usage, 'completion_tokens', 0) or 0,
-                "total_tokens": getattr(usage, 'total_tokens', 0) or 0,
+                "prompt_tokens": getattr(usage, "prompt_tokens", 0) or 0,
+                "completion_tokens": getattr(usage, "completion_tokens", 0) or 0,
+                "total_tokens": getattr(usage, "total_tokens", 0) or 0,
                 "context_size": context_size,
-                "latency": getattr(usage, 'latency', None),
-                "time_to_first_token": getattr(usage, 'time_to_first_token', None),
-                "time_to_generate": getattr(usage, 'time_to_generate', None),
+                "latency": getattr(usage, "latency", None),
+                "time_to_first_token": getattr(usage, "time_to_first_token", None),
+                "time_to_generate": getattr(usage, "time_to_generate", None),
             }
             _logger.info(
                 "MemPrivacy token usage: prompt=%d, completion=%d, total=%d, "
@@ -565,7 +562,9 @@ def memprivacy_predict(
     except (InvokeAuthorizationError, InvokeError) as e:
         _logger.exception(
             "MemPrivacy model invocation failed (mode=%s, model=%s, error_type=%s)",
-            mode, model_name, type(e).__name__,
+            mode,
+            model_name,
+            type(e).__name__,
         )
         # Do not swallow invocation errors: the detection loop decides
         # whether this is environment-level (server unavailable -> abort
@@ -575,7 +574,9 @@ def memprivacy_predict(
     except Exception as e:
         _logger.exception(
             "MemPrivacy model invocation failed unexpectedly (mode=%s, model=%s, error_type=%s)",
-            mode, model_name, type(e).__name__,
+            mode,
+            model_name,
+            type(e).__name__,
         )
         raise
 
@@ -710,12 +711,12 @@ def record_failed_segment_usage(seg, mode, error, latency: float = 0.0) -> None:
     # The error text embeds nested JSON at varying escape depths (e.g.
     # ``n_prompt_tokens\\\":5446``); flatten it before matching.
     flat = message.replace("\\", "").replace('"', "")
-    prompt_tokens = _parse_int_from_error(r'n_prompt_tokens\s*:\s*(\d+)', flat)
+    prompt_tokens = _parse_int_from_error(r"n_prompt_tokens\s*:\s*(\d+)", flat)
     if prompt_tokens is None:
-        prompt_tokens = _parse_int_from_error(r'request \((\d+) tokens\)', message)
-    context_size = _parse_int_from_error(r'n_ctx\s*:\s*(\d+)', flat)
+        prompt_tokens = _parse_int_from_error(r"request \((\d+) tokens\)", message)
+    context_size = _parse_int_from_error(r"n_ctx\s*:\s*(\d+)", flat)
     if context_size is None:
-        context_size = _parse_int_from_error(r'context size \((\d+) tokens\)', message)
+        context_size = _parse_int_from_error(r"context size \((\d+) tokens\)", message)
     total_tokens = prompt_tokens or 0
     usage_map = dict(getattr(seg, "detection_token_usage", None) or {})
     usage_map[str(mode)] = {

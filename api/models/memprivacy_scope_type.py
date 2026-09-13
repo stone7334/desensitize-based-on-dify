@@ -86,15 +86,9 @@ class MemprivacyScopeType(TypeBase):
     rule_en: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     rule_note_en: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     aliases: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
-    is_builtin: Mapped[bool] = mapped_column(
-        sa.Boolean, nullable=False, server_default=sa.text("false"), default=False
-    )
-    sort_order: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
-    enabled: Mapped[bool] = mapped_column(
-        sa.Boolean, nullable=False, server_default=sa.text("true"), default=True
-    )
+    is_builtin: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, server_default=sa.text("false"), default=False)
+    sort_order: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    enabled: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, server_default=sa.text("true"), default=True)
     ui_disabled: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, server_default=sa.text("false"), default=False
     )

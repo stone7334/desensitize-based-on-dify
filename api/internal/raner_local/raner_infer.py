@@ -86,10 +86,7 @@ def _ensure_raner_available():
     ``_get_pipeline`` for inference.
     """
     if not Path(MODEL_PATH).exists():
-        raise ValueError(
-            f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），"
-            f"请确认模型目录存在且可读。"
-        )
+        raise ValueError(f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），请确认模型目录存在且可读。")
 
 
 def _get_pipeline():
@@ -102,20 +99,14 @@ def _get_pipeline():
     global _ner_pipeline
     if _ner_pipeline is None:
         if not Path(MODEL_PATH).exists():
-            raise ValueError(
-                f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），"
-                f"请确认模型目录存在且可读。"
-            )
+            raise ValueError(f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），请确认模型目录存在且可读。")
         try:
             _ner_pipeline = pipeline(
                 task=Tasks.named_entity_recognition,
                 model=MODEL_PATH,
             )
         except Exception as e:
-            raise ValueError(
-                f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），"
-                f"加载模型失败：{e}"
-            )
+            raise ValueError(f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），加载模型失败：{e}")
         # Hook: capture raw logits and offset_mapping from the last inference
         _ner_pipeline._last_logits = None
         _ner_pipeline._last_offset_mapping = None
@@ -124,8 +115,8 @@ def _get_pipeline():
 
         def hooked_forward(inputs, **kwargs):
             result = original_forward(inputs, **kwargs)
-            _ner_pipeline._last_logits = result.get('logits')
-            _ner_pipeline._last_offset_mapping = inputs.get('offset_mapping')
+            _ner_pipeline._last_logits = result.get("logits")
+            _ner_pipeline._last_offset_mapping = inputs.get("offset_mapping")
             return result
 
         _ner_pipeline.forward = hooked_forward
@@ -244,7 +235,9 @@ def _compute_entity_avg_confidence(ner_pipeline: Any, entities: list[dict]) -> l
             # Fallback: keep None if no tokens found
             _logger.warning(
                 "Entity '%s' [%d:%d]: no tokens found in offset_mapping",
-                ent["entity_text"], start_char, end_char,
+                ent["entity_text"],
+                start_char,
+                end_char,
             )
             ent["prob"] = None
 
@@ -419,9 +412,7 @@ def _get_regex_rules() -> list[tuple[str, str]]:
         return _regex_rules_cache
 
     rows = db.session.scalars(
-        select(SensitiveRegexRule)
-        .where(SensitiveRegexRule.enabled == True)
-        .order_by(SensitiveRegexRule.priority.asc())
+        select(SensitiveRegexRule).where(SensitiveRegexRule.enabled == True).order_by(SensitiveRegexRule.priority.asc())
     ).all()
     _regex_rules_cache = [(r.entity_type, r.pattern) for r in rows]
     _regex_rules_cache_fingerprint = fingerprint

@@ -143,8 +143,8 @@ def read_static_sections(skeleton_text: str | None = None) -> dict[str, str]:
     sections: OrderedDict[str, str] = OrderedDict()
     for key, start_marker, end_marker in _STATIC_SECTION_MARKERS:
         start_idx = _find(start_marker)
-        end_idx = _find(end_marker, start_idx) if start_idx >= 0 and end_marker else (
-            len(lines) if start_idx >= 0 else -1
+        end_idx = (
+            _find(end_marker, start_idx) if start_idx >= 0 and end_marker else (len(lines) if start_idx >= 0 else -1)
         )
         if start_idx < 0 or end_idx < 0:
             raise PromptAssemblyError(f"skeleton section not found: {key}")
@@ -225,8 +225,7 @@ def load_static_sections() -> dict[str, str]:
     missing = [key for key in _STATIC_SECTION_ORDER if not sections.get(key)]
     if missing:
         raise PromptAssemblyError(
-            f"missing static prompt sections in code_dictionary "
-            f"({STATIC_SECTION_CODE_TYPE}): {', '.join(missing)}"
+            f"missing static prompt sections in code_dictionary ({STATIC_SECTION_CODE_TYPE}): {', '.join(missing)}"
         )
     return sections
 

@@ -123,39 +123,21 @@ class DetectionTask(TypeBase):
         server_default=sa.text("2"),
         default=TaskKind.BATCH,
     )
-    total_files: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
-    completed_files: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
-    failed_files: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
-    current_file_index: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
-    current_file_name: Mapped[str | None] = mapped_column(
-        sa.String(500), nullable=True, default=None
-    )
-    current_chunk_index: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
-    current_chunk_total: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
-    current_file_indexing_status: Mapped[str | None] = mapped_column(
-        sa.String(50), nullable=True, default=None
-    )
+    total_files: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    completed_files: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    failed_files: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    current_file_index: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    current_file_name: Mapped[str | None] = mapped_column(sa.String(500), nullable=True, default=None)
+    current_chunk_index: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    current_chunk_total: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    current_file_indexing_status: Mapped[str | None] = mapped_column(sa.String(50), nullable=True, default=None)
     current_file_completed_segments: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
     )
     current_file_total_segments: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
     )
-    total_tokens: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
+    total_tokens: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     # Aggregated output-token / per-call-latency totals across all completed
     # files. Used to compute the task-level "generation rate"
     # (completion_tokens / llm_latency, tok/s) which is the conservative lower
@@ -175,9 +157,7 @@ class DetectionTask(TypeBase):
     live_completion_tokens: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
     )
-    live_llm_latency: Mapped[float] = mapped_column(
-        sa.Float, nullable=False, server_default=sa.text("0"), default=0
-    )
+    live_llm_latency: Mapped[float] = mapped_column(sa.Float, nullable=False, server_default=sa.text("0"), default=0)
     # MemPrivacy modes (2/3) only: the fully-assembled prompt template of
     # this task (static sections + level manuals + runtime scope/custom-type
     # blocks), captured once when the task starts. Deliberately stores the
@@ -241,9 +221,7 @@ class DetectionTaskFile(TypeBase):
     error_message: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     uploaded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     detected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
-    total_tokens: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
+    total_tokens: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     # Accumulated completion (output) tokens across all segment LLM calls in
     # this file. Sourced from ``usage.completion_tokens`` (= Ollama's
     # ``eval_count``) which litellm does pass through.

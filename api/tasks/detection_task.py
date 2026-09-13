@@ -30,11 +30,7 @@ from pathlib import Path
 
 # Ensure the api directory is in sys.path for Celery Worker
 _api_dir = os.path.normcase(os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-_api_dir_in_path = any(
-    os.path.normcase(os.path.realpath(p)) == _api_dir
-    for p in sys.path
-    if p and os.path.isdir(p)
-)
+_api_dir_in_path = any(os.path.normcase(os.path.realpath(p)) == _api_dir for p in sys.path if p and os.path.isdir(p))
 if not _api_dir_in_path:
     sys.path.insert(0, _api_dir)
 
@@ -134,9 +130,7 @@ def _wait_for_indexing(document_id: str, timeout_s: float = 120.0, poll_s: float
     poll_count = 0
     while time.monotonic() < deadline:
         with session_factory.create_session() as session:
-            doc = session.scalar(
-                select(Document).where(Document.id == document_id).limit(1)
-            )
+            doc = session.scalar(select(Document).where(Document.id == document_id).limit(1))
             if not doc:
                 logger.error("_wait_for_indexing: document %s not found", document_id)
                 return False
@@ -225,9 +219,7 @@ def _detect_segments_and_update_progress(
             usage_map = seg.detection_token_usage
             if not usage_map:
                 continue
-            seg.detection_token_usage = {
-                k: v for k, v in usage_map.items() if k not in stripped_keys
-            }
+            seg.detection_token_usage = {k: v for k, v in usage_map.items() if k not in stripped_keys}
 
     updated = 0
     failed = 0
@@ -274,12 +266,12 @@ def _detect_segments_and_update_progress(
                         + int(metadata.get("completion_tokens", 0) or 0)
                     ),
                     "live_llm_latency": (
-                        DetectionTask.__table__.c.live_llm_latency
-                        + float(metadata.get("latency", 0) or 0)
+                        DetectionTask.__table__.c.live_llm_latency + float(metadata.get("latency", 0) or 0)
                     ),
                 }
                 # 只有当 processing_started_at 为 NULL 时才更新，用 CASE 做条件式 UPDATE
                 from sqlalchemy import case as sa_case
+
                 values_update["processing_started_at"] = sa_case(
                     (DetectionTask.__table__.c.processing_started_at.is_(None), now),
                     else_=DetectionTask.__table__.c.processing_started_at,
@@ -309,9 +301,7 @@ def _detect_segments_and_update_progress(
             logger.exception("Sensitive detection failed for segment %s", seg.id)
             failed += 1
 
-        task = db.session.scalar(
-            select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
-        )
+        task = db.session.scalar(select(DetectionTask).where(DetectionTask.id == task_id).limit(1))
         if task:
             db.session.execute(
                 DetectionTask.__table__.update()
@@ -388,9 +378,7 @@ def _clean_up_single_document(doc: Document, dataset_id: str, doc_form: str):
 
     with session_factory.create_session() as session:
         # Get segments and their index_node_ids
-        segments = session.scalars(
-            select(DocumentSegment).where(DocumentSegment.document_id == document_id)
-        ).all()
+        segments = session.scalars(select(DocumentSegment).where(DocumentSegment.document_id == document_id)).all()
 
         index_node_ids = [seg.index_node_id for seg in segments if seg.index_node_id]
         segment_ids = [seg.id for seg in segments]
@@ -408,7 +396,8 @@ def _clean_up_single_document(doc: Document, dataset_id: str, doc_form: str):
                 if dataset:
                     index_processor = IndexProcessorFactory(doc_form).init_index_processor()
                     index_processor.clean(
-                        dataset, index_node_ids,
+                        dataset,
+                        index_node_ids,
                         with_keywords=True,
                         delete_child_chunks=True,
                         delete_summaries=True,
@@ -433,9 +422,7 @@ def _clean_up_single_document(doc: Document, dataset_id: str, doc_form: str):
     # Step 3: Delete DocumentSegment records
     try:
         with session_factory.create_session() as session:
-            session.execute(
-                delete(DocumentSegment).where(DocumentSegment.document_id == document_id)
-            )
+            session.execute(delete(DocumentSegment).where(DocumentSegment.document_id == document_id))
             session.commit()
     except Exception:
         logger.exception("Failed to delete DocumentSegment for document %s", document_id)
@@ -489,6 +476,7 @@ def _upload_and_submit_indexing(task_file, dataset, account):
         logger.info("Cleaned %d old documents for file: %s before re-indexing", cleaned, abs_path)
 
     from configs import dify_config
+
     size_limit_bytes = int(dify_config.UPLOAD_FILE_SIZE_LIMIT) * 1024 * 1024
     content_bytes = Path(abs_path).read_bytes()
     if len(content_bytes) > size_limit_bytes:
@@ -510,16 +498,8 @@ def _upload_and_submit_indexing(task_file, dataset, account):
     )
     upload_file_id = upload_file.id
 
-    default_doc_form = (
-        dataset.doc_form
-        if getattr(dataset, "doc_form", None)
-        else "paragraph"
-    )
-    default_indexing = (
-        dataset.indexing_technique.value
-        if getattr(dataset, "indexing_technique", None)
-        else "economy"
-    )
+    default_doc_form = dataset.doc_form if getattr(dataset, "doc_form", None) else "paragraph"
+    default_indexing = dataset.indexing_technique.value if getattr(dataset, "indexing_technique", None) else "economy"
 
     from services.entities.knowledge_entities.knowledge_entities import (
         DataSource,
@@ -567,7 +547,7 @@ def _upload_and_submit_indexing(task_file, dataset, account):
         doc_obj = db.session.get(Document, doc_id)
         if doc_obj:
             metadata = doc_obj.doc_metadata or {}
-            metadata['local_file_path'] = normalized_path
+            metadata["local_file_path"] = normalized_path
             doc_obj.doc_metadata = metadata
             db.session.commit()
     except Exception:
@@ -595,11 +575,13 @@ def _mark_task_failed_globally(task_id: str, error: Exception):
             DetectionTaskFile.__table__.update()
             .where(
                 DetectionTaskFile.task_id == task_id,
-                DetectionTaskFile.status.in_([
-                    TaskFileStatus.UPLOADING,
-                    TaskFileStatus.INDEXING,
-                    TaskFileStatus.DETECTING,
-                ]),
+                DetectionTaskFile.status.in_(
+                    [
+                        TaskFileStatus.UPLOADING,
+                        TaskFileStatus.INDEXING,
+                        TaskFileStatus.DETECTING,
+                    ]
+                ),
             )
             .values(
                 status=TaskFileStatus.FAILED,
@@ -607,33 +589,50 @@ def _mark_task_failed_globally(task_id: str, error: Exception):
                 completed_at=now,
             )
         )
-        total_file_tokens = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
-            .where(DetectionTaskFile.task_id == task_id)
-        ) or 0
-        total_file_completion_abort = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0))
-            .where(DetectionTaskFile.task_id == task_id)
-        ) or 0
-        total_file_llm_latency_abort = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0))
-            .where(DetectionTaskFile.task_id == task_id)
-        ) or 0.0
-        completed_count = db.session.scalar(
-            select(func.count(DetectionTaskFile.id)).where(
-                DetectionTaskFile.task_id == task_id,
-                DetectionTaskFile.status == TaskFileStatus.DETECTED,
+        total_file_tokens = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
+                    DetectionTaskFile.task_id == task_id
+                )
             )
-        ) or 0
-        failed_count = db.session.scalar(
-            select(func.count(DetectionTaskFile.id)).where(
-                DetectionTaskFile.task_id == task_id,
-                DetectionTaskFile.status == TaskFileStatus.FAILED,
+            or 0
+        )
+        total_file_completion_abort = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
+                    DetectionTaskFile.task_id == task_id
+                )
             )
-        ) or 0
+            or 0
+        )
+        total_file_llm_latency_abort = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
+                    DetectionTaskFile.task_id == task_id
+                )
+            )
+            or 0.0
+        )
+        completed_count = (
+            db.session.scalar(
+                select(func.count(DetectionTaskFile.id)).where(
+                    DetectionTaskFile.task_id == task_id,
+                    DetectionTaskFile.status == TaskFileStatus.DETECTED,
+                )
+            )
+            or 0
+        )
+        failed_count = (
+            db.session.scalar(
+                select(func.count(DetectionTaskFile.id)).where(
+                    DetectionTaskFile.task_id == task_id,
+                    DetectionTaskFile.status == TaskFileStatus.FAILED,
+                )
+            )
+            or 0
+        )
         earliest_started = db.session.scalar(
-            select(func.min(DetectionTaskFile.started_at))
-            .where(
+            select(func.min(DetectionTaskFile.started_at)).where(
                 DetectionTaskFile.task_id == task_id,
                 DetectionTaskFile.started_at.isnot(None),
             )
@@ -729,9 +728,7 @@ def _run_detection_task_impl(self, task_id: str):
     """
     logger.info("Detection task tick: %s (retry=%s)", task_id, self.request.retries)
 
-    task = db.session.scalar(
-        select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
-    )
+    task = db.session.scalar(select(DetectionTask).where(DetectionTask.id == task_id).limit(1))
     if not task:
         logger.error("Task not found: %s", task_id)
         return
@@ -749,12 +746,14 @@ def _run_detection_task_impl(self, task_id: str):
             DetectionTaskFile.__table__.update()
             .where(
                 DetectionTaskFile.task_id == task_id,
-                DetectionTaskFile.status.in_([
-                    TaskFileStatus.UPLOADING,
-                    TaskFileStatus.INDEXING,
-                    TaskFileStatus.DETECTING,
-                    TaskFileStatus.FAILED,
-                ]),
+                DetectionTaskFile.status.in_(
+                    [
+                        TaskFileStatus.UPLOADING,
+                        TaskFileStatus.INDEXING,
+                        TaskFileStatus.DETECTING,
+                        TaskFileStatus.FAILED,
+                    ]
+                ),
             )
             .values(status=TaskFileStatus.PENDING)
         )
@@ -764,33 +763,48 @@ def _run_detection_task_impl(self, task_id: str):
         # are derived from the files so they remain accurate across
         # stop/resume cycles.  processing_started_at is preserved so
         # tok/s averages skip queuing time consistently.
-        completed_count = db.session.scalar(
-            select(func.count(DetectionTaskFile.id)).where(
-                DetectionTaskFile.task_id == task_id,
-                DetectionTaskFile.status == TaskFileStatus.DETECTED,
+        completed_count = (
+            db.session.scalar(
+                select(func.count(DetectionTaskFile.id)).where(
+                    DetectionTaskFile.task_id == task_id,
+                    DetectionTaskFile.status == TaskFileStatus.DETECTED,
+                )
             )
-        ) or 0
-        failed_count = db.session.scalar(
-            select(func.count(DetectionTaskFile.id)).where(
-                DetectionTaskFile.task_id == task_id,
-                DetectionTaskFile.status == TaskFileStatus.FAILED,
+            or 0
+        )
+        failed_count = (
+            db.session.scalar(
+                select(func.count(DetectionTaskFile.id)).where(
+                    DetectionTaskFile.task_id == task_id,
+                    DetectionTaskFile.status == TaskFileStatus.FAILED,
+                )
             )
-        ) or 0
-        token_sum = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
-                DetectionTaskFile.task_id == task_id,
+            or 0
+        )
+        token_sum = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
+                    DetectionTaskFile.task_id == task_id,
+                )
             )
-        ) or 0
-        token_completion_sum = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
-                DetectionTaskFile.task_id == task_id,
+            or 0
+        )
+        token_completion_sum = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
+                    DetectionTaskFile.task_id == task_id,
+                )
             )
-        ) or 0
-        token_llm_latency_sum = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
-                DetectionTaskFile.task_id == task_id,
+            or 0
+        )
+        token_llm_latency_sum = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
+                    DetectionTaskFile.task_id == task_id,
+                )
             )
-        ) or 0.0
+            or 0.0
+        )
         earliest_started = db.session.scalar(
             select(func.min(DetectionTaskFile.started_at)).where(
                 DetectionTaskFile.task_id == task_id,
@@ -830,11 +844,7 @@ def _run_detection_task_impl(self, task_id: str):
         if latest_completed is not None:
             task_update["completed_at"] = None
 
-        db.session.execute(
-            DetectionTask.__table__.update()
-            .where(DetectionTask.id == task_id)
-            .values(**task_update)
-        )
+        db.session.execute(DetectionTask.__table__.update().where(DetectionTask.id == task_id).values(**task_update))
         db.session.commit()
 
     files = db.session.scalars(
@@ -843,9 +853,7 @@ def _run_detection_task_impl(self, task_id: str):
         .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
     ).all()
 
-    dataset = db.session.scalar(
-        select(Dataset).where(Dataset.id == task.dataset_id).limit(1)
-    )
+    dataset = db.session.scalar(select(Dataset).where(Dataset.id == task.dataset_id).limit(1))
     if not dataset:
         logger.error("Dataset not found for task: %s", task_id)
         task.status = TaskStatus.FAILED
@@ -857,6 +865,7 @@ def _run_detection_task_impl(self, task_id: str):
     total_docs = len(files)
 
     from models.account import Account
+
     account = db.session.get(Account, task.created_by)
     if not account:
         logger.error("Account not found: %s", task.created_by)
@@ -901,9 +910,7 @@ def _run_detection_task_impl(self, task_id: str):
 
     while True:
         # Check for interruption
-        fresh_task = db.session.scalar(
-            select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
-        )
+        fresh_task = db.session.scalar(select(DetectionTask).where(DetectionTask.id == task_id).limit(1))
         if fresh_task and fresh_task.status == TaskStatus.INTERRUPTED:
             logger.info("Task %s interrupted", task_id)
             return
@@ -938,10 +945,12 @@ def _run_detection_task_impl(self, task_id: str):
                 select(DetectionTaskFile)
                 .where(
                     DetectionTaskFile.task_id == task_id,
-                    DetectionTaskFile.status.in_([
-                        TaskFileStatus.PENDING,
-                        TaskFileStatus.UPLOADING,
-                    ]),
+                    DetectionTaskFile.status.in_(
+                        [
+                            TaskFileStatus.PENDING,
+                            TaskFileStatus.UPLOADING,
+                        ]
+                    ),
                 )
                 .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
                 .limit(1)
@@ -1022,13 +1031,16 @@ def _run_detection_task_impl(self, task_id: str):
 
             logger.info(
                 "[WORKER] File %d/%d submitted for indexing (doc=%s), retrying in 3s",
-                doc_idx + 1, total_docs, doc_id,
+                doc_idx + 1,
+                total_docs,
+                doc_id,
             )
             raise self.retry(countdown=3)
 
         # ---- Stage 2: check indexing status ----
         if task_file.status == TaskFileStatus.INDEXING:
             from models.enums import IndexingStatus, SegmentStatus
+
             doc = db.session.get(Document, task_file.document_id)
             if not doc:
                 logger.error("Document %s not found for task_file %s", task_file.document_id, task_file.id)
@@ -1168,10 +1180,18 @@ def _run_detection_task_impl(self, task_id: str):
         if task_file and task_file.status == TaskFileStatus.DETECTING:
             try:
                 (
-                    updated, failed, total_segments, _interrupted,
-                    tokens_used, file_completion_tokens, file_llm_latency,
+                    updated,
+                    failed,
+                    total_segments,
+                    _interrupted,
+                    tokens_used,
+                    file_completion_tokens,
+                    file_llm_latency,
                 ) = _detect_segments_and_update_progress(
-                    task_file.document_id, tenant_id, mode, task_id,
+                    task_file.document_id,
+                    tenant_id,
+                    mode,
+                    task_id,
                     scope_ctx=scope_ctx,
                 )
             except ModelUnavailableError as e:
@@ -1179,21 +1199,32 @@ def _run_detection_task_impl(self, task_id: str):
                 # file, mark the whole task FAILED and stop.  Remaining
                 # files keep their status so a later re-run can resume.
                 aborted_at = datetime.utcnow()
-                total_file_tokens = db.session.scalar(
-                    select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
-                    .where(DetectionTaskFile.task_id == task_id)
-                ) or 0
-                total_file_completion_abort2 = db.session.scalar(
-                    select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0))
-                    .where(DetectionTaskFile.task_id == task_id)
-                ) or 0
-                total_file_llm_latency_abort2 = db.session.scalar(
-                    select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0))
-                    .where(DetectionTaskFile.task_id == task_id)
-                ) or 0.0
+                total_file_tokens = (
+                    db.session.scalar(
+                        select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
+                            DetectionTaskFile.task_id == task_id
+                        )
+                    )
+                    or 0
+                )
+                total_file_completion_abort2 = (
+                    db.session.scalar(
+                        select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
+                            DetectionTaskFile.task_id == task_id
+                        )
+                    )
+                    or 0
+                )
+                total_file_llm_latency_abort2 = (
+                    db.session.scalar(
+                        select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
+                            DetectionTaskFile.task_id == task_id
+                        )
+                    )
+                    or 0.0
+                )
                 earliest_started = db.session.scalar(
-                    select(func.min(DetectionTaskFile.started_at))
-                    .where(
+                    select(func.min(DetectionTaskFile.started_at)).where(
                         DetectionTaskFile.task_id == task_id,
                         DetectionTaskFile.started_at.isnot(None),
                     )
@@ -1225,15 +1256,14 @@ def _run_detection_task_impl(self, task_id: str):
                 if earliest_started:
                     task_abort_update["started_at"] = earliest_started
                 db.session.execute(
-                    DetectionTask.__table__.update()
-                    .where(DetectionTask.id == task_id)
-                    .values(**task_abort_update)
+                    DetectionTask.__table__.update().where(DetectionTask.id == task_id).values(**task_abort_update)
                 )
                 db.session.commit()
                 logger.exception(
-                    "Task %s aborted: model service unavailable. "
-                    "%d files completed, %d failed.",
-                    task_id, total_updated, total_failed,
+                    "Task %s aborted: model service unavailable. %d files completed, %d failed.",
+                    task_id,
+                    total_updated,
+                    total_failed,
                 )
                 return
 
@@ -1244,22 +1274,21 @@ def _run_detection_task_impl(self, task_id: str):
             # values here too (only when still NULL) to guarantee the
             # fields are populated by the time the file reaches a
             # terminal state.
-            needs_char = (
-                task_file.char_count is None and task_file.document_id is not None
-            )
-            needs_size = (
-                task_file.file_size is None and task_file.document_id is not None
-            )
+            needs_char = task_file.char_count is None and task_file.document_id is not None
+            needs_size = task_file.file_size is None and task_file.document_id is not None
             final_char_count = task_file.char_count
             final_file_size = task_file.file_size
             if needs_char or needs_size:
                 if needs_char:
-                    final_char_count = db.session.scalar(
-                        select(func.coalesce(func.sum(func.length(DocumentSegment.content)), 0)).where(
-                            DocumentSegment.document_id == task_file.document_id,
-                            DocumentSegment.status != SegmentStatus.RE_SEGMENT,
+                    final_char_count = (
+                        db.session.scalar(
+                            select(func.coalesce(func.sum(func.length(DocumentSegment.content)), 0)).where(
+                                DocumentSegment.document_id == task_file.document_id,
+                                DocumentSegment.status != SegmentStatus.RE_SEGMENT,
+                            )
                         )
-                    ) or 0
+                        or 0
+                    )
                     if final_char_count <= 0:
                         final_char_count = None
                 if needs_size:
@@ -1314,26 +1343,37 @@ def _run_detection_task_impl(self, task_id: str):
                 last_file_total_segments = total_segments
 
             # Update task total_tokens by summing all file tokens
-            total_file_tokens = db.session.scalar(
-                select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
-                .where(DetectionTaskFile.task_id == task_id)
-            ) or 0
+            total_file_tokens = (
+                db.session.scalar(
+                    select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
+                        DetectionTaskFile.task_id == task_id
+                    )
+                )
+                or 0
+            )
 
             # Aggregate generation-rate metrics across all completed files
             # (conservative lower bound on true eval_rate; see file columns).
-            total_file_completion = db.session.scalar(
-                select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0))
-                .where(DetectionTaskFile.task_id == task_id)
-            ) or 0
-            total_file_llm_latency = db.session.scalar(
-                select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0))
-                .where(DetectionTaskFile.task_id == task_id)
-            ) or 0.0
+            total_file_completion = (
+                db.session.scalar(
+                    select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
+                        DetectionTaskFile.task_id == task_id
+                    )
+                )
+                or 0
+            )
+            total_file_llm_latency = (
+                db.session.scalar(
+                    select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
+                        DetectionTaskFile.task_id == task_id
+                    )
+                )
+                or 0.0
+            )
 
             # Update task started_at from earliest file started_at
             earliest_started = db.session.scalar(
-                select(func.min(DetectionTaskFile.started_at))
-                .where(
+                select(func.min(DetectionTaskFile.started_at)).where(
                     DetectionTaskFile.task_id == task_id,
                     DetectionTaskFile.started_at.isnot(None),
                 )
@@ -1341,8 +1381,7 @@ def _run_detection_task_impl(self, task_id: str):
 
             # Update task completed_at to latest file completed_at
             latest_completed = db.session.scalar(
-                select(func.max(DetectionTaskFile.completed_at))
-                .where(
+                select(func.max(DetectionTaskFile.completed_at)).where(
                     DetectionTaskFile.task_id == task_id,
                     DetectionTaskFile.completed_at.isnot(None),
                 )
@@ -1366,47 +1405,56 @@ def _run_detection_task_impl(self, task_id: str):
                 update_values["completed_at"] = latest_completed
 
             db.session.execute(
-                DetectionTask.__table__.update()
-                .where(DetectionTask.id == task_id)
-                .values(**update_values)
+                DetectionTask.__table__.update().where(DetectionTask.id == task_id).values(**update_values)
             )
             db.session.commit()
             continue
 
-    final_task = db.session.scalar(
-        select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
-    )
+    final_task = db.session.scalar(select(DetectionTask).where(DetectionTask.id == task_id).limit(1))
     if final_task and final_task.status != TaskStatus.INTERRUPTED:
         # Recalculate totals from files
-        total_file_tokens = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0))
-            .where(DetectionTaskFile.task_id == task_id)
-        ) or 0
+        total_file_tokens = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
+                    DetectionTaskFile.task_id == task_id
+                )
+            )
+            or 0
+        )
 
-        total_file_completion = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0))
-            .where(DetectionTaskFile.task_id == task_id)
-        ) or 0
-        total_file_llm_latency = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0))
-            .where(DetectionTaskFile.task_id == task_id)
-        ) or 0.0
+        total_file_completion = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
+                    DetectionTaskFile.task_id == task_id
+                )
+            )
+            or 0
+        )
+        total_file_llm_latency = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
+                    DetectionTaskFile.task_id == task_id
+                )
+            )
+            or 0.0
+        )
 
         earliest_started = db.session.scalar(
-            select(func.min(DetectionTaskFile.started_at))
-            .where(
+            select(func.min(DetectionTaskFile.started_at)).where(
                 DetectionTaskFile.task_id == task_id,
                 DetectionTaskFile.started_at.isnot(None),
             )
         )
 
-        latest_completed = db.session.scalar(
-            select(func.max(DetectionTaskFile.completed_at))
-            .where(
-                DetectionTaskFile.task_id == task_id,
-                DetectionTaskFile.completed_at.isnot(None),
+        latest_completed = (
+            db.session.scalar(
+                select(func.max(DetectionTaskFile.completed_at)).where(
+                    DetectionTaskFile.task_id == task_id,
+                    DetectionTaskFile.completed_at.isnot(None),
+                )
             )
-        ) or datetime.utcnow()
+            or datetime.utcnow()
+        )
 
         final_status = TaskStatus.COMPLETED if total_updated > 0 else TaskStatus.FAILED
 
@@ -1426,11 +1474,7 @@ def _run_detection_task_impl(self, task_id: str):
         if earliest_started:
             update_data["started_at"] = earliest_started
 
-        db.session.execute(
-            DetectionTask.__table__.update()
-            .where(DetectionTask.id == task_id)
-            .values(**update_data)
-        )
+        db.session.execute(DetectionTask.__table__.update().where(DetectionTask.id == task_id).values(**update_data))
         db.session.commit()
 
         if total_updated > 0:
@@ -1493,7 +1537,10 @@ def _run_detection_task_impl(self, task_id: str):
 
     logger.info(
         "Detection task %s finished: %d/%d files processed, %d failed",
-        task_id, total_updated, total_docs, total_failed,
+        task_id,
+        total_updated,
+        total_docs,
+        total_failed,
     )
 
 
@@ -1536,9 +1583,7 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
 
     logger.info("Document detection task starting: %s", task_id)
 
-    task = db.session.scalar(
-        select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
-    )
+    task = db.session.scalar(select(DetectionTask).where(DetectionTask.id == task_id).limit(1))
     if not task:
         logger.error("Document detection task not found: %s", task_id)
         return
@@ -1772,11 +1817,14 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
 
     # Backfill char_count from segment contents (exactly what is sent to
     # the model), mirroring the batch pipeline's final-pass backfill.
-    char_count = db.session.scalar(
-        select(func.coalesce(func.sum(func.length(DocumentSegment.content)), 0)).where(
-            DocumentSegment.document_id == document_id,
+    char_count = (
+        db.session.scalar(
+            select(func.coalesce(func.sum(func.length(DocumentSegment.content)), 0)).where(
+                DocumentSegment.document_id == document_id,
+            )
         )
-    ) or 0
+        or 0
+    )
     if char_count <= 0:
         char_count = None
 
@@ -1805,7 +1853,9 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
         db.session.commit()
         logger.info(
             "Document detection task %s interrupted at %d/%d segments",
-            task_id, updated + failed, total_segments,
+            task_id,
+            updated + failed,
+            total_segments,
         )
         return
 
@@ -1864,5 +1914,8 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
 
     logger.info(
         "Document detection task %s finished: %d/%d segments detected, %d failed",
-        task_id, updated, total_segments, failed,
+        task_id,
+        updated,
+        total_segments,
+        failed,
     )

@@ -173,6 +173,23 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
         return
       }
 
+      // 有敏感信息：需要打码。若当前已在显示打码图（src 含 masked-image），
+      // 直接放行，不重新设 src —— 避免 refetch 时 effect 重运行导致不必要的
+      // 重新请求与闪烁。
+      const alreadyMasked = /\/masked-image/i.test(img.src)
+      if (alreadyMasked) {
+        marked.__bboxMaskedActive = true
+        if (img.complete) {
+          img.style.visibility = 'visible'
+        }
+        else {
+          img.onload = () => {
+            img.style.visibility = 'visible'
+          }
+        }
+        return
+      }
+
       // 有敏感信息：首帧直接设 src 为遮盖地址
       const maskedUrl = maskedImageUrl(originalSrc)
       if (!maskedUrl) {
@@ -236,10 +253,9 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
         delete marked.__bboxInjected
         delete marked.__bboxErrorShown
         img.removeAttribute('data-bbox-touched')
-        // StrictMode 双挂载：还原 src 让下一轮 effect 重新处理
-        if (marked.__bboxOriginalSrc && marked.__bboxMaskedActive) {
-          img.src = marked.__bboxOriginalSrc
-        }
+        // 不还原 img.src：下一轮 effect 的 injectOne 会根据新的 needsMask 自行
+        // 判断该显示打码图还是原图。提前还原成原图会让浏览器短暂绘制原图帧，
+        // 造成"先打码后闪原图"的现象。
         delete marked.__bboxMaskedActive
       })
     }

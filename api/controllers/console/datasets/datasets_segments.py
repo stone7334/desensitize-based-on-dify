@@ -66,6 +66,7 @@ def _resolve_sensitive_entities(segment_dict: dict, mode: str) -> dict:
 
     # Read image entities for the currently selected engine only.
     from controllers.console.raner.ner import ENGINE_TO_SOURCE_KEY, get_image_detection_engine
+
     engine = get_image_detection_engine()
     source_key = ENGINE_TO_SOURCE_KEY.get(engine, engine)
     raw_image = segment_dict.get("sensitive_entities_image")

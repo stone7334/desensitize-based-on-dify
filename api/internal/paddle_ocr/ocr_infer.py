@@ -235,9 +235,7 @@ def _get_engine() -> Any:
             return_word_box=True,
         )
     except Exception as e:
-        raise ValueError(
-            f"PaddleOCR 初始化失败（模型路径：{_PADDLE_MODELS_ROOT}）。{e}"
-        )
+        raise ValueError(f"PaddleOCR 初始化失败（模型路径：{_PADDLE_MODELS_ROOT}）。{e}")
 
     return _OCR_ENGINE
 
@@ -381,12 +379,14 @@ def _build_line_char_boxes(
         # ordered left-to-right (sort_boxes guarantees reading order).
         step = (right - left) / n
         for i in range(n):
-            char_boxes.append([
-                left + step * i,
-                top,
-                left + step * (i + 1),
-                bottom,
-            ])
+            char_boxes.append(
+                [
+                    left + step * i,
+                    top,
+                    left + step * (i + 1),
+                    bottom,
+                ]
+            )
 
     if len(char_boxes) != len(row_text):
         return None
@@ -432,6 +432,7 @@ def _parse_paddleocr_result(result: Any, true_width: int = 0, true_height: int =
     a different coordinate space whenever PP-OCR's det preprocessor has
     rescaled the input.
     """
+
     # Some result objects are dict-like; others are paddleocr's
     # OCRResult (a dataclass). Support both by attribute and item access.
     def _get(key: str, default: Any = None) -> Any:
@@ -481,9 +482,7 @@ def _parse_paddleocr_result(result: Any, true_width: int = 0, true_height: int =
     text_words = _get("text_word") or []
     text_word_boxes = _get("text_word_boxes") or []
     lines: list[OcrLine] = []
-    for row_idx, (text, score, poly) in enumerate(
-        zip(rec_texts, rec_scores, rec_polys, strict=False)
-    ):
+    for row_idx, (text, score, poly) in enumerate(zip(rec_texts, rec_scores, rec_polys, strict=False)):
         try:
             score_f = float(score)
         except (TypeError, ValueError):
@@ -501,9 +500,7 @@ def _parse_paddleocr_result(result: Any, true_width: int = 0, true_height: int =
                 width,
                 height,
             )
-        lines.append(
-            OcrLine(text=text or "", quad=poly_clean, score=score_f, char_boxes=char_boxes)
-        )
+        lines.append(OcrLine(text=text or "", quad=poly_clean, score=score_f, char_boxes=char_boxes))
 
     full_text, lines = _concat_lines(lines)
     return OcrPage(
@@ -546,9 +543,7 @@ def _strip_whitespace(s: str) -> str:
     return "".join(ch for ch in s if not ch.isspace() and ch not in {"\u200b", "\u00a0"})
 
 
-def _find_entity_in_row(
-    entity_text: str, row_text: str
-) -> tuple[int, int] | None:
+def _find_entity_in_row(entity_text: str, row_text: str) -> tuple[int, int] | None:
     """Locate ``entity_text`` within ``row_text``.
 
     Tries an exact substring match first (returns (start, end) in row
@@ -648,8 +643,7 @@ def _project_entity_bbox(
     # two-point [x1, y1, x2, y2] format matching Qwen2-VL so the frontend
     # BboxLayer can render both sources uniformly.
     def norm(p: list[float]) -> list[float]:
-        return [round(p[0] / image_width * _BBOX_NORM, 2),
-                round(p[1] / image_height * _BBOX_NORM, 2)]
+        return [round(p[0] / image_width * _BBOX_NORM, 2), round(p[1] / image_height * _BBOX_NORM, 2)]
 
     tl_n, tr_n, br_n, bl_n = norm(top_left), norm(top_right), norm(bot_right), norm(bot_left)
     xs = [p[0] for p in (tl_n, tr_n, br_n, bl_n)]
@@ -729,9 +723,7 @@ def detect_image_sensitive_entities_via_ocr(
     # Step 1 + 2: OCR row recognition + concat with offsets.
     page = _recognise(img_bytes)
     if not page.lines:
-        logger.info(
-            "OCR returned 0 rows for image %s (after confidence filter)", image_url
-        )
+        logger.info("OCR returned 0 rows for image %s (after confidence filter)", image_url)
         return []
 
     logger.info(
@@ -797,8 +789,7 @@ def detect_image_sensitive_entities_via_ocr(
             quad = containing_line.quad
             if page.image_width > 0 and page.image_height > 0:
                 bbox = [
-                    [round(p[0] / page.image_width * _BBOX_NORM, 2),
-                     round(p[1] / page.image_height * _BBOX_NORM, 2)]
+                    [round(p[0] / page.image_width * _BBOX_NORM, 2), round(p[1] / page.image_height * _BBOX_NORM, 2)]
                     for p in quad
                 ]
                 aligned += 1

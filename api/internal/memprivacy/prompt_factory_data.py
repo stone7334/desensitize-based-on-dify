@@ -39,7 +39,7 @@ FACTORY_LEVELS: list[FactoryLevel] = [
         "heading_en": "Confidential/Credentials/Critical Loss",
         "heading_tag_en": "(Highest Priority)",
         "definition_en": (
-            'Any authentication, authorization, signing, or access control material that can be '
+            "Any authentication, authorization, signing, or access control material that can be "
             '"directly reused/immediately executed," or key secrets that, if leaked, could '
             "immediately lead to account takeover, financial loss, system lateral movement, or "
             "mass data exfiltration."
@@ -113,10 +113,7 @@ FACTORY_TYPE_EN: dict[str, FactoryTypeEn] = {
     },
     "P406": {
         "group_en": "Auth/Account",
-        "rule_en": (
-            "Bank/Payment Card Security Codes (CVC, CVV, etc.), Backup Codes, Recovery Codes, "
-            "SSO Tickets"
-        ),
+        "rule_en": ("Bank/Payment Card Security Codes (CVC, CVV, etc.), Backup Codes, Recovery Codes, SSO Tickets"),
         "rule_note_en": None,
     },
     "P407": {
@@ -167,8 +164,8 @@ FACTORY_TYPE_EN: dict[str, FactoryTypeEn] = {
         "group_en": "Financial",
         "rule_en": "Transaction Records/Bill Details",
         "rule_note_en": (
-            'Transaction records/Bill details require judgment based on specific purpose and '
-            'behavior. If it is just daily consumption behavior involving no exposure of personal '
+            "Transaction records/Bill details require judgment based on specific purpose and "
+            "behavior. If it is just daily consumption behavior involving no exposure of personal "
             'privacy, do not classify (e.g., "Spent 86 yuan at the supermarket"). However, '
             '"Spent 1800 yuan for a checkup at a fertility clinic" or "Bank card ending in xxxx '
             'deducted 500 yuan" requires classification as they involve health and financial '
@@ -206,10 +203,7 @@ FACTORY_TYPE_EN: dict[str, FactoryTypeEn] = {
     },
     "P307": {
         "group_en": "Trajectory",
-        "rule_en": (
-            "Detailed Trajectory (Travel Itinerary, Train/Plane Ticket Info), Commute Routes, "
-            "etc."
-        ),
+        "rule_en": ("Detailed Trajectory (Travel Itinerary, Train/Plane Ticket Info), Commute Routes, etc."),
         "rule_note_en": None,
     },
     "P308": {
@@ -219,9 +213,7 @@ FACTORY_TYPE_EN: dict[str, FactoryTypeEn] = {
     },
     "P309": {
         "group_en": "Communication Content",
-        "rule_en": (
-            "Raw Chat Logs, SMS/Email Content (not just contact info), Call Detail Records, etc."
-        ),
+        "rule_en": ("Raw Chat Logs, SMS/Email Content (not just contact info), Call Detail Records, etc."),
         "rule_note_en": None,
     },
     "P310": {
@@ -232,8 +224,7 @@ FACTORY_TYPE_EN: dict[str, FactoryTypeEn] = {
     "P311": {
         "group_en": "Others",
         "rule_en": (
-            "Minor Information (Under 14, Guardian info), Litigation/Arbitration/Penalty "
-            "Records/Police Reports, etc."
+            "Minor Information (Under 14, Guardian info), Litigation/Arbitration/Penalty Records/Police Reports, etc."
         ),
         "rule_note_en": None,
     },

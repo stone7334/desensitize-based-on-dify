@@ -34,9 +34,7 @@ class MemprivacyPromptLevel(TypeBase):
     """
 
     __tablename__ = "memprivacy_prompt_levels"
-    __table_args__ = (
-        sa.PrimaryKeyConstraint("level", name="memprivacy_prompt_level_pkey"),
-    )
+    __table_args__ = (sa.PrimaryKeyConstraint("level", name="memprivacy_prompt_level_pkey"),)
 
     level: Mapped[str] = mapped_column(sa.String(8), primary_key=True)
     heading_en: Mapped[str] = mapped_column(LongText, nullable=False)

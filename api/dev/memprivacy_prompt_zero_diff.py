@@ -41,12 +41,7 @@ from internal.memprivacy.prompt_factory_data import FACTORY_LEVELS, FACTORY_TYPE
 
 _PROMPTS_DIR = _API_DIR / "internal" / "memprivacy" / "prompts"
 _SKELETON = _PROMPTS_DIR / "detect.skeleton.txt"
-_SEED_MIGRATION = (
-    _API_DIR
-    / "migrations"
-    / "versions"
-    / "2026_09_05_1200-e7b2c9d4f1a8_add_memprivacy_scope_types.py"
-)
+_SEED_MIGRATION = _API_DIR / "migrations" / "versions" / "2026_09_05_1200-e7b2c9d4f1a8_add_memprivacy_scope_types.py"
 
 
 def _load_seed_types():
@@ -89,9 +84,7 @@ def main() -> int:
     # the skeleton (at migration time they are the rows seeded into
     # code_dictionary) and re-stitched by ``assemble_from_sections``. The
     # glue must reproduce the skeleton-based assembly byte-for-byte.
-    assembled_from_sections = assemble_from_sections(
-        read_static_sections(), level_rows, type_rows
-    )
+    assembled_from_sections = assemble_from_sections(read_static_sections(), level_rows, type_rows)
     if assembled_from_sections != assembled:
         print("[FAIL] DB-style assembly (assemble_from_sections) differs from skeleton assembly:")  # noqa: T201
         import difflib

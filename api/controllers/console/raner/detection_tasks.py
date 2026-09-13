@@ -107,9 +107,7 @@ def _serialize_task_file(f: DetectionTaskFile) -> dict:
         # prefill + network, not just decode). None when either input is NULL
         # or zero (historical / RaNER-regex / non-LLM files).
         "generation_rate": (
-            round(f.completion_tokens / f.llm_latency, 2)
-            if f.completion_tokens and f.llm_latency
-            else None
+            round(f.completion_tokens / f.llm_latency, 2) if f.completion_tokens and f.llm_latency else None
         ),
         "started_at": f.started_at.isoformat() if f.started_at else None,
         "completed_at": f.completed_at.isoformat() if f.completed_at else None,
@@ -145,14 +143,10 @@ def _serialize_task(task: DetectionTask, include_files: bool = False, files: lis
             "started_at": task.started_at.isoformat() if task.started_at else None,
             "completed_at": task.completed_at.isoformat() if task.completed_at else None,
             "processing_started_at": (
-                task.processing_started_at.isoformat()
-                if getattr(task, "processing_started_at", None)
-                else None
+                task.processing_started_at.isoformat() if getattr(task, "processing_started_at", None) else None
             ),
             "last_snapshot_at": (
-                task.last_snapshot_at.isoformat()
-                if getattr(task, "last_snapshot_at", None)
-                else None
+                task.last_snapshot_at.isoformat() if getattr(task, "last_snapshot_at", None) else None
             ),
             "live_total_tokens": getattr(task, "live_total_tokens", 0) or 0,
             "live_completion_tokens": getattr(task, "live_completion_tokens", 0) or 0,
@@ -169,7 +163,7 @@ def _serialize_task(task: DetectionTask, include_files: bool = False, files: lis
     except Exception:
         logger.exception("[_serialize_task] Error serializing task %s", task.id)
         # Return a minimal dict on failure
-        return {"id": getattr(task, 'id', 'unknown'), "error": "Serialization failed"}
+        return {"id": getattr(task, "id", "unknown"), "error": "Serialization failed"}
 
     if include_files:
         try:
@@ -232,16 +226,12 @@ def _clean_up_task_documents(task_id: str, dataset_id: str, doc_form: str):
     vector-index nodes, child chunks, metadata bindings, document segments,
     upload files, physical storage files, and finally the Document row.
     """
-    task_files = db.session.scalars(
-        select(DetectionTaskFile).where(DetectionTaskFile.task_id == task_id)
-    ).all()
+    task_files = db.session.scalars(select(DetectionTaskFile).where(DetectionTaskFile.task_id == task_id)).all()
 
     cleaned_docs = 0
     for tf in task_files:
         if tf.document_id:
-            doc = db.session.scalar(
-                select(Document).where(Document.id == tf.document_id).limit(1)
-            )
+            doc = db.session.scalar(select(Document).where(Document.id == tf.document_id).limit(1))
             if doc:
                 try:
                     _clean_up_single_document(doc, dataset_id, doc_form)
@@ -298,7 +288,7 @@ class DetectionTaskListApi(Resource):
         # Task-kind filter (1 = single-document detection, 2 = local-file
         # batch).  Returned regardless of the active filter so the sidebar
         # category tree can show badges for both roots.
-        kind_filter = request.args.get('kind', type=int)
+        kind_filter = request.args.get("kind", type=int)
         if kind_filter in (TaskKind.DOCUMENT, TaskKind.BATCH):
             query = query.where(DetectionTask.kind == kind_filter)
 
@@ -321,11 +311,11 @@ class DetectionTaskListApi(Resource):
             if status_value == TaskStatus.RUNNING:
                 running_counts[key] = running_counts.get(key, 0) + int(count_value)
 
-        name_filter = request.args.get('name', '').strip()
+        name_filter = request.args.get("name", "").strip()
         if name_filter:
-            query = query.where(DetectionTask.name.ilike(f'%{name_filter}%'))
+            query = query.where(DetectionTask.name.ilike(f"%{name_filter}%"))
 
-        date_from = request.args.get('date_from', '').strip()
+        date_from = request.args.get("date_from", "").strip()
         if date_from:
             try:
                 dt_from = datetime.fromisoformat(date_from)
@@ -333,7 +323,7 @@ class DetectionTaskListApi(Resource):
             except ValueError:
                 pass
 
-        date_to = request.args.get('date_to', '').strip()
+        date_to = request.args.get("date_to", "").strip()
         if date_to:
             try:
                 dt_to = datetime.fromisoformat(date_to)
@@ -342,17 +332,13 @@ class DetectionTaskListApi(Resource):
                 pass
 
         # Pagination
-        page = max(int(request.args.get('page', 1)), 1)
-        limit = min(int(request.args.get('limit', 20)), 100)
+        page = max(int(request.args.get("page", 1)), 1)
+        limit = min(int(request.args.get("limit", 20)), 100)
 
-        total_count = db.session.scalar(
-            select(func.count()).select_from(query.subquery())
-        ) or 0
+        total_count = db.session.scalar(select(func.count()).select_from(query.subquery())) or 0
 
         tasks = db.session.scalars(
-            query.order_by(DetectionTask.created_at.desc())
-            .offset((page - 1) * limit)
-            .limit(limit)
+            query.order_by(DetectionTask.created_at.desc()).offset((page - 1) * limit).limit(limit)
         ).all()
 
         return {
@@ -514,12 +500,13 @@ class DetectionTaskDetailApi(Resource):
             .order_by(DetectionTaskFile.created_at.asc(), DetectionTaskFile.id.asc())
         )
         if limit is not None:
-            total_files = db.session.scalar(
-                select(func.count()).select_from(DetectionTaskFile).where(DetectionTaskFile.task_id == task_id_str)
-            ) or 0
-            files_page = db.session.scalars(
-                files_stmt.offset((page - 1) * limit).limit(limit)
-            ).all()
+            total_files = (
+                db.session.scalar(
+                    select(func.count()).select_from(DetectionTaskFile).where(DetectionTaskFile.task_id == task_id_str)
+                )
+                or 0
+            )
+            files_page = db.session.scalars(files_stmt.offset((page - 1) * limit).limit(limit)).all()
             data = _serialize_task(task, include_files=True, files=files_page)
             data["file_pagination"] = {
                 "total": total_files,
@@ -595,9 +582,7 @@ class DetectionTaskDetailApi(Resource):
             _clean_up_task_documents(task_id_str, dataset_id_str, doc_form)
 
         # Step 2: Delete task file records and the task itself
-        db.session.execute(
-            delete(DetectionTaskFile).where(DetectionTaskFile.task_id == task_id_str)
-        )
+        db.session.execute(delete(DetectionTaskFile).where(DetectionTaskFile.task_id == task_id_str))
         db.session.delete(task)
         try:
             db.session.commit()
@@ -732,9 +717,7 @@ class DetectionTaskBatchDeleteApi(Resource):
                 # deletion.
                 if getattr(task, "kind", TaskKind.BATCH) == TaskKind.BATCH:
                     _clean_up_task_documents(task.id, dataset_id_str, doc_form)
-                db.session.execute(
-                    delete(DetectionTaskFile).where(DetectionTaskFile.task_id == task.id)
-                )
+                db.session.execute(delete(DetectionTaskFile).where(DetectionTaskFile.task_id == task.id))
                 db.session.delete(task)
                 deleted_count += 1
             except Exception:
@@ -823,12 +806,14 @@ class DetectionTaskRunApi(Resource):
             DetectionTaskFile.__table__.update()
             .where(
                 DetectionTaskFile.task_id == task_id_str,
-                DetectionTaskFile.status.in_([
-                    TaskFileStatus.UPLOADING,
-                    TaskFileStatus.INDEXING,
-                    TaskFileStatus.DETECTING,
-                    TaskFileStatus.FAILED,
-                ]),
+                DetectionTaskFile.status.in_(
+                    [
+                        TaskFileStatus.UPLOADING,
+                        TaskFileStatus.INDEXING,
+                        TaskFileStatus.DETECTING,
+                        TaskFileStatus.FAILED,
+                    ]
+                ),
             )
             .values(status=TaskFileStatus.PENDING)
         )
@@ -836,33 +821,48 @@ class DetectionTaskRunApi(Resource):
         # Re-aggregate task-level counters from existing files so UI
         # totals (completed_files, total_tokens, started_at) remain
         # consistent across stop/resume cycles.
-        completed_count = db.session.scalar(
-            select(func.count(DetectionTaskFile.id)).where(
-                DetectionTaskFile.task_id == task_id_str,
-                DetectionTaskFile.status == TaskFileStatus.DETECTED,
+        completed_count = (
+            db.session.scalar(
+                select(func.count(DetectionTaskFile.id)).where(
+                    DetectionTaskFile.task_id == task_id_str,
+                    DetectionTaskFile.status == TaskFileStatus.DETECTED,
+                )
             )
-        ) or 0
-        failed_count = db.session.scalar(
-            select(func.count(DetectionTaskFile.id)).where(
-                DetectionTaskFile.task_id == task_id_str,
-                DetectionTaskFile.status == TaskFileStatus.FAILED,
+            or 0
+        )
+        failed_count = (
+            db.session.scalar(
+                select(func.count(DetectionTaskFile.id)).where(
+                    DetectionTaskFile.task_id == task_id_str,
+                    DetectionTaskFile.status == TaskFileStatus.FAILED,
+                )
             )
-        ) or 0
-        token_sum = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
-                DetectionTaskFile.task_id == task_id_str,
+            or 0
+        )
+        token_sum = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
+                    DetectionTaskFile.task_id == task_id_str,
+                )
             )
-        ) or 0
-        token_completion_sum = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
-                DetectionTaskFile.task_id == task_id_str,
+            or 0
+        )
+        token_completion_sum = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
+                    DetectionTaskFile.task_id == task_id_str,
+                )
             )
-        ) or 0
-        token_llm_latency_sum = db.session.scalar(
-            select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
-                DetectionTaskFile.task_id == task_id_str,
+            or 0
+        )
+        token_llm_latency_sum = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
+                    DetectionTaskFile.task_id == task_id_str,
+                )
             )
-        ) or 0.0
+            or 0.0
+        )
         earliest_started = db.session.scalar(
             select(func.min(DetectionTaskFile.started_at)).where(
                 DetectionTaskFile.task_id == task_id_str,
@@ -898,9 +898,7 @@ class DetectionTaskRunApi(Resource):
 
         task.status = TaskStatus.RUNNING
         db.session.execute(
-            DetectionTask.__table__.update()
-            .where(DetectionTask.id == task_id_str)
-            .values(**task_update)
+            DetectionTask.__table__.update().where(DetectionTask.id == task_id_str).values(**task_update)
         )
         db.session.commit()
 
@@ -1115,11 +1113,7 @@ class DocumentDetectionTaskApi(Resource):
         # detection sweep to those segments.  A missing body or omitted field
         # means "whole document"; invalid payload types fail with 422.
         args = DocumentDetectionTaskRequest.model_validate(request.get_json(silent=True) or {})
-        segment_ids = (
-            [sid.strip() for sid in args.segment_ids if sid.strip()]
-            if args.segment_ids
-            else None
-        ) or None
+        segment_ids = ([sid.strip() for sid in args.segment_ids if sid.strip()] if args.segment_ids else None) or None
 
         dataset = DatasetService.get_dataset(dataset_id_str)
         if not dataset:
@@ -1534,9 +1528,7 @@ class DataRelationOverviewApi(Resource):
         task_summaries: list[dict] = []
         for t in tasks:
             file_counts = {
-                "total": _count_rows(
-                    select(func.count(DetectionTaskFile.id)).where(DetectionTaskFile.task_id == t.id)
-                ),
+                "total": _count_rows(select(func.count(DetectionTaskFile.id)).where(DetectionTaskFile.task_id == t.id)),
                 "detected": _count_rows(
                     select(func.count(DetectionTaskFile.id)).where(
                         DetectionTaskFile.task_id == t.id,
@@ -1749,9 +1741,7 @@ class DataRelationTaskDetailApi(Resource):
         }, 200
 
 
-@console_ns.route(
-    "/datasets/<uuid:dataset_id>/data-relation/document/<uuid:document_id>/segments"
-)
+@console_ns.route("/datasets/<uuid:dataset_id>/data-relation/document/<uuid:document_id>/segments")
 class DataRelationDocumentSegmentsApi(Resource):
     """Full segment list for a single document (used by Segments tab)."""
 

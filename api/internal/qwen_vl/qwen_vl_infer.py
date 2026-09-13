@@ -31,6 +31,7 @@ import requests
 
 try:
     import json_repair
+
     _HAS_JSON_REPAIR = True
 except ImportError:  # pragma: no cover - json_repair is listed in requirements
     _HAS_JSON_REPAIR = False
@@ -81,6 +82,7 @@ class ImageInferenceError(Exception):
 # Config helpers
 # ---------------------------------------------------------------------------
 
+
 def _get_ollama_config() -> tuple[str, str]:
     """Return (base_url, model_name) — base_url is a hard-coded default;
     model_name is read from ``code_dictionary`` (``code_type='qwen2vlmodel'``)
@@ -98,9 +100,7 @@ def _get_ollama_config() -> tuple[str, str]:
     from extensions.ext_database import db
     from models.code_dictionary import CodeDictionary
 
-    row = db.session.scalar(
-        select(CodeDictionary).where(CodeDictionary.code_type == "qwen2vlmodel")
-    )
+    row = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == "qwen2vlmodel"))
     model = (row.code_name or "").strip() if row else ""
     if not model:
         model = _DEFAULT_MODEL_NAME
@@ -121,9 +121,7 @@ def _get_vl_options() -> dict[str, Any]:
 
     opts = dict(_DEFAULT_VL_OPTS)
     try:
-        row = db.session.scalar(
-            select(CodeDictionary).where(CodeDictionary.code_type == "qwenvlopts")
-        )
+        row = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == "qwenvlopts"))
         if row and row.code_name:
             parsed = json.loads(row.code_name)
             if isinstance(parsed, dict):
@@ -132,7 +130,8 @@ def _get_vl_options() -> dict[str, Any]:
                         opts[key] = type(opts[key])(parsed[key])
     except Exception as exc:
         _logger.warning(
-            "Failed to read qwenvlopts from code_dictionary, using defaults: %s", exc,
+            "Failed to read qwenvlopts from code_dictionary, using defaults: %s",
+            exc,
         )
     return opts
 
@@ -140,6 +139,7 @@ def _get_vl_options() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Prompt
 # ---------------------------------------------------------------------------
+
 
 def _load_prompt() -> str:
     prompt_path = _PROMPT_FILE
@@ -219,6 +219,7 @@ def _parse_response(raw: str) -> dict[str, Any]:
 # Public API
 # ---------------------------------------------------------------------------
 
+
 def detect_image_sensitive_entities(
     image_bytes: bytes,
     image_url: str,
@@ -255,7 +256,9 @@ def detect_image_sensitive_entities(
         except Exception as exc:
             _logger.warning(
                 "Failed to read qwen2vlmodel from code_dictionary, using in-memory defaults (%s, %s): %s",
-                _DEFAULT_OLLAMA_URL, _DEFAULT_MODEL_NAME, exc,
+                _DEFAULT_OLLAMA_URL,
+                _DEFAULT_MODEL_NAME,
+                exc,
             )
 
     payload = {
@@ -288,7 +291,9 @@ def detect_image_sensitive_entities(
     latency_s = time.perf_counter() - started
     _logger.info(
         "Qwen2-VL inference done in %.1fs (model=%s, image_url=%s)",
-        latency_s, model, image_url,
+        latency_s,
+        model,
+        image_url,
     )
 
     parsed = _parse_response(raw_text)
@@ -320,16 +325,18 @@ def detect_image_sensitive_entities(
         except (TypeError, ValueError):
             prob = None
 
-        entities.append({
-            "entity_text": raw_value,
-            "entity_type": str(item.get("type") or item.get("label") or "其他"),
-            "start": -1,
-            "end": -1,
-            "prob": prob,
-            "source": "qwen2-vl",
-            "image_url": image_url,
-            "image_bbox": normalised_bbox,
-        })
+        entities.append(
+            {
+                "entity_text": raw_value,
+                "entity_type": str(item.get("type") or item.get("label") or "其他"),
+                "start": -1,
+                "end": -1,
+                "prob": prob,
+                "source": "qwen2-vl",
+                "image_url": image_url,
+                "image_bbox": normalised_bbox,
+            }
+        )
 
     return entities
 
@@ -337,6 +344,7 @@ def detect_image_sensitive_entities(
 # ---------------------------------------------------------------------------
 # Metadata helper
 # ---------------------------------------------------------------------------
+
 
 def collect_image_metadata(
     image_bytes: bytes,

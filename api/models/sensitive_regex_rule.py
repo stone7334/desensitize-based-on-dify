@@ -38,12 +38,8 @@ class SensitiveRegexRule(TypeBase):
     name: Mapped[str] = mapped_column(sa.String(255), nullable=False)
     entity_type: Mapped[str] = mapped_column(sa.String(255), nullable=False)
     pattern: Mapped[str] = mapped_column(LongText, nullable=False)
-    priority: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
-    enabled: Mapped[bool] = mapped_column(
-        sa.Boolean, nullable=False, server_default=sa.text("true"), default=True
-    )
+    priority: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    enabled: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, server_default=sa.text("true"), default=True)
     description: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp(), init=False
