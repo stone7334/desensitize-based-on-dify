@@ -30,6 +30,7 @@ import {
   saveMemprivacyScope,
   updateMemprivacyPromptLevel,
   updateMemprivacyScopeType,
+  updateMemprivacyStaticSection,
 } from '@/service/knowledge/ner'
 
 // MemPrivacy 文本检测（模式 2/3）的敏感信息类型管理清单。
@@ -45,6 +46,17 @@ import {
 // 与图像检测不受影响。
 
 const LEVEL_GROUPS = ['PL4', 'PL3', 'PL2'] as const
+
+// Prompt 固定段落：key -> i18n 标题 key（提示文案已迁移至数据库 code_type='mptip'，不再走 i18n）
+const STATIC_SECTION_META = [
+  { key: 'role_task', titleKey: 'form.mpScope.staticRoleTask' },
+  { key: 'core_principles', titleKey: 'form.mpScope.staticCorePrinciples' },
+  { key: 'pl1_negatives', titleKey: 'form.mpScope.staticPl1Negatives' },
+  { key: 'granularity', titleKey: 'form.mpScope.staticGranularity' },
+  { key: 'output_format', titleKey: 'form.mpScope.staticOutputFormat' },
+  { key: 'few_shot', titleKey: 'form.mpScope.staticFewShot' },
+  { key: 'input_anchor', titleKey: 'form.mpScope.staticInputAnchor' },
+] as const
 
 // 主题分组折叠状态的 key：级别 + 原始分组名（空分组名用 ∅ 占位，显示为「未分组」）
 const subgroupKey = (level: string, rawGroup: string) => `${level}::${rawGroup || '∅'}`
@@ -103,7 +115,19 @@ const MemprivacyScopeSection = () => {
   const [types, setTypes] = useState<EditableScopeType[]>([])
   const [levels, setLevels] = useState<MpPromptLevel[]>([])
   const [staticSections, setStaticSections] = useState<Partial<MpStaticSections>>({})
+  const [staticTips, setStaticTips] = useState<Partial<MpStaticSections>>({})
+  // 编辑中的正文/提示草稿；加载时从 staticSections/staticTips 复制，与原值 diff 出本段是否有改动
+  const [staticDraft, setStaticDraft] = useState<Partial<MpStaticSections>>({})
+  const [tipDraft, setTipDraft] = useState<Partial<MpStaticSections>>({})
   const [staticOpen, setStaticOpen] = useState(false)
+  // 当前正在编辑提示文案的段 key（弹框）；null 表示无弹框
+  const [tipEditingKey, setTipEditingKey] = useState<keyof MpStaticSections | null>(null)
+  // 逐段保存：正在保存正文的段 key
+  const [savingSectionKey, setSavingSectionKey] = useState<keyof MpStaticSections | null>(null)
+  // 提示文案保存：正在保存提示的段 key（与正文保存互不干扰）
+  const [savingTipKey, setSavingTipKey] = useState<keyof MpStaticSections | null>(null)
+  // 保存确认弹窗
+  const [confirmSaveKey, setConfirmSaveKey] = useState<keyof MpStaticSections | null>(null)
   const [checkedCodes, setCheckedCodes] = useState<Set<string>>(new Set())
   // 主题分组展开状态：集合内为已展开的分组 key；默认全部收起
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
@@ -135,6 +159,9 @@ const MemprivacyScopeSection = () => {
         setTypes(res.types ?? [])
         setLevels(res.levels ?? [])
         setStaticSections(res.static_sections ?? {})
+        setStaticTips(res.static_tips ?? {})
+        setStaticDraft(res.static_sections ?? {})
+        setTipDraft(res.static_tips ?? {})
         setCheckedCodes(new Set((res.types ?? []).filter(item => item.enabled).map(item => item.code)))
       })
       .catch(() => {
@@ -213,6 +240,68 @@ const MemprivacyScopeSection = () => {
       })
       .finally(() => setSaving(false))
   }, [checkedCodes, t])
+
+  // ---- Prompt 固定段落：逐段保存 ----
+  // 本段正文或提示任一与已保存值不同即视为有改动
+  const isSectionDirty = (key: keyof MpStaticSections) =>
+    (staticDraft[key] ?? '') !== (staticSections[key] ?? '')
+    || (tipDraft[key] ?? '') !== (staticTips[key] ?? '')
+
+  const openTipEditor = (key: keyof MpStaticSections) => {
+    // 进入提示编辑弹框时，直接用已保存值初始化（避免取到上一段的残留草稿）
+    setTipDraft(prev => ({ ...prev, [key]: staticTips[key] ?? '' }))
+    setTipEditingKey(key)
+  }
+
+  const handleSaveSection = useCallback(async (key: keyof MpStaticSections) => {
+    const contentChanged = (staticDraft[key] ?? '') !== (staticSections[key] ?? '')
+    const tipChanged = (tipDraft[key] ?? '') !== (staticTips[key] ?? '')
+    if (!contentChanged && !tipChanged)
+      return
+
+    setSavingSectionKey(key)
+    try {
+      const payload: { content?: string, tip?: string } = {}
+      if (contentChanged)
+        payload.content = (staticDraft[key] ?? '').trim()
+      if (tipChanged)
+        payload.tip = (tipDraft[key] ?? '').trim()
+      await updateMemprivacyStaticSection(key, payload)
+      // 保存成功后把草稿回写为已保存值（与 payload 一致使用 trim 后的值，避免与 DB 不一致）
+      if (contentChanged)
+        setStaticSections(prev => ({ ...prev, [key]: (staticDraft[key] ?? '').trim() }))
+      if (tipChanged)
+        setStaticTips(prev => ({ ...prev, [key]: (tipDraft[key] ?? '').trim() }))
+      toast.success(t('form.mpScope.staticSaveSuccess', { ns: 'datasetSettings' }))
+    }
+    catch (error: unknown) {
+      const err = error as { message?: string }
+      toast.error(err?.message || t('form.mpScope.staticSaveError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setSavingSectionKey(null)
+      setConfirmSaveKey(null)
+    }
+  }, [staticDraft, staticSections, tipDraft, staticTips, t])
+
+  // 提示编辑弹框内的保存：仅写入本段 tip（不碰正文），与段级保存互不干扰
+  const handleSaveTip = useCallback(async (key: keyof MpStaticSections) => {
+    setSavingTipKey(key)
+    try {
+      const trimmedTip = (tipDraft[key] ?? '').trim()
+      await updateMemprivacyStaticSection(key, { tip: trimmedTip })
+      setStaticTips(prev => ({ ...prev, [key]: trimmedTip }))
+      toast.success(t('form.mpScope.staticTipSaveSuccess', { ns: 'datasetSettings' }))
+      setTipEditingKey(null)
+    }
+    catch (error: unknown) {
+      const err = error as { message?: string }
+      toast.error(err?.message || t('form.mpScope.staticSaveError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setSavingTipKey(null)
+    }
+  }, [tipDraft, t])
 
   // ---- 类型新增/编辑弹窗 ----
   const openAddType = (level: string) => {
@@ -425,6 +514,7 @@ const MemprivacyScopeSection = () => {
   )
 
   // 左侧树数据：level -> 主题分组列表（分组顺序按数据出现顺序，与表格折叠行一致）
+  // checked 为已勾选计数，与 total 一起以 "已选/总数" 形式展示（与右侧表格分组行一致）
   const treeData = useMemo(() => LEVEL_GROUPS.map((level) => {
     const groupTypes = types.filter(item => item.privacy_level === level)
     const groupNames: string[] = []
@@ -436,12 +526,14 @@ const MemprivacyScopeSection = () => {
     return {
       level,
       total: groupTypes.length,
+      checked: groupTypes.filter(item => checkedCodes.has(item.code)).length,
       groups: groupNames.map(raw => ({
         raw,
         count: groupTypes.filter(item => (item.group?.trim() || '') === raw).length,
+        checked: groupTypes.filter(item => (item.group?.trim() || '') === raw && checkedCodes.has(item.code)).length,
       })),
     }
-  }), [types])
+  }), [types, checkedCodes])
 
   // 惰性默认选中：数据加载后默认选中 PL4 的第一个二级节点（分组）
   const effectiveSelection = useMemo(() => {
@@ -562,7 +654,11 @@ const MemprivacyScopeSection = () => {
                         }}
                       />
                       <span className="min-w-0 flex-1 truncate system-xs-semibold text-text-secondary">{shortName}</span>
-                      <span className="shrink-0 text-xs text-text-tertiary">{node.total}</span>
+                      <span className="shrink-0 text-xs text-text-tertiary">
+                        {node.checked}
+                        /
+                        {node.total}
+                      </span>
                     </div>
                     {expanded && node.groups.map((g) => {
                       const gName = g.raw || t('form.mpScope.ungrouped', { ns: 'datasetSettings' })
@@ -577,7 +673,11 @@ const MemprivacyScopeSection = () => {
                           onClick={() => setSelectedNode({ level: node.level, group: g.raw })}
                         >
                           <span className="min-w-0 flex-1 truncate text-xs text-text-secondary">{gName}</span>
-                          <span className="shrink-0 text-xs text-text-tertiary">{g.count}</span>
+                          <span className="shrink-0 text-xs text-text-tertiary">
+                            {g.checked}
+                            /
+                            {g.count}
+                          </span>
                         </div>
                       )
                     })}
@@ -659,7 +759,7 @@ const MemprivacyScopeSection = () => {
                         {item.code || '—'}
                       </td>
                       <td
-                        className="w-28 cursor-pointer px-3 py-1 align-middle text-sm whitespace-nowrap text-text-primary"
+                        className="w-28 cursor-pointer px-3 py-1 align-middle text-sm break-words text-text-primary"
                         onClick={() => openViewType(item)}
                       >
                         {item.label_zh}
@@ -869,31 +969,51 @@ const MemprivacyScopeSection = () => {
               <p className="pt-2.5 text-[11px] leading-4 text-text-tertiary">
                 {t('form.mpScope.staticHint', { ns: 'datasetSettings' })}
               </p>
-              {([
-                ['role_task', t('form.mpScope.staticRoleTask', { ns: 'datasetSettings' }), t('form.mpScope.staticTipRoleTask', { ns: 'datasetSettings' })],
-                ['core_principles', t('form.mpScope.staticCorePrinciples', { ns: 'datasetSettings' }), t('form.mpScope.staticTipCorePrinciples', { ns: 'datasetSettings' })],
-                ['pl1_negatives', t('form.mpScope.staticPl1Negatives', { ns: 'datasetSettings' }), t('form.mpScope.staticTipPl1Negatives', { ns: 'datasetSettings' })],
-                ['granularity', t('form.mpScope.staticGranularity', { ns: 'datasetSettings' }), t('form.mpScope.staticTipGranularity', { ns: 'datasetSettings' })],
-                ['output_format', t('form.mpScope.staticOutputFormat', { ns: 'datasetSettings' }), t('form.mpScope.staticTipOutputFormat', { ns: 'datasetSettings' })],
-                ['few_shot', t('form.mpScope.staticFewShot', { ns: 'datasetSettings' }), t('form.mpScope.staticTipFewShot', { ns: 'datasetSettings' })],
-                ['input_anchor', t('form.mpScope.staticInputAnchor', { ns: 'datasetSettings' }), t('form.mpScope.staticTipInputAnchor', { ns: 'datasetSettings' })],
-              ] as const).map(([key, title, tip]) => {
+              {STATIC_SECTION_META.map(({ key, titleKey }) => {
+                const title = t(titleKey, { ns: 'datasetSettings' })
                 const text = staticSections[key]
                 if (!text)
                   return null
+                const dirty = isSectionDirty(key)
+                const saving = savingSectionKey === key
                 return (
                   <div key={key} className="pt-2 pb-3">
-                    <div className="mb-1 flex items-center gap-0.5 system-xs-medium text-text-secondary">
+                    <div className="mb-1 flex items-center gap-1 system-xs-medium text-text-secondary">
                       {title}
                       <Infotip
                         aria-label={title}
                         className="size-3.5"
                         popupClassName="max-w-[360px]"
                       >
-                        {tip}
+                        {staticTips[key] || ''}
                       </Infotip>
+                      <Button
+                        variant="ghost"
+                        size="small"
+                        className="px-1"
+                        onClick={() => openTipEditor(key)}
+                        title={t('form.mpScope.staticEditTip', { ns: 'datasetSettings' })}
+                      >
+                        <i className="i-ri-edit-line size-3.5" />
+                      </Button>
                     </div>
-                    <pre className="max-h-72 overflow-auto rounded-lg bg-components-input-bg-normal p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap text-text-secondary">{text}</pre>
+                    <Textarea
+                      value={staticDraft[key] ?? ''}
+                      onValueChange={value => setStaticDraft(prev => ({ ...prev, [key]: value }))}
+                      rows={8}
+                      className="max-h-72 font-mono text-[11px] leading-5"
+                    />
+                    <div className="mt-1.5 flex justify-end">
+                      <Button
+                        variant="primary"
+                        size="small"
+                        disabled={!dirty}
+                        loading={saving}
+                        onClick={() => setConfirmSaveKey(key)}
+                      >
+                        {t('form.mpScope.save', { ns: 'datasetSettings' })}
+                      </Button>
+                    </div>
                   </div>
                 )
               })}
@@ -1382,6 +1502,77 @@ const MemprivacyScopeSection = () => {
               </Button>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Prompt 固定段落：单段保存确认 */}
+      <AlertDialog
+        open={confirmSaveKey !== null}
+        onOpenChange={open => !open && setConfirmSaveKey(null)}
+      >
+        <AlertDialogContent>
+          <div className="flex flex-col gap-2 px-6 pt-6 pb-4">
+            <AlertDialogTitle className="w-full truncate title-2xl-semi-bold text-text-primary">
+              {t('form.mpScope.staticConfirmSaveTitle', { ns: 'datasetSettings' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-sm text-text-tertiary">
+              {t('form.mpScope.staticConfirmSaveDesc', { ns: 'datasetSettings' })}
+            </AlertDialogDescription>
+          </div>
+          <AlertDialogActions>
+            <AlertDialogCancelButton>
+              {t('operation.cancel', { ns: 'common' })}
+            </AlertDialogCancelButton>
+            <AlertDialogConfirmButton
+              disabled={savingSectionKey !== null}
+              onClick={() => confirmSaveKey && handleSaveSection(confirmSaveKey)}
+            >
+              {t('operation.sure', { ns: 'common' })}
+            </AlertDialogConfirmButton>
+          </AlertDialogActions>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Prompt 固定段落：单段中文提示编辑 */}
+      <Dialog
+        open={tipEditingKey !== null}
+        onOpenChange={open => !open && setTipEditingKey(null)}
+      >
+        <DialogContent className="max-w-2xl">
+          <DialogTitle className="title-2xl-semi-bold text-text-primary">
+            {t('form.mpScope.staticTipEditTitle', {
+              ns: 'datasetSettings',
+              title: tipEditingKey
+                ? t(STATIC_SECTION_META.find(s => s.key === tipEditingKey)!.titleKey, { ns: 'datasetSettings' })
+                : '',
+            })}
+          </DialogTitle>
+          {tipEditingKey && (
+            <div className="mt-4 flex flex-col gap-3 px-1 pb-2">
+              <p className="text-xs leading-5 text-text-tertiary">
+                {t('form.mpScope.staticTipEditHint', { ns: 'datasetSettings' })}
+              </p>
+              <Textarea
+                value={tipDraft[tipEditingKey] ?? ''}
+                onValueChange={value => setTipDraft(prev => ({ ...prev, [tipEditingKey]: value }))}
+                rows={4}
+                className="text-xs"
+              />
+              <div className="flex justify-end gap-2">
+                <Button variant="secondary" size="small" onClick={() => setTipEditingKey(null)}>
+                  {t('form.mpScope.cancel', { ns: 'datasetSettings' })}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="small"
+                  loading={savingTipKey === tipEditingKey}
+                  onClick={() => handleSaveTip(tipEditingKey)}
+                >
+                  {t('form.mpScope.save', { ns: 'datasetSettings' })}
+                </Button>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 

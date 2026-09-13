@@ -1324,12 +1324,26 @@ class MemprivacyScopeApi(Resource):
         # a failure to load degrades to an empty dict so the taxonomy
         # management above still loads.
         static_sections: dict[str, str] = {}
+        static_tips: dict[str, str] = {}
         try:
             from internal.memprivacy.prompt_assembler import load_static_sections
 
             static_sections = load_static_sections()
         except Exception:
             logger.exception("Failed to load static prompt sections for settings UI")
+
+        # Per-section Chinese tooltip text (code_type='mptip'). Admin-editable
+        # in the settings UI; absent rows degrade to empty strings so the
+        # Infotip simply shows nothing instead of breaking the page.
+        try:
+            from models.code_dictionary import CodeDictionary
+
+            tip_rows = db.session.scalars(
+                select(CodeDictionary).where(CodeDictionary.code_type == "mptip")
+            ).all()
+            static_tips = {row.code_level1: (row.code_content or "") for row in tip_rows}
+        except Exception:
+            logger.exception("Failed to load static prompt section tips for settings UI")
 
         # ``configured`` kept for frontend compatibility; the taxonomy is now
         # always table-driven so it is always true.
@@ -1338,6 +1352,7 @@ class MemprivacyScopeApi(Resource):
             "types": types,
             "levels": levels,
             "static_sections": static_sections,
+            "static_tips": static_tips,
             "total": len(types),
         }, 200
 
@@ -1386,6 +1401,114 @@ class MemprivacyScopeApi(Resource):
         db.session.commit()
 
         return {"success": True, "configured": True, "enabled_count": enabled_count}, 200
+
+
+# The seven fixed prompt sections (code_type='mpstatic') plus their Chinese
+# tooltip text (code_type='mptip') share the same code_level1 keys. Editable
+# one section at a time from the settings UI.
+_STATIC_SECTION_KEYS = frozenset(
+    (
+        "role_task",
+        "core_principles",
+        "pl1_negatives",
+        "granularity",
+        "output_format",
+        "few_shot",
+        "input_anchor",
+    )
+)
+
+
+@console_ns.route("/inner/raner/memprivacy-static-sections/<string:key>")
+class MemprivacyStaticSectionApi(Resource):
+    """Edit one fixed prompt section's English body and/or its Chinese tooltip.
+
+    Both payloads live in ``code_dictionary``:
+    - the prompt body on ``code_type='mpstatic'`` (``code_content``),
+    - the UI tooltip on ``code_type='mptip'`` (``code_content``).
+
+    Either field may be sent alone; an empty string is rejected so the admin
+    cannot wipe a section by mistake. Changes reach the model on the next
+    detection call (prompt is assembled from the DB every time).
+    """
+
+    @console_ns.doc("update_memprivacy_static_section")
+    @console_ns.doc(description="Update one fixed prompt section's English body and/or Chinese tooltip")
+    @console_ns.expect(
+        console_ns.model(
+            "UpdateMemprivacyStaticSectionRequest",
+            {
+                "content": fields.String(required=False, description="English prompt body for this section"),
+                "tip": fields.String(required=False, description="Chinese tooltip text shown in the settings UI"),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def put(self, key: str):
+        from models.code_dictionary import CodeDictionary
+
+        key = (key or "").strip()
+        if key not in _STATIC_SECTION_KEYS:
+            return {"error": f"Unknown static section key: {key}"}, 400
+
+        data = request.json or {}
+        content = data.get("content")
+        tip = data.get("tip")
+        if content is None and tip is None:
+            return {"error": "At least one of 'content' or 'tip' must be provided"}, 400
+
+        if content is not None:
+            content = str(content or "").strip()
+            if not content:
+                return {"error": "content cannot be empty"}, 400
+        if tip is not None:
+            tip = str(tip or "").strip()
+            # tip may legitimately be empty (admin cleared it); allow that.
+
+        changed = False
+
+        if content is not None:
+            row = db.session.scalars(
+                select(CodeDictionary).where(
+                    CodeDictionary.code_type == "mpstatic",
+                    CodeDictionary.code_level1 == key,
+                )
+            ).first()
+            if not row:
+                return {"error": f"Static section row not found for key: {key}"}, 404
+            row.code_content = content
+            changed = True
+
+        if tip is not None:
+            row = db.session.scalars(
+                select(CodeDictionary).where(
+                    CodeDictionary.code_type == "mptip",
+                    CodeDictionary.code_level1 == key,
+                )
+            ).first()
+            if row is None:
+                # Tip row may not exist yet (admin is adding a tooltip for
+                # the first time); create it on demand.
+                row = CodeDictionary(
+                    code_type="mptip",
+                    type_name="MemPrivacy段落提示",
+                    code_level1=key,
+                    code_level2=None,
+                    code_name=key,
+                    code_content=tip,
+                    enabled=True,
+                    sort_order=0,
+                )
+                db.session.add(row)
+            else:
+                row.code_content = tip
+            changed = True
+
+        if changed:
+            db.session.commit()
+        return {"success": True, "key": key}, 200
 
 
 @console_ns.route("/inner/raner/memprivacy-custom-types")

@@ -241,6 +241,7 @@ export type FetchMpScopeResponse = {
   types: MpScopeType[]
   levels: MpPromptLevel[]
   static_sections?: Partial<MpStaticSections>
+  static_tips?: Partial<MpStaticSections>
   total: number
 }
 
@@ -306,6 +307,21 @@ export type MpPromptPreviewResponse = {
 
 export function fetchMemprivacyPromptPreview(): Promise<MpPromptPreviewResponse> {
   return get<MpPromptPreviewResponse>('/inner/raner/memprivacy-prompt/preview')
+}
+
+export type UpdateMpStaticSectionRequest = {
+  content?: string
+  tip?: string
+}
+
+export function updateMemprivacyStaticSection(
+  key: string,
+  data: UpdateMpStaticSectionRequest,
+): Promise<{ success: boolean, key: string }> {
+  return withReadableError(put<{ success: boolean, key: string }>(
+    `/inner/raner/memprivacy-static-sections/${key}`,
+    { body: data },
+  ))
 }
 
 export type UpdateMpPromptLevelRequest = {
