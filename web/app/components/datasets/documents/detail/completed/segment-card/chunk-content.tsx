@@ -3,6 +3,8 @@ import type { SegmentListContextValue } from '..'
 import type { SensitiveEntity } from '@/models/datasets'
 import { cn } from '@langgenius/dify-ui/cn'
 import * as React from 'react'
+import { useMemo } from 'react'
+import { collectMaskedUuids, maskContentImages } from '@/app/components/base/image-gallery/bbox-utils'
 import { Markdown } from '@/app/components/base/markdown'
 import { useSegmentListContext } from '..'
 import NerHighlightText from '../../components/ner-highlight-text'
@@ -39,6 +41,20 @@ const ChunkContent: FC<ChunkContentProps> = ({
   const hasTextAnnotations = hasSensitiveEntities(textEntities) || hasNerAnnotations(annotated_text || sign_content || content || '')
   const imageBlocks = hasImageEntities ? groupImageEntities(imageEntities) : []
 
+  // content 预处理：把"有敏感实体的图片"地址在字符串层直接换成 masked-image。
+  // 必须在传给 Markdown 之前做 —— 后端每次序列化都重新签名，翻页/滚动 refetch
+  // 后 sign_content 变化会触发 React 把 img.src 写回原图，事后改 DOM 的方式
+  // 防不住这一步。预处理后 React 渲染出来的 src 天生是打码地址，重渲染也稳定。
+  const maskedUuids = useMemo(() => collectMaskedUuids(sensitive_entities), [sensitive_entities])
+  const displayContent = useMemo(
+    () => maskContentImages(annotated_text || content || '', maskedUuids),
+    [annotated_text, content, maskedUuids],
+  )
+  const textContent = useMemo(
+    () => maskContentImages(annotated_text || sign_content || content || '', maskedUuids),
+    [annotated_text, sign_content, content, maskedUuids],
+  )
+
   // 样式复用
   const contentStyle = cn('text-[14px]! text-text-secondary', isCollapsed ? 'line-clamp-2' : 'line-clamp-20')
   const plainContentStyle = cn('mt-0.5! text-[14px]! text-text-secondary!', isFullDocMode ? 'line-clamp-3' : isCollapsed ? 'line-clamp-2' : 'line-clamp-20', className)
@@ -52,7 +68,7 @@ const ChunkContent: FC<ChunkContentProps> = ({
       return (
         <div className={plainContentStyle}>
           <BboxLayer entities={sensitive_entities}>
-            <Markdown content={annotated_text || content} customDisallowedElements={['input']} />
+            <Markdown content={displayContent} customDisallowedElements={['input']} />
           </BboxLayer>
           <div className="mt-1 space-y-2">
             {imageBlocks.map(blk => (
@@ -68,14 +84,18 @@ const ChunkContent: FC<ChunkContentProps> = ({
       return (
         <NerHighlightText
           className={contentStyle}
-          text={annotated_text || content}
+          text={displayContent}
           entities={textEntities}
         />
       )
     }
 
+    // 无实体兜底也要经过 BboxLayer：实体刷新瞬间（有 ↔ 无）若切到裸 Markdown
+    // 分支，原图会直接绘制（闪原图）。BboxLayer 对无实体图直接放行，行为等价。
     return (
-      <Markdown className={contentStyle} content={annotated_text || content} customDisallowedElements={['input']} />
+      <BboxLayer entities={sensitive_entities}>
+        <Markdown className={contentStyle} content={displayContent} customDisallowedElements={['input']} />
+      </BboxLayer>
     )
   }
 
@@ -99,7 +119,6 @@ const ChunkContent: FC<ChunkContentProps> = ({
   }
 
   // ----- 普通（General mode）分段 -----
-  const textContent = annotated_text || sign_content || content || ''
 
   if (hasImageEntities) {
     return (
@@ -126,8 +145,11 @@ const ChunkContent: FC<ChunkContentProps> = ({
     )
   }
 
+  // 无实体兜底也要经过 BboxLayer：避免实体刷新瞬间切到裸 Markdown 分支闪原图。
   return (
-    <Markdown className={plainContentStyle} content={textContent} customDisallowedElements={['input']} />
+    <BboxLayer entities={sensitive_entities}>
+      <Markdown className={plainContentStyle} content={textContent} customDisallowedElements={['input']} />
+    </BboxLayer>
   )
 }
 

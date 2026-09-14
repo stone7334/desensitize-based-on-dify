@@ -5,26 +5,28 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BboxEntitiesProvider } from '@/app/components/base/image-gallery/bbox-entities-context'
 import {
-  bboxToPolygon,
+  collectMaskedUuids,
   maskedImageUrl,
   uuidOf,
 } from '@/app/components/base/image-gallery/bbox-utils'
 
 // ===========================================================================
 // 图片敏感信息遮盖层（所见即所得）：
-//   不参与 Markdown renderer 的 customComponents，而是在普通 Markdown 输出
-//   的图片 DOM 渲染完成后，用原生 DOM 操作把有敏感实体的 <img> 的 src
-//   直接替换为后端烧录遮盖副本地址（masked-image）。
+//   主路径：上层在把 markdown content 传给 Markdown 之前，已用
+//   maskContentImages（bbox-utils）把有实体图片的 file-preview 地址直接替换为
+//   masked-image 地址 —— React 渲染出来的 src 天生就是打码地址，重渲染
+//   （refetch 重新签名）写回的也永远是打码地址，不会闪原图。
 //
-// 显示规则（严格隐私保护）：
-//   1. 检测出敏感信息的图片（有有效 bbox 实体）：只显示遮盖图，原图绝不
-//      显示。遮盖图加载失败时显示报错占位（含重试按钮），不回退原图。
-//   2. 未检测出敏感信息的图片：正常显示原图。
+//   本组件作为兜底 + 体验层：
+//   1. 对已是 masked-image 的图直接放行（onload 后 visible，防闪帧）；
+//   2. 对漏网的原生 src 图（异常路径）按 uuid 补换打码地址；
+//   3. 打码图加载失败（404 = 无可用副本 / 签名失效）时显示报错占位
+//      （含重试按钮），不回退原图。
 //
 // 防闪帧机制：
 //   容器默认 `[&_img]:invisible`，所有图片渲染后先不可见（保留占位空间）。
-//   effect 中对无实体图立即放行（visibility:visible），对有实体图设 src
-//   为遮盖地址，onload 后放行。这样未遮盖原图一帧都不会绘制到屏幕上。
+//   effect 中对无实体图立即放行（visibility:visible），对有实体图 onload
+//   后放行。这样未遮盖原图一帧都不会绘制到屏幕上。
 //
 // 用法：
 //   <BboxLayer entities={sensitive_entities}>
@@ -51,18 +53,9 @@ export const BboxLayer: FC<Props> = ({ entities, children, className }) => {
   const errorText = t('operation.maskedImageLoadFailed', { ns: 'common' })
   const retryText = t('operation.retry', { ns: 'common' })
 
-  // 需要遮盖的图片 uuid 集合（至少有一个带有效 bbox 的实体）
-  const maskedUuids = useMemo(() => {
-    const set = new Set<string>()
-    for (const e of entities ?? []) {
-      if (!e.image_url)
-        continue
-      if (bboxToPolygon(e.image_bbox) === null)
-        continue
-      set.add(uuidOf(e.image_url))
-    }
-    return set
-  }, [entities])
+  // 需要遮盖的图片 uuid 集合（至少有一个带有效 bbox 的实体）。
+  // 与 content 预处理（maskContentImages）共用同一口径。
+  const maskedUuids = useMemo(() => collectMaskedUuids(entities), [entities])
 
   useEffect(() => {
     const root = wrapRef.current

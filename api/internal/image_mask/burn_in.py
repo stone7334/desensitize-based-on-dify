@@ -1,4 +1,4 @@
-"""Burn sensitive-info masks directly into image pixels (masked copies).
+"""Paint sensitive-info masks directly into image pixels (masked copies).
 
 Purpose
 -------
@@ -6,8 +6,13 @@ Generate a "burned" copy of a detected image where the sensitive regions are
 painted into the pixels themselves (blackout rectangles or translucent
 highlight polygons), instead of relying on the frontend SVG overlay.  The
 original ``UploadFile`` is never modified — the masked copy is stored under a
-dedicated key namespace (``image_mask/<upload_file_id>_<mask_mode>.png``) and
-regenerated lazily on demand.
+dedicated key namespace (``image_mask/<upload_file_id>_<mask_mode>.png``).
+
+Burning happens in the detection paths only (Celery
+``run_document_detection_task`` and the legacy sync
+``_detect_and_persist_segments`` pre-burn right after entities are
+persisted); the view endpoint serves cache reads exclusively via
+:func:`load_cached_masked_image` and never burns on demand.
 
 Cross-links
 -----------
@@ -154,30 +159,181 @@ def _entity_polygon(entity: dict) -> list[list[float]] | None:
     return None
 
 
-def _char_mask_rects(entity: dict) -> list[list[float]] | None:
-    """Char-level mask rectangles, mirroring the frontend pickMaskRects.
+def load_mask_char_rules() -> dict[str, str | None]:
+    """Load per-type blackout char-range rules from ``memprivacy_scope_types``.
+
+    Returns two lookups in one dict keyed by lookup key:
+      - ``code:<code>``    → rule string (canonical, rename-proof)
+      - ``zh:<label_zh>``  → rule string (fallback for entities without a
+        ``code`` field: regex-rule entities, pre-scope-table data)
+      - ``zh:<alias>``     → rule string (entities may carry a detection-time
+        alias as ``entity_type`` — e.g. P301 is stored as「证件号码」but the
+        OCR/regex pipeline emits「身份证号」, which is one of its aliases)
+
+    A missing / empty rule means "mask every character" (historical default).
+    Failures degrade to an empty dict so burning still works with the default.
+    """
+    try:
+        from extensions.ext_database import db
+        from models.memprivacy_scope_type import MemprivacyScopeType
+
+        rows = db.session.query(
+            MemprivacyScopeType.code,
+            MemprivacyScopeType.label_zh,
+            MemprivacyScopeType.aliases,
+            MemprivacyScopeType.mask_char_rule,
+        ).all()
+        rules: dict[str, str | None] = {}
+        for code, label_zh, aliases, rule in rows:
+            rules[f"code:{code}"] = rule
+            if label_zh:
+                rules[f"zh:{label_zh}"] = rule
+            for alias in (aliases or "").replace("\n", ",").split(","):
+                alias = alias.strip()
+                if alias:
+                    # setdefault: an alias never clobbers a label_zh (or an
+                    # earlier alias) already registered under the same key.
+                    rules.setdefault(f"zh:{alias}", rule)
+        return rules
+    except Exception:
+        logger.exception("failed to load mask_char_rule from memprivacy_scope_types")
+        return {}
+
+
+def parse_mask_char_rule(rule: str | None) -> tuple[int, int | None] | None:
+    """Parse a ``"start,end"`` char-range rule into 1-based inclusive indexes.
+
+    ``"-4,-1"`` → last 4 characters; ``"2,"`` → from the 2nd through the last;
+    ``None``/empty/malformed → ``None`` (mask every character, the default).
+    """
+    if not rule or not rule.strip():
+        return None
+    parts = rule.strip().split(",")
+    if len(parts) != 2:
+        return None
+    try:
+        start = int(parts[0].strip())
+    except ValueError:
+        return None
+    if start == 0:
+        return None
+    end_str = parts[1].strip()
+    if not end_str:
+        return (start, None)
+    try:
+        end = int(end_str)
+    except ValueError:
+        return None
+    if end == 0:
+        return (start, None)
+    return (start, end)
+
+
+def _char_mask_rects(entity: dict, char_rules: dict[str, str | None] | None = None) -> list[list[float]] | None:
+    """Char-level mask rectangles.
 
     ``image_char_bboxes`` is one axis-aligned ``[x1, y1, x2, y2]`` (0-1000)
-    per character of ``entity_text``.  Experimental rule (same as the
-    frontend): ID-card numbers only mask the last 4 characters; every other
-    type masks all matched characters.  Returns ``None`` when the entity has
-    no char data — the caller falls back to filling the whole polygon.
+    per character of ``entity_text``.  The character range comes from the
+    type's configurable ``mask_char_rule`` (settings UI → type edit modal),
+    looked up by ``code`` first (rename-proof) then by Chinese
+    ``entity_type`` (regex entities / pre-scope-table data).  No rule → mask
+    every matched character (the historical default).  Returns ``None`` when
+    the entity has no char data or the configured range selects nothing —
+    the caller falls back to filling the whole polygon (fail-closed).
+
+    The returned rectangles are **merged** into one contiguous block and
+    slightly padded on both ends so OCR-char-box boundary gaps don't leave
+    visible edges of the underlying character exposed:
+
+    * Left edge of the first selected box → midpoint between it and the
+      preceding unselected box, or unchanged when selection starts at the
+      first character.
+    * Right edge of the last selected box → midpoint between it and the
+      following unselected box, or all the way to ``image_bbox.x2`` when
+      the selection reaches the final character (OCR char boxes are often
+      narrower than the containing bbox on the trailing side).
+    * Vertical edges come from the entity's ``image_bbox`` so the mask
+      spans the full character height regardless of OCR y-coordinate drift.
     """
     chars = entity.get("image_char_bboxes")
     if not isinstance(chars, list) or not chars:
         return None
-    rects = [c for c in chars if isinstance(c, (list, tuple)) and len(c) == 4]
+    rects = [list(c) for c in chars if isinstance(c, (list, tuple)) and len(c) == 4]
     if not rects:
         return None
-    if entity.get("entity_type") == "身份证号":
-        rects = rects[-4:]
-    return [list(r) for r in rects]  # type: ignore[arg-type]
+
+    # Entity-level bbox (used to clamp the merged mask to full character
+    # height and to extend the trailing edge when selection reaches the end).
+    bbox = entity.get("image_bbox")
+    bbox_x1 = min(p[0] for p in bbox) if bbox else None
+    bbox_y1 = min(p[1] for p in bbox) if bbox else None
+    bbox_x2 = max(p[0] for p in bbox) if bbox else None
+    bbox_y2 = max(p[1] for p in bbox) if bbox else None
+
+    span: tuple[int, int | None] | None = None
+    if char_rules:
+        code = entity.get("code")
+        etype = entity.get("entity_type")
+        rule = char_rules.get(f"code:{code}") if code else None
+        if rule is None and etype:
+            rule = char_rules.get(f"zh:{etype}")
+        span = parse_mask_char_rule(rule)
+
+    n = len(rects)
+    if span is None:
+        # Default: mask every char, merge + pad as below.
+        lo, hi = 0, n
+    else:
+        start, end = span
+        lo = (start - 1) if start > 0 else (n + start)
+        hi = (end if end > 0 else (n + end + 1)) if end is not None else n
+        lo = max(0, lo)
+        hi = max(0, hi)
+
+    if lo >= hi:
+        # Configured range selects nothing → fail closed: mask the whole entity.
+        return [rects[0]] if rects else None
+
+    selected = rects[lo:hi]
+
+    # Merge the selected slice into one contiguous rectangle.  OCR char boxes
+    # are already edge-to-edge (prev.x2 == next.x1), so a simple bounding-box
+    # merge covers every selected pixel.
+    sel_x1 = min(r[0] for r in selected)
+    sel_x2 = max(r[2] for r in selected)
+
+    # Pad the left edge: midpoint between selected[0] and the preceding
+    # unselected char box, or leave unchanged when we start at index 0.
+    if lo > 0:
+        prev = rects[lo - 1]
+        sel_x1 = (prev[2] + sel_x1) / 2.0
+
+    # Pad the right edge: midpoint between selected[-1] and the following
+    # unselected char box.  When the selection reaches the trailing end,
+    # extend all the way to bbox.x2 — OCR char boxes are often narrower than
+    # the containing polygon on the right (10-15 normalised units is common).
+    if hi < n:
+        nxt = rects[hi]
+        sel_x2 = (sel_x2 + nxt[0]) / 2.0
+    elif bbox_x2 is not None:
+        sel_x2 = max(sel_x2, bbox_x2)
+
+    # Vertical bounds: use the entity-level bbox so the mask spans the full
+    # character height even when OCR y-coordinates are off by a few units.
+    if bbox_y1 is not None and bbox_y2 is not None:
+        sel_y1, sel_y2 = bbox_y1, bbox_y2
+    else:
+        sel_y1 = min(r[1] for r in selected)
+        sel_y2 = max(r[3] for r in selected)
+
+    return [[sel_x1, sel_y1, sel_x2, sel_y2]]
 
 
 def burn_masked_image(
     img_bytes: bytes,
     entities: list[dict],
     mask_mode: str,
+    char_rules: dict[str, str | None] | None = None,
 ) -> bytes | None:
     """Paint the mask for ``entities`` onto an in-memory copy of the image.
 
@@ -191,6 +347,9 @@ def burn_masked_image(
             schema).  Only the current engine's entities should be passed.
         mask_mode: ``"blackout"`` (opaque blocks) or ``"highlight"``
             (coloured translucent polygons).
+        char_rules: Per-type blackout char-range rules from
+            :func:`load_mask_char_rules` (settings-configurable).  ``None``
+            or missing keys mean "mask every character" (the default).
 
     Returns:
         PNG bytes of the masked copy, or ``None`` when the image cannot be
@@ -222,7 +381,7 @@ def burn_masked_image(
     drew_anything = False
     for entity in entities:
         if mask_mode == "blackout":
-            rects = _char_mask_rects(entity)
+            rects = _char_mask_rects(entity, char_rules)
             if rects is not None:
                 for r in rects:
                     x1, y1, x2, y2 = r
@@ -342,8 +501,45 @@ def _get_upload_file_checked(upload_file_id: str, tenant_id: str):
     return upload_file
 
 
+def load_cached_masked_image(upload_file_id: str, tenant_id: str) -> bytes | None:
+    """Return the already-burned copy for one image — cache reads ONLY.
+
+    Serves the view path (``GET /files/<uuid>/masked-image``).  Burning is
+    deliberately NOT done here: copies are produced by the detection paths
+    (Celery ``run_document_detection_task`` and the legacy sync
+    ``_detect_and_persist_segments``) right after entities are written, so a
+    page view can never pay the 1–3s burn cost.  Flow:
+
+      1. Tenant-checked ``UploadFile`` lookup — foreign-tenant or unknown ids
+         answer ``None`` before any storage access.
+      2. Cache probe for the current mask mode.
+      3. Miss: fall back to the other mode's cached copy, else ``None`` — the
+         caller answers 404 and the frontend shows the error placeholder
+         (never the original image).
+    """
+    upload_file = _get_upload_file_checked(upload_file_id, tenant_id)
+    if not upload_file:
+        return None
+
+    mode = get_mask_mode()
+    key = masked_storage_key(upload_file_id, mode)
+
+    try:
+        if storage.exists(key):
+            data = storage.load(key, stream=False)
+            if isinstance(data, bytes) and data:
+                return data
+    except Exception:
+        logger.exception("failed to load cached masked image %s", key)
+
+    return _fallback_copy(upload_file_id, mode)
+
+
 def get_or_burn_masked_image(upload_file_id: str, tenant_id: str) -> bytes | None:
     """Return the burned copy for one image, generating and caching it on miss.
+
+    Detection-side helper ONLY (pre-burn after entities are persisted) — the
+    view path must use :func:`load_cached_masked_image`, which never burns.
 
     Flow:
       1. Tenant-checked ``UploadFile`` lookup — a foreign-tenant or unknown
@@ -399,7 +595,7 @@ def get_or_burn_masked_image(upload_file_id: str, tenant_id: str) -> bytes | Non
         return _fallback_copy(upload_file_id, mode)
 
     try:
-        png = burn_masked_image(original, entities, mode)
+        png = burn_masked_image(original, entities, mode, char_rules=load_mask_char_rules())
     except Exception:
         logger.exception("mask burning failed for image %s", upload_file_id)
         png = None

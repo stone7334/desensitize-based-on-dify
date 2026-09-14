@@ -2,8 +2,9 @@ import type { ComponentProps, FC } from 'react'
 import type { SensitiveEntity } from '@/models/datasets'
 import { cn } from '@langgenius/dify-ui/cn'
 import * as React from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { collectMaskedUuids, maskContentImages } from '@/app/components/base/image-gallery/bbox-utils'
 import { Markdown } from '@/app/components/base/markdown'
 import { ChunkingMode } from '@/models/datasets'
 import NerHighlightText from '../../components/ner-highlight-text'
@@ -168,6 +169,15 @@ const ChunkContent: FC<IChunkContentProps> = ({
 }) => {
   const { t } = useTranslation()
 
+  // content 预处理：把"有敏感实体的图片"地址在字符串层直接换成 masked-image，
+  // React 渲染出来的 src 天生是打码地址（refetch 重新签名后重渲染也稳定），
+  // 不能依赖 BboxLayer 事后改 DOM 防 React 覆盖 src。
+  const maskedUuids = useMemo(() => collectMaskedUuids(entities), [entities])
+  const displayContent = useMemo(
+    () => maskContentImages(question || '', maskedUuids),
+    [question, maskedUuids],
+  )
+
   if (docForm === ChunkingMode.qa) {
     return (
       <QATextArea
@@ -189,11 +199,11 @@ const ChunkContent: FC<IChunkContentProps> = ({
     if (hasImageEntities) {
       // Markdown 正常出图 + 下方追加实体块。不再依赖 customComponents.img 接口，
       // 避免与具体 Markdown 实现的 prop 命名不兼容导致完全没渲染。
-      // BboxLayer 会在 DOM 渲染完成后找到 <img> 按 uuid 画彩色框。
+      // BboxLayer 在此作为兜底 + 404 报错占位层。
       return (
         <div className="size-full text-[14px]! text-text-secondary!">
           <BboxLayer entities={entities}>
-            <Markdown content={question} customDisallowedElements={['input']} />
+            <Markdown content={displayContent} customDisallowedElements={['input']} />
           </BboxLayer>
           <div className="mt-1 space-y-2">
             {imageBlocks.map(blk => (
@@ -207,17 +217,20 @@ const ChunkContent: FC<IChunkContentProps> = ({
       return (
         <NerHighlightText
           className="size-full text-[14px]! text-text-secondary!"
-          text={question}
+          text={displayContent}
           entities={textEntities}
         />
       )
     }
+    // 无实体兜底也要经过 BboxLayer：避免实体刷新瞬间切到裸 Markdown 分支闪原图。
     return (
-      <Markdown
-        className="size-full text-[14px]! text-text-secondary!"
-        content={question}
-        customDisallowedElements={['input']}
-      />
+      <BboxLayer entities={entities}>
+        <Markdown
+          className="size-full text-[14px]! text-text-secondary!"
+          content={displayContent}
+          customDisallowedElements={['input']}
+        />
+      </BboxLayer>
     )
   }
 

@@ -14,7 +14,7 @@ from controllers.common.schema import register_schema_models
 from controllers.files import files_ns
 from extensions.ext_database import db
 from graphon.file import helpers as file_helpers
-from internal.image_mask.burn_in import get_or_burn_masked_image
+from internal.image_mask.burn_in import load_cached_masked_image
 from models.model import UploadFile
 from services.account_service import TenantService
 from services.file_service import FileService
@@ -161,9 +161,10 @@ class MaskedImageApi(Resource):
     ``file-preview|`` signed payload is path-independent) so the signature on
     the existing preview URL authorizes this endpoint too.
 
-    Returns the burned PNG, or 404 when no masked copy is available — the
-    frontend treats 404 as an error state (placeholder with retry button),
-    and does NOT fall back to the original image.
+    Returns the already-burned PNG from storage (cache reads only — burning
+    happens in the detection paths, never here), or 404 when no masked copy
+    is available — the frontend treats 404 as an error state (placeholder
+    with retry button), and does NOT fall back to the original image.
     """
 
     @files_ns.doc("get_masked_image")
@@ -189,7 +190,7 @@ class MaskedImageApi(Resource):
         if not upload_file:
             raise NotFound("File not found or signature is invalid")
 
-        png = get_or_burn_masked_image(file_id_str, str(upload_file.tenant_id or ""))
+        png = load_cached_masked_image(file_id_str, str(upload_file.tenant_id or ""))
         if not png:
             raise NotFound("masked image not found")
 

@@ -1912,6 +1912,45 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
     )
     db.session.commit()
 
+    # Pre-burn masked copies for every image that got sensitive entities so
+    # the first view of the document hits the storage cache directly — the
+    # masked-image endpoint no longer burns on demand (view-path lazy burn
+    # removed), so this is the step that makes copies exist.  Entities were
+    # committed above, which collect_entities_for_image reads back.  Failures
+    # are non-fatal: the endpoint answers 404 and the UI shows the error
+    # placeholder (never the original image).  Mirrors the legacy sync path
+    # in controllers/console/raner/ner.py::_detect_and_persist_segments.
+    if image_enabled and not interrupted:
+        from controllers.console.raner.ner import _FILE_PREVIEW_URL_RE
+        from internal.image_mask.burn_in import delete_masked_copies, get_or_burn_masked_image
+
+        image_segments = db.session.scalars(
+            select(DocumentSegment).where(
+                DocumentSegment.document_id == document_id,
+                DocumentSegment.sensitive_entities_image.is_not(None),
+            )
+        ).all()
+        burn_uuids: set[str] = set()
+        for seg in image_segments:
+            image_ents = seg.sensitive_entities_image
+            if not isinstance(image_ents, dict):
+                continue
+            for ents in image_ents.values():
+                for ent in ents or []:
+                    m = _FILE_PREVIEW_URL_RE.search((ent or {}).get("image_url") or "")
+                    if m:
+                        burn_uuids.add(m.group(1))
+        for image_uuid in burn_uuids:
+            try:
+                # Re-detection must re-burn: drop the cached copy first, or
+                # get_or_burn_masked_image cache-hits and keeps serving the
+                # copy burned under the previous settings (mask char rules,
+                # engine, …).
+                delete_masked_copies(image_uuid)
+                get_or_burn_masked_image(image_uuid, tenant_id)
+            except Exception:
+                logger.exception("pre-burn masked image failed for %s (task %s)", image_uuid, task_id)
+
     logger.info(
         "Document detection task %s finished: %d/%d segments detected, %d failed",
         task_id,

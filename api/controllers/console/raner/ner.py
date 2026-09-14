@@ -462,6 +462,84 @@ class NerApi(Resource):
         }, 200
 
 
+def _clear_detection_results(
+    document_id: str,
+    mode: str,
+    clear_image: bool = True,
+    engine: str | None = None,
+) -> None:
+    """Clear stored detection results (text + image) for every segment of a
+    document.
+
+    Shared by the "clear results" endpoint and the "detect and save" path so
+    the two never drift apart (e.g. one forgets to drop masked-image copies).
+
+    Does NOT commit — the caller controls the transaction.
+
+    Args:
+        document_id: Document whose segment results should be wiped.
+        mode: Active PII detection mode (``"1"`` / ``"2"`` / ``"3"``). The
+            text-mode column matching this mode is set to ``NULL``.
+        clear_image: When ``True`` (default), also drop the current image
+            engine's entities, token-usage record and burned masked copies.
+            Set to ``False`` to leave image results untouched.
+        engine: Image engine whose results to clear (``"vl"`` / ``"ocr"``).
+            Defaults to the currently configured engine when omitted.
+    """
+    if mode == "3":
+        text_col = DocumentSegment.sensitive_entities_memprivacy_17b
+    elif mode == "2":
+        text_col = DocumentSegment.sensitive_entities_memprivacy
+    else:
+        text_col = DocumentSegment.sensitive_entities
+
+    db.session.execute(
+        update(DocumentSegment).where(DocumentSegment.document_id == document_id).values({text_col: None})
+    )
+
+    segments = (
+        db.session.execute(select(DocumentSegment).where(DocumentSegment.document_id == document_id))
+        .scalars()
+        .all()
+    )
+
+    image_engine = engine or get_image_detection_engine()
+    source_key = ENGINE_TO_SOURCE_KEY.get(image_engine, image_engine)
+
+    for seg in segments:
+        # Strip the text-mode token-usage record.
+        usage = seg.detection_token_usage
+        if usage and mode in usage:
+            usage = dict(usage)
+            del usage[mode]
+            seg.detection_token_usage = usage or None
+
+        if not clear_image:
+            continue
+
+        # Drop the current engine's image entities (other engines' results
+        # coexist in the dict-valued column and are left intact).
+        existing = _normalize_image_ents(seg.sensitive_entities_image)
+        if source_key in existing:
+            # Burned copies are keyed by image uuid — deleting them makes the
+            # masked-image endpoint 404 so the frontend falls back to the
+            # original image (plus SVG overlay when entities reappear).
+            for ent in existing[source_key]:
+                if isinstance(ent, dict):
+                    m = _FILE_PREVIEW_URL_RE.search(ent.get("image_url") or "")
+                    if m:
+                        delete_masked_copies(m.group(1))
+            del existing[source_key]
+            seg.sensitive_entities_image = existing or None
+
+        # Drop the matching image token-usage record (only for this engine).
+        usage = seg.detection_token_usage
+        if usage and usage.get("image", {}).get("engine") == source_key:
+            usage = dict(usage)
+            del usage["image"]
+            seg.detection_token_usage = usage or None
+
+
 def _detect_and_persist_segments(
     document_id: str,
     tenant_id: str,
@@ -513,28 +591,9 @@ def _detect_and_persist_segments(
         # surfaces before any work starts), but keep single-call semantics.
         scope_ctx = load_memprivacy_scope_context()
 
-    # ---- Step 1 prep: clear text-mode column for ALL segments of this doc ---
-    if mode == "3":
-        col = DocumentSegment.sensitive_entities_memprivacy_17b
-    elif mode == "2":
-        col = DocumentSegment.sensitive_entities_memprivacy
-    else:
-        col = DocumentSegment.sensitive_entities
-    db.session.execute(update(DocumentSegment).where(DocumentSegment.document_id == document_id).values({col: None}))
-
-    # NOTE: image column is no longer bulk-cleared here.  Each engine's key
-    # is merged/removed per-segment inside ``_run_image_detection`` so results
-    # from multiple engines can coexist in the dict-valued column.
-
-    # Strip token-usage records — text mode key + "image" key when enabled.
-    for seg in segments:
-        usage_map = seg.detection_token_usage
-        if not usage_map:
-            continue
-        to_remove = {mode}
-        if image_enabled:
-            to_remove.add("image")
-        seg.detection_token_usage = {k: v for k, v in usage_map.items() if k not in to_remove}
+    # Wipe previous results (text entities + current image engine's entities,
+    # token-usage records and burned masked copies) before re-detecting.
+    _clear_detection_results(document_id, mode, clear_image=image_enabled)
 
     updated = 0
     failed = 0
@@ -595,6 +654,10 @@ def _detect_and_persist_segments(
                         uuids.add(m.group(1))
             for image_uuid in uuids:
                 try:
+                    # Re-detection must re-burn: drop the cached copy first so
+                    # the new burn reflects the current settings (mask char
+                    # rules, engine, …) instead of a cache hit of the old one.
+                    delete_masked_copies(image_uuid)
                     get_or_burn_masked_image(image_uuid, tenant_id)
                 except Exception:
                     logger.exception("pre-burn masked image failed for %s", image_uuid)
@@ -1301,6 +1364,7 @@ class MemprivacyScopeApi(Resource):
                 "rule_en": str(t.get("rule_en") or ""),
                 "rule_note_en": str(t.get("rule_note_en") or ""),
                 "aliases": list(t["aliases"]),
+                "mask_char_rule": str(t.get("mask_char_rule") or ""),
                 "is_builtin": bool(t["is_builtin"]),
                 "enabled": bool(t["enabled"]),
                 "ui_disabled": bool(t.get("ui_disabled") or False),
@@ -1690,6 +1754,18 @@ class MemprivacyCustomTypeApi(Resource):
         if "aliases" in data:
             aliases = [str(a).strip() for a in (data.get("aliases") or []) if str(a).strip()]
             row.aliases = ",".join(aliases)
+        if "mask_char_rule" in data:
+            # Empty string clears the rule (mask every character, the
+            # default); otherwise it must parse as "start,end" char indexes.
+            raw_rule = str(data.get("mask_char_rule") or "").strip()
+            if not raw_rule:
+                row.mask_char_rule = None
+            else:
+                from internal.image_mask.burn_in import parse_mask_char_rule
+
+                if parse_mask_char_rule(raw_rule) is None:
+                    return {"error": "mask_char_rule must be \"start,end\" (e.g. \"-4,-1\" or \"2,\")"}, 400
+                row.mask_char_rule = raw_rule
         if "sort_order" in data:
             try:
                 sort_order = int(data["sort_order"])
@@ -1934,63 +2010,12 @@ class DatasetClearSensitiveApi(Resource):
 
         # Determine which text-mode column to clear.
         mode = request.args.get("mode") or get_current_pii_mode()
-        if mode == "3":
-            text_col = DocumentSegment.sensitive_entities_memprivacy_17b
-        elif mode == "2":
-            text_col = DocumentSegment.sensitive_entities_memprivacy
-        else:
-            text_col = DocumentSegment.sensitive_entities
-
-        # Clear the text-mode column for all segments of this document.
-        db.session.execute(
-            update(DocumentSegment).where(DocumentSegment.document_id == document_id).values({text_col: None})
-        )
-
-        # Also clear the matching entry in detection_token_usage (per-mode key).
-        segments = (
-            db.session.execute(select(DocumentSegment).where(DocumentSegment.document_id == document_id))
-            .scalars()
-            .all()
-        )
-        for seg in segments:
-            usage = seg.detection_token_usage
-            if usage and mode in usage:
-                usage = dict(usage)
-                del usage[mode]
-                seg.detection_token_usage = usage or None
-
-        # Image-engine clearing (optional, on by default).
         clear_image = request.args.get("clear_image", "true").lower() != "false"
-        if clear_image:
-            engine = request.args.get("engine") or get_image_detection_engine()
-            source_key = ENGINE_TO_SOURCE_KEY.get(engine, engine)
-            cleared_image_uuids: set[str] = set()
+        engine = request.args.get("engine") or get_image_detection_engine()
 
-            for seg in segments:
-                existing = _normalize_image_ents(seg.sensitive_entities_image)
-                if source_key in existing:
-                    # Remember which images lose their entities so their
-                    # burned masked copies can be dropped below — otherwise
-                    # the UI would keep showing a mask that no longer has
-                    # detection results behind it.
-                    for ent in existing[source_key]:
-                        if isinstance(ent, dict):
-                            m = _FILE_PREVIEW_URL_RE.search(ent.get("image_url") or "")
-                            if m:
-                                cleared_image_uuids.add(m.group(1))
-                    del existing[source_key]
-                    seg.sensitive_entities_image = existing or None
-                usage = seg.detection_token_usage
-                if usage and usage.get("image", {}).get("engine") == source_key:
-                    usage = dict(usage)
-                    del usage["image"]
-                    seg.detection_token_usage = usage or None
-
-            # Burned copies are keyed by image uuid — deleting them makes the
-            # masked-image endpoint 404 so the frontend falls back to the
-            # original image (plus SVG overlay when entities reappear).
-            for image_uuid in cleared_image_uuids:
-                delete_masked_copies(image_uuid)
+        # Wipe text entities (and, when clear_image, the current engine's
+        # image entities, token-usage records and burned masked copies).
+        _clear_detection_results(document_id, mode, clear_image=clear_image, engine=engine)
 
         db.session.commit()
         return {"message": "Detection results cleared", "mode": mode}, 200

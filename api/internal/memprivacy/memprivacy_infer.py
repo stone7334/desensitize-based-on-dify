@@ -226,6 +226,7 @@ class MemprivacyScopeContext:
         "types",
         "alias_to_code",
         "code_to_zh",
+        "mask_char_rules",
         "enabled_codes",
         "scope_codes",
     )
@@ -234,6 +235,8 @@ class MemprivacyScopeContext:
         self.types: list[dict[str, object]] = []
         self.alias_to_code: dict[str, str] = {}
         self.code_to_zh: dict[str, str] = {}
+        # code -> mask_char_rule (blackout char-range rule; None = mask all)
+        self.mask_char_rules: dict[str, str | None] = {}
         for r in rows:
             aliases = [a.strip() for a in (r.aliases or "").split(",") if a.strip()]
             self.types.append(
@@ -249,6 +252,7 @@ class MemprivacyScopeContext:
                     "rule_en": r.rule_en,
                     "rule_note_en": r.rule_note_en,
                     "aliases": aliases,
+                    "mask_char_rule": r.mask_char_rule,
                     "is_builtin": r.is_builtin,
                     "enabled": r.enabled,
                     "ui_disabled": r.ui_disabled,
@@ -260,6 +264,7 @@ class MemprivacyScopeContext:
             for alias in aliases:
                 self.alias_to_code.setdefault(alias, r.code)
             self.code_to_zh.setdefault(r.code, r.label_zh)
+            self.mask_char_rules.setdefault(r.code, r.mask_char_rule)
 
         self.enabled_codes = frozenset(r.code for r in rows if r.enabled)
         self.scope_codes = frozenset(r.code for r in rows)

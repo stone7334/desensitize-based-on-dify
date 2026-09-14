@@ -62,6 +62,52 @@ export function maskedImageUrl(input: string): string | null {
 }
 
 /**
+ * 收集"需要遮盖的图片" uuid 集合：至少有一个带有效 bbox 的实体的图。
+ * BboxLayer（按 uuid 判定 needsMask）与 content 预处理（maskContentImages）
+ * 共用，保证两边口径一致。
+ */
+export function collectMaskedUuids(entities?: SensitiveEntity[]): Set<string> {
+  const set = new Set<string>()
+  for (const e of entities ?? []) {
+    if (!e.image_url)
+      continue
+    if (bboxToPolygon(e.image_bbox) === null)
+      continue
+    set.add(uuidOf(e.image_url))
+  }
+  return set
+}
+
+/**
+ * 在 markdown content 字符串层面，把"有敏感实体的图片"的 file-preview 地址
+ * 直接替换成 masked-image 地址（复用 maskedImageUrl 的替换规则）。
+ *
+ * 为什么必须在 content 层替换、不能只靠 BboxLayer 事后改 DOM：
+ * 后端 get_sign_content 每次序列化都重新生成 nonce/timestamp/sign，列表
+ * refetch（翻页/滚动）后 sign_content 字符串变化 → React 重渲染时会把 DOM
+ * 的 img.src 写回新签名的原图地址，直接覆盖 BboxLayer 之前设置的打码地址；
+ * 而 MutationObserver 不监听属性变化、effect 依赖（entities）也未变化，
+ * 原图从此裸奔。在 content 层替换后，React 渲染出来的 src 天生就是打码
+ * 地址，重渲染写回的也永远是打码地址，签名怎么刷新都不会闪原图。
+ */
+export function maskContentImages(content: string, maskedUuids: Set<string>): string {
+  if (!content || maskedUuids.size === 0)
+    return content
+  // URL 尾部一直吃到 markdown 链接右括号/引号/空白/反斜杠转义为止，
+  // 连同签名 query（?timestamp=...&nonce=...&sign=...）一起作为整体替换
+  return content.replace(
+    /\/files\/([0-9a-f-]{36})\/file-preview[^)"'\s\\]*/gi,
+    (match, uuid: string) => {
+      if (!maskedUuids.has(uuid))
+        return match
+      const replaced = match.replace(/\/file-preview/i, '/masked-image')
+      const sep = replaced.includes('?') ? '&' : '?'
+      return `${replaced}${sep}t=${Date.now()}`
+    },
+  )
+}
+
+/**
  * bbox 归一化为四点多边形 [[x,y], [x,y], [x,y], [x,y]]（0-1000 坐标系）。
  * 支持：
  *   - VL 模式:  [x1, y1, x2, y2]                     （轴对齐两点，展开为四点矩形）

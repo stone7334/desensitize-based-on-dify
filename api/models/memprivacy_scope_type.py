@@ -44,6 +44,11 @@ class MemprivacyScopeType(TypeBase):
                        the group's bullet (factory prompt ships one on P303).
     - ``aliases``    — comma-separated variant labels the model may emit
                        instead of ``label_en``.
+    - ``mask_char_rule`` — optional per-type character-range rule for the
+                       blackout burn-in (``internal/image_mask/burn_in.py``):
+                       ``"start,end"`` 1-based inclusive indexes, negative
+                       counts from the end, empty end = through the last
+                       character; ``NULL`` masks every character (default).
     - ``enabled``    — the per-type checkbox of the detection-scope feature
                        (replaces the ``mpscope`` code_dictionary rows).
     - ``ui_disabled``— admin lock: when True the type is permanently hidden
@@ -86,6 +91,7 @@ class MemprivacyScopeType(TypeBase):
     rule_en: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     rule_note_en: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     aliases: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
+    mask_char_rule: Mapped[str | None] = mapped_column(sa.String(32), nullable=True, default=None)
     is_builtin: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, server_default=sa.text("false"), default=False)
     sort_order: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     enabled: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, server_default=sa.text("true"), default=True)

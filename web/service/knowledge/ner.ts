@@ -201,6 +201,12 @@ export type MpScopeType = {
   rule_en: string
   rule_note_en: string
   aliases: string[]
+  /**
+   * Blackout char-range rule ("start,end", 1-based inclusive, negatives
+   * count from the end, empty end = through the last character).  Empty
+   * string / undefined = mask every character (the default).
+   */
+  mask_char_rule?: string
   is_builtin: boolean
   enabled: boolean
   /**
@@ -282,6 +288,7 @@ export function createMemprivacyCustomType(
 
 export type UpdateMemprivacyScopeTypeRequest = Partial<CreateMemprivacyCustomTypeRequest> & {
   sort_order?: number
+  mask_char_rule?: string
 }
 
 export function updateMemprivacyScopeType(
