@@ -1,0 +1,129 @@
+// eslint-disable-next-line no-restricted-imports
+import { del, get, post } from '../base'
+
+export type DocMaskingTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'interrupted'
+
+// pending → masking → masked / failed (no upload/index stages)
+export type DocMaskingTaskFileStatus = 'pending' | 'masking' | 'masked' | 'failed'
+
+export type DocMaskingTaskFile = {
+  id: string
+  task_id: string
+  file_path: string
+  file_name: string
+  file_size: number | null
+  status: DocMaskingTaskFileStatus
+  // Masked copy written next to the original file on local disk
+  output_path: string | null
+  output_file_name: string | null
+  text_entities_count: number
+  image_entities_count: number
+  images_masked_count: number
+  error_message: string | null
+  masked_at: string | null
+  started_at: string | null
+  completed_at: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export type DocMaskingTask = {
+  id: string
+  dataset_id: string
+  name: string
+  description: string | null
+  status: DocMaskingTaskStatus
+  mode: string
+  total_files: number
+  completed_files: number
+  failed_files: number
+  current_file_index: number
+  current_file_name: string | null
+  started_at: string | null
+  completed_at: string | null
+  processing_started_at: string | null
+  created_by: string
+  created_at: string | null
+  updated_at: string | null
+}
+
+export type DocMaskingTaskDetail = DocMaskingTask & {
+  files?: DocMaskingTaskFile[]
+}
+
+export type DocMaskingTaskProgressResponse = {
+  task: DocMaskingTask
+  files: DocMaskingTaskFile[]
+}
+
+export type DocMaskingTaskListResponse = {
+  tasks: DocMaskingTask[]
+  total: number
+  page: number
+  limit: number
+}
+
+export type CreateDocMaskingTaskRequest = {
+  name: string
+  description?: string
+  file_paths: string[]
+}
+
+export function listDocMaskingTasks(datasetId: string, params?: { page?: number, limit?: number }): Promise<DocMaskingTaskListResponse> {
+  const sp = new URLSearchParams()
+  if (params?.page)
+    sp.set('page', String(params.page))
+  if (params?.limit)
+    sp.set('limit', String(params.limit))
+  const qs = sp.toString()
+  return get<DocMaskingTaskListResponse>(`/datasets/${datasetId}/doc-masking-tasks${qs ? `?${qs}` : ''}`)
+}
+
+export function createDocMaskingTask(
+  datasetId: string,
+  data: CreateDocMaskingTaskRequest,
+): Promise<DocMaskingTask> {
+  return post<DocMaskingTask>(`/datasets/${datasetId}/doc-masking-tasks`, { body: data })
+}
+
+export function getDocMaskingTask(
+  datasetId: string,
+  taskId: string,
+): Promise<DocMaskingTaskDetail> {
+  return get<DocMaskingTaskDetail>(`/datasets/${datasetId}/doc-masking-tasks/${taskId}`)
+}
+
+export function deleteDocMaskingTask(
+  datasetId: string,
+  taskId: string,
+): Promise<{ success: boolean }> {
+  return del<{ success: boolean }>(`/datasets/${datasetId}/doc-masking-tasks/${taskId}`)
+}
+
+export function batchDeleteDocMaskingTasks(
+  datasetId: string,
+  taskIds: string[],
+): Promise<{ success: boolean, deleted_count: number }> {
+  return post<{ success: boolean, deleted_count: number }>(`/datasets/${datasetId}/doc-masking-tasks/batch-delete`, { body: { task_ids: taskIds } })
+}
+
+export function runDocMaskingTask(
+  datasetId: string,
+  taskId: string,
+): Promise<DocMaskingTask> {
+  return post<DocMaskingTask>(`/datasets/${datasetId}/doc-masking-tasks/${taskId}/run`, { body: {} })
+}
+
+export function getDocMaskingTaskProgress(
+  datasetId: string,
+  taskId: string,
+): Promise<DocMaskingTaskProgressResponse> {
+  return get<DocMaskingTaskProgressResponse>(`/datasets/${datasetId}/doc-masking-tasks/${taskId}/progress`)
+}
+
+export function stopDocMaskingTask(
+  datasetId: string,
+  taskId: string,
+): Promise<DocMaskingTask> {
+  return post<DocMaskingTask>(`/datasets/${datasetId}/doc-masking-tasks/${taskId}/stop`, { body: {} })
+}

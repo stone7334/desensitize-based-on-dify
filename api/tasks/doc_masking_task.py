@@ -1,0 +1,327 @@
+"""Batch docx masking Celery task (批量文档脱敏).
+
+Executes a :class:`~models.doc_masking_task.DocMaskingTask`: for every
+task file the worker masks the local docx into a timestamped copy next
+to the original (text → ``*****``, embedded images → burned with the
+configured mask mode) and updates progress in both
+``datasets_doc_masking_tasks`` and ``datasets_doc_masking_task_files``.
+
+Structure mirrors ``tasks/detection_task.py`` (safety net, interrupt
+check between files, resume-friendly per-file states) but the pipeline
+itself is masking-specific: there is no upload/index stage.
+"""
+
+import logging
+from datetime import datetime
+
+from celery import shared_task
+from celery.exceptions import Retry
+from sqlalchemy import func, select
+
+from extensions.ext_database import db
+from models.dataset import Dataset
+from models.doc_masking_task import (
+    DocMaskingTask,
+    DocMaskingTaskFile,
+    DocMaskingTaskFileStatus,
+    DocMaskingTaskStatus,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _mark_task_failed_globally(task_id: str, exc: Exception) -> None:
+    """Last-resort failure marker so the UI never sticks on RUNNING."""
+    logger.exception("Doc masking task %s failed globally: %s", task_id, exc)
+    try:
+        db.session.execute(
+            DocMaskingTask.__table__.update()
+            .where(DocMaskingTask.id == task_id, DocMaskingTask.status == DocMaskingTaskStatus.RUNNING)
+            .values(status=DocMaskingTaskStatus.FAILED, completed_at=datetime.utcnow())
+        )
+        db.session.execute(
+            DocMaskingTaskFile.__table__.update()
+            .where(
+                DocMaskingTaskFile.task_id == task_id,
+                DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKING,
+            )
+            .values(status=DocMaskingTaskFileStatus.FAILED, error_message=str(exc))
+        )
+        db.session.commit()
+    except Exception:
+        logger.exception("Failed to mark doc masking task %s as failed", task_id)
+        db.session.rollback()
+
+
+@shared_task(queue="dataset", bind=True, max_retries=None)
+def run_doc_masking_task(self, task_id: str):
+    """Execute a docx masking task asynchronously with a global safety net."""
+    try:
+        _run_doc_masking_task_impl(self, task_id)
+    except Retry:
+        raise
+    except Exception as e:
+        _mark_task_failed_globally(task_id, e)
+
+
+def _run_doc_masking_task_impl(self, task_id: str):
+    logger.info("Doc masking task tick: %s", task_id)
+
+    task = db.session.scalar(select(DocMaskingTask).where(DocMaskingTask.id == task_id).limit(1))
+    if not task:
+        logger.error("Doc masking task not found: %s", task_id)
+        return
+
+    if task.status == DocMaskingTaskStatus.INTERRUPTED:
+        logger.info("Doc masking task %s interrupted, stopping", task_id)
+        return
+
+    if self.request.retries == 0:
+        # Reset in-flight / previously-failed files back to PENDING so a
+        # restart retries everything that has not succeeded yet; MASKED
+        # rows are never re-processed.
+        db.session.execute(
+            DocMaskingTaskFile.__table__.update()
+            .where(
+                DocMaskingTaskFile.task_id == task_id,
+                DocMaskingTaskFile.status.in_(
+                    [DocMaskingTaskFileStatus.MASKING, DocMaskingTaskFileStatus.FAILED]
+                ),
+            )
+            .values(status=DocMaskingTaskFileStatus.PENDING)
+        )
+
+        completed_count = (
+            db.session.scalar(
+                select(func.count(DocMaskingTaskFile.id)).where(
+                    DocMaskingTaskFile.task_id == task_id,
+                    DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+                )
+            )
+            or 0
+        )
+        failed_count = (
+            db.session.scalar(
+                select(func.count(DocMaskingTaskFile.id)).where(
+                    DocMaskingTaskFile.task_id == task_id,
+                    DocMaskingTaskFile.status == DocMaskingTaskFileStatus.FAILED,
+                )
+            )
+            or 0
+        )
+
+        task_update = {
+            "status": DocMaskingTaskStatus.RUNNING,
+            "current_file_index": 0,
+            "current_file_name": None,
+            "completed_files": completed_count,
+            "failed_files": failed_count,
+            "processing_started_at": datetime.utcnow(),
+        }
+        db.session.execute(DocMaskingTask.__table__.update().where(DocMaskingTask.id == task_id).values(**task_update))
+        db.session.commit()
+
+    files = db.session.scalars(
+        select(DocMaskingTaskFile)
+        .where(DocMaskingTaskFile.task_id == task_id)
+        .order_by(DocMaskingTaskFile.created_at.asc(), DocMaskingTaskFile.id.asc())
+    ).all()
+
+    dataset = db.session.scalar(select(Dataset).where(Dataset.id == task.dataset_id).limit(1))
+    if not dataset:
+        logger.error("Dataset not found for doc masking task: %s", task_id)
+        task.status = DocMaskingTaskStatus.FAILED
+        db.session.commit()
+        return
+
+    tenant_id = task.tenant_id
+    mode = task.mode
+
+    from models.account import Account
+
+    account = db.session.get(Account, task.created_by)
+    if not account:
+        logger.error("Account not found: %s", task.created_by)
+        task.status = DocMaskingTaskStatus.FAILED
+        db.session.commit()
+        return
+    account.set_tenant_id(tenant_id)
+
+    # Detection-engine availability + taxonomy snapshot, loaded once per
+    # worker invocation (same底层函数 as the detection pipeline uses).
+    scope_ctx = None
+    if mode in {"2", "3"}:
+        from internal.memprivacy.memprivacy_infer import (
+            ScopeContextError,
+            _ensure_model_available,
+            load_memprivacy_scope_context,
+        )
+
+        try:
+            scope_ctx = load_memprivacy_scope_context()
+        except ScopeContextError:
+            logger.exception("Detection taxonomy unavailable for doc masking task %s", task_id)
+            task.status = DocMaskingTaskStatus.FAILED
+            db.session.commit()
+            return
+        try:
+            _ensure_model_available(tenant_id=tenant_id, mode=mode)
+        except ValueError:
+            logger.exception("Detection model not available for doc masking task %s", task_id)
+            task.status = DocMaskingTaskStatus.FAILED
+            db.session.commit()
+            return
+    else:
+        from internal.raner_local.raner_infer import _ensure_raner_available
+
+        try:
+            _ensure_raner_available()
+        except (ValueError, RuntimeError):
+            logger.exception("RaNER pipeline not available for doc masking task %s", task_id)
+            task.status = DocMaskingTaskStatus.FAILED
+            db.session.commit()
+            return
+
+    total_updated = task.completed_files or 0
+    total_failed = task.failed_files or 0
+
+    # Timestamp shared by every file of this tick so re-runs group cleanly.
+    # The per-file masked copy name is <原名>_脱敏_<时间戳>.docx.
+    from internal.docx_mask.masker import build_masked_output_path, mask_docx_file
+
+    while True:
+        # Check for interruption
+        fresh_task = db.session.scalar(select(DocMaskingTask).where(DocMaskingTask.id == task_id).limit(1))
+        if fresh_task and fresh_task.status == DocMaskingTaskStatus.INTERRUPTED:
+            logger.info("Doc masking task %s interrupted", task_id)
+            return
+
+        task_file = db.session.scalar(
+            select(DocMaskingTaskFile)
+            .where(
+                DocMaskingTaskFile.task_id == task_id,
+                DocMaskingTaskFile.status.in_(
+                    [DocMaskingTaskFileStatus.PENDING, DocMaskingTaskFileStatus.MASKING]
+                ),
+            )
+            .order_by(DocMaskingTaskFile.created_at.asc(), DocMaskingTaskFile.id.asc())
+            .limit(1)
+        )
+        if not task_file:
+            break
+
+        file_idx = next((i for i, f in enumerate(files) if f.id == task_file.id), 0)
+        db.session.execute(
+            DocMaskingTask.__table__.update()
+            .where(DocMaskingTask.id == task_id)
+            .values(
+                current_file_index=file_idx,
+                current_file_name=task_file.file_name,
+            )
+        )
+        db.session.execute(
+            DocMaskingTaskFile.__table__.update()
+            .where(DocMaskingTaskFile.id == task_file.id)
+            .values(
+                status=DocMaskingTaskFileStatus.MASKING,
+                error_message=None,
+                started_at=task_file.started_at or datetime.utcnow(),
+            )
+        )
+        db.session.commit()
+
+        try:
+            output_path = build_masked_output_path(task_file.file_path)
+            stats = mask_docx_file(
+                file_path=task_file.file_path,
+                output_path=output_path,
+                tenant_id=tenant_id,
+                mode=mode,
+                scope_ctx=scope_ctx,
+            )
+            output_name = output_path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+            db.session.execute(
+                DocMaskingTaskFile.__table__.update()
+                .where(DocMaskingTaskFile.id == task_file.id)
+                .values(
+                    status=DocMaskingTaskFileStatus.MASKED,
+                    output_path=output_path,
+                    output_file_name=output_name,
+                    text_entities_count=stats["text_entities_count"],
+                    image_entities_count=stats["image_entities_count"],
+                    images_masked_count=stats["images_masked_count"],
+                    error_message=None,
+                    masked_at=datetime.utcnow(),
+                    completed_at=datetime.utcnow(),
+                )
+            )
+            total_updated += 1
+        except Exception as e:
+            logger.exception("Failed to mask file: %s", task_file.file_name)
+            db.session.execute(
+                DocMaskingTaskFile.__table__.update()
+                .where(DocMaskingTaskFile.id == task_file.id)
+                .values(
+                    status=DocMaskingTaskFileStatus.FAILED,
+                    error_message=str(e),
+                    completed_at=datetime.utcnow(),
+                )
+            )
+            total_failed += 1
+
+        db.session.execute(
+            DocMaskingTask.__table__.update()
+            .where(DocMaskingTask.id == task_id)
+            .values(completed_files=total_updated, failed_files=total_failed)
+        )
+        db.session.commit()
+
+    # All files processed — finalise the task.
+    final_completed = (
+        db.session.scalar(
+            select(func.count(DocMaskingTaskFile.id)).where(
+                DocMaskingTaskFile.task_id == task_id,
+                DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+            )
+        )
+        or 0
+    )
+    final_failed = (
+        db.session.scalar(
+            select(func.count(DocMaskingTaskFile.id)).where(
+                DocMaskingTaskFile.task_id == task_id,
+                DocMaskingTaskFile.status == DocMaskingTaskFileStatus.FAILED,
+            )
+        )
+        or 0
+    )
+
+    fresh_task = db.session.scalar(select(DocMaskingTask).where(DocMaskingTask.id == task_id).limit(1))
+    if fresh_task and fresh_task.status == DocMaskingTaskStatus.INTERRUPTED:
+        logger.info("Doc masking task %s interrupted during finalisation", task_id)
+        return
+
+    final_status = (
+        DocMaskingTaskStatus.COMPLETED
+        if final_failed == 0
+        else (DocMaskingTaskStatus.COMPLETED if final_completed > 0 else DocMaskingTaskStatus.FAILED)
+    )
+    db.session.execute(
+        DocMaskingTask.__table__.update()
+        .where(DocMaskingTask.id == task_id)
+        .values(
+            status=final_status,
+            completed_files=final_completed,
+            failed_files=final_failed,
+            current_file_name=None,
+            completed_at=datetime.utcnow(),
+        )
+    )
+    db.session.commit()
+    logger.info(
+        "Doc masking task %s finished: status=%s completed=%d failed=%d",
+        task_id,
+        final_status,
+        final_completed,
+        final_failed,
+    )

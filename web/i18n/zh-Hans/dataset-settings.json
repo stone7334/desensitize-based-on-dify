@@ -26,7 +26,7 @@
   "form.imageDetection.maskMode.blackout": "黑色方块遮盖",
   "form.imageDetection.maskMode.blackoutDesc": "保存后，渲染bbox时用实心黑块填充",
   "form.imageDetection.maskMode.highlight": "文本框高亮标识",
-  "form.imageDetection.maskMode.highlightDesc": "仅适用检测后不修改源文件/不建立新文件的场景，渲染bbox时用描边框标识敏感信息，有利查阅。",
+  "form.imageDetection.maskMode.highlightDesc": "保存后，将彩色半透明描边框烧录进独立的新副本文件，与原图、黑框副本互相独立、互不覆盖",
   "form.imageDetection.maskMode.title": "图片敏感信息遮盖方式",
   "form.imageDetection.saveError": "保存图片检测开关失败",
   "form.imageDetection.saveSuccess": "图片检测模型参数已更新",

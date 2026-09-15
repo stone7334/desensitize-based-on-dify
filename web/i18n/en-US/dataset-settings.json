@@ -26,7 +26,7 @@
   "form.imageDetection.maskMode.blackout": "Black Solid Block",
   "form.imageDetection.maskMode.blackoutDesc": "After saving, sensitive boxes render as solid black fills",
   "form.imageDetection.maskMode.highlight": "Highlight Box (border)",
-  "form.imageDetection.maskMode.highlightDesc": "Only for scenarios where source files are not modified and no new files are created after detection; sensitive boxes render as outlined borders for easier review.",
+  "form.imageDetection.maskMode.highlightDesc": "After saving, colored translucent outlined boxes are burned into a separate new copy file, independent of the original image and the blackout copy (no overwriting)",
   "form.imageDetection.maskMode.title": "Image Mask Mode",
   "form.imageDetection.saveError": "Failed to save image detection toggle",
   "form.imageDetection.saveSuccess": "Image detection model parameters updated",

@@ -149,6 +149,7 @@ def init_app(app: DifyApp) -> Celery:
         "tasks.generate_summary_index_task",  # summary index generation
         "tasks.regenerate_summary_index_task",  # summary index regeneration
         "tasks.detection_task",  # sensitive detection task
+        "tasks.doc_masking_task",  # batch docx masking task
     ]
     day = dify_config.CELERY_BEAT_SCHEDULER_TIME
 

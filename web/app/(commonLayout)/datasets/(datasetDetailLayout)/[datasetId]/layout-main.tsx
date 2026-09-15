@@ -5,6 +5,8 @@ import { cn } from '@langgenius/dify-ui/cn'
 import {
   RiEqualizer2Fill,
   RiEqualizer2Line,
+  RiFileShield2Fill,
+  RiFileShield2Line,
   RiFileTextFill,
   RiFileTextLine,
   RiFocus2Fill,
@@ -110,6 +112,13 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
         href: `/datasets/${datasetId}/offlineDetection`,
         icon: RiShieldLine,
         selectedIcon: RiShieldFill,
+        disabled: isButtonDisabledWithPipeline,
+      },
+      {
+        name: t('datasetMenus.docMasking', { ns: 'common' }),
+        href: `/datasets/${datasetId}/docMasking`,
+        icon: RiFileShield2Line,
+        selectedIcon: RiFileShield2Fill,
         disabled: isButtonDisabledWithPipeline,
       },
       {

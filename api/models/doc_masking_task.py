@@ -1,0 +1,184 @@
+"""Batch document (docx) masking task models.
+
+Standalone masking pipeline (批量文档脱敏): for every selected local
+``.docx`` file the worker writes a masked copy next to the original
+(``<原名>_脱敏_<时间戳>.docx``) — detected text is replaced with
+``*****`` and embedded images are burned with the configured mask mode
+(black blocks or colored highlight frames, mirroring the image
+burn-in settings).  The original file is never modified.
+
+Two tables:
+- ``datasets_doc_masking_tasks``: one row per masking task, scoped by
+  ``(tenant_id, dataset_id)``.
+- ``datasets_doc_masking_task_files``: one row per file within a task,
+  tracking per-file progress and the resulting masked-copy path.
+
+Field ordering follows the same ``MappedAsDataclass`` constraint as
+``models/detection_task.py``: fields without defaults come first.
+"""
+
+from datetime import datetime
+
+import sqlalchemy as sa
+from sqlalchemy import DateTime, func
+from sqlalchemy.orm import Mapped, mapped_column
+
+from libs.uuid_utils import uuidv7
+
+from .base import TypeBase
+from .types import LongText, StringUUID
+
+# --- Status constants ---------------------------------------------------
+
+
+class DocMaskingTaskStatus:
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
+
+
+class DocMaskingTaskFileStatus:
+    PENDING = "pending"
+    MASKING = "masking"
+    MASKED = "masked"
+    FAILED = "failed"
+
+
+# --- Models --------------------------------------------------------------
+
+
+class DocMaskingTask(TypeBase):
+    """A batch docx masking task.
+
+    Created from the "批量文档脱敏" page.  Executed asynchronously by the
+    Celery task in ``tasks/doc_masking_task.py`` which updates the
+    progress columns so the frontend can poll status.
+    """
+
+    __tablename__ = "datasets_doc_masking_tasks"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="doc_masking_task_pkey"),
+        sa.Index("doc_masking_task_tenant_idx", "tenant_id"),
+        sa.Index("doc_masking_task_dataset_idx", "dataset_id"),
+        sa.Index("doc_masking_task_status_idx", "status"),
+    )
+
+    # Non-default fields first (required by MappedAsDataclass)
+    id: Mapped[str] = mapped_column(
+        StringUUID,
+        primary_key=True,
+        init=False,
+        insert_default=lambda: str(uuidv7()),
+        default_factory=lambda: str(uuidv7()),
+    )
+    tenant_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
+    dataset_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
+    name: Mapped[str] = mapped_column(sa.String(255), nullable=False)
+    created_by: Mapped[str] = mapped_column(StringUUID, nullable=False)
+
+    # Default-initialised fields follow
+    description: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
+    status: Mapped[str] = mapped_column(
+        sa.String(50),
+        nullable=False,
+        server_default=sa.text("'pending'"),
+        default=DocMaskingTaskStatus.PENDING,
+    )
+    # Detection mode ("1" RaNER+regex / "2" MemPrivacy-4B / "3" MemPrivacy-1.7B)
+    # captured at creation time so masking matches the detection result scope.
+    mode: Mapped[str] = mapped_column(
+        sa.String(20),
+        nullable=False,
+        server_default=sa.text("'1'"),
+        default="1",
+    )
+    total_files: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    completed_files: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    failed_files: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    current_file_index: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    current_file_name: Mapped[str | None] = mapped_column(sa.String(500), nullable=True, default=None)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp(), init=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+        init=False,
+    )
+
+
+class DocMaskingTaskFile(TypeBase):
+    """A single docx file within a :class:`DocMaskingTask`.
+
+    ``output_path`` / ``output_file_name`` record the masked copy written
+    next to the original file on local disk.  The original file is never
+    touched.
+    """
+
+    __tablename__ = "datasets_doc_masking_task_files"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="doc_masking_task_file_pkey"),
+        sa.Index("doc_masking_task_file_task_idx", "task_id"),
+        sa.Index("doc_masking_task_file_tenant_idx", "tenant_id"),
+        sa.Index("doc_masking_task_file_dataset_idx", "dataset_id"),
+        sa.Index("doc_masking_task_file_status_idx", "status"),
+    )
+
+    # Non-default fields first (required by MappedAsDataclass)
+    id: Mapped[str] = mapped_column(
+        StringUUID,
+        primary_key=True,
+        init=False,
+        insert_default=lambda: str(uuidv7()),
+        default_factory=lambda: str(uuidv7()),
+    )
+    task_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
+    tenant_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
+    dataset_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
+    file_path: Mapped[str] = mapped_column(LongText, nullable=False)
+    file_name: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+
+    # Default-initialised fields follow
+    file_size: Mapped[int | None] = mapped_column(sa.Integer, nullable=True, default=None)
+    status: Mapped[str] = mapped_column(
+        sa.String(50),
+        nullable=False,
+        server_default=sa.text("'pending'"),
+        default=DocMaskingTaskFileStatus.PENDING,
+    )
+    # Masked copy written next to the original file
+    # (``<原名>_脱敏_<yyyyMMdd_HHmmss>.docx``).
+    output_path: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
+    output_file_name: Mapped[str | None] = mapped_column(sa.String(500), nullable=True, default=None)
+    # Statistics: detected text entities replaced with "*****" and embedded
+    # images burned with the configured mask mode.
+    text_entities_count: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    image_entities_count: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    images_masked_count: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    error_message: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
+    masked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp(), init=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+        init=False,
+    )

@@ -1,0 +1,626 @@
+'use client'
+import type { FC } from 'react'
+import type { LocalFilePerStage, LocalFileStage } from '../sensitive-detection/components/local-file-list'
+import type { DocMaskingTask, DocMaskingTaskFile } from '@/service/knowledge/doc-masking-tasks'
+import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
+import { Button } from '@langgenius/dify-ui/button'
+import { Dialog, DialogContent, DialogTitle } from '@langgenius/dify-ui/dialog'
+import { Input } from '@langgenius/dify-ui/input'
+import { Textarea } from '@langgenius/dify-ui/textarea'
+import { toast } from '@langgenius/dify-ui/toast'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useBoolean } from 'ahooks'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import ErrorBoundary from '@/app/components/base/error-boundary'
+import FloatRightContainer from '@/app/components/base/float-right-container'
+import Loading from '@/app/components/base/loading'
+import { useDatasetDetailContextWithSelector } from '@/context/dataset-detail'
+import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
+import {
+  createDocMaskingTask,
+  getDocMaskingTask,
+  getDocMaskingTaskProgress,
+  listDocMaskingTasks,
+  runDocMaskingTask,
+  stopDocMaskingTask,
+} from '@/service/knowledge/doc-masking-tasks'
+import { browseLocalDirectory } from '@/service/knowledge/sensitive-detection'
+import LocalFileList from '../sensitive-detection/components/local-file-list'
+import LocalFileTree from '../sensitive-detection/components/local-file-tree'
+import { useLocalFilePageState } from '../sensitive-detection/hooks/use-local-file-page-state'
+import DocMaskingHeader from './components/doc-masking-header'
+import DocMaskingSidebar from './components/doc-masking-sidebar'
+
+type IDocMaskingProps = {
+  datasetId: string
+}
+
+const TASK_POLL_INTERVAL = 2000
+
+const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
+  const { t } = useTranslation()
+
+  const dataset = useDatasetDetailContextWithSelector(s => s.dataset)
+  const embeddingAvailable = !!dataset?.embedding_available
+
+  const media = useBreakpoints()
+  const isMobile = media === MediaType.mobile
+  const [showSidebar, setShowSidebar] = useState(false)
+
+  // eslint-disable-next-line react/use-state -- object destructuring from custom hook uses wrapper fns instead of raw setters
+  const {
+    currentPath,
+    setCurrentPath,
+    currPage: localCurrPage,
+    limit: localLimit,
+    handlePageChange: handleLocalPageChange,
+    handleLimitChange: handleLocalLimitChange,
+    selectedPaths,
+    setSelectedPaths,
+    expandedFolders,
+    toggleFolderExpanded,
+    isDetecting: localIsDetectingFlag,
+    setIsDetecting: setLocalIsDetecting,
+  } = useLocalFilePageState('', `doc-masking-state-${datasetId}`)
+
+  const [fileStage, setFileStage] = useState<LocalFilePerStage>({})
+
+  // ---- Task state ----
+  const [currentTask, setCurrentTask] = useState<DocMaskingTask | null>(null)
+  const [taskFiles, setTaskFiles] = useState<DocMaskingTaskFile[]>([])
+  const [_taskList, setTaskList] = useState<DocMaskingTask[]>([])
+  const [showCreateTaskDialog, setShowCreateTaskDialog] = useState(false)
+  const [newTaskName, setNewTaskName] = useState('')
+  const [newTaskDesc, setNewTaskDesc] = useState('')
+  const [createTaskLoading, {
+    setTrue: setCreateTaskLoadingTrue,
+    setFalse: setCreateTaskLoadingFalse,
+  }] = useBoolean(false)
+  const taskPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  // Load existing tasks from DB
+  const { refetch: refetchTaskList } = useQuery({
+    queryKey: ['docMaskingTaskList', datasetId],
+    queryFn: () => listDocMaskingTasks(datasetId),
+    enabled: false,
+  })
+
+  useEffect(() => {
+    refetchTaskList().then(async (res) => {
+      const tasks = res.tasks
+      const safeTasks = Array.isArray(tasks) ? tasks : []
+      setTaskList(safeTasks)
+      const runningTask = safeTasks.find(t => t.status === 'running')
+      const pendingTask = safeTasks.find(t => t.status === 'pending')
+      const targetTask = runningTask || pendingTask
+      if (targetTask) {
+        setCurrentTask(targetTask)
+        setShowSidebar(true)
+        // Load task files for pending/running tasks
+        try {
+          const detail = await getDocMaskingTask(datasetId, targetTask.id)
+          if (detail.files) {
+            setTaskFiles(detail.files)
+          }
+        }
+        catch {
+          // Ignore error, files will be loaded during progress polling
+        }
+      }
+    }).catch(() => {})
+  }, [datasetId, refetchTaskList])
+
+  // Poll task progress when running
+  useEffect(() => {
+    if (!currentTask || currentTask.status !== 'running') {
+      if (taskPollRef.current) {
+        clearInterval(taskPollRef.current)
+        taskPollRef.current = null
+      }
+      return
+    }
+
+    taskPollRef.current = setInterval(async () => {
+      try {
+        const progress = await getDocMaskingTaskProgress(datasetId, currentTask.id)
+        setCurrentTask(progress.task)
+        setTaskFiles(progress.files)
+
+        if (progress.task.status !== 'running') {
+          if (taskPollRef.current) {
+            clearInterval(taskPollRef.current)
+            taskPollRef.current = null
+          }
+          setLocalIsDetecting(false)
+          refetchTaskList()
+          if (progress.task.status === 'completed') {
+            toast.success(t('docMasking.maskCompleted', {
+              ns: 'datasetDocuments',
+              updated: progress.task.completed_files,
+              failed: progress.task.failed_files,
+            }))
+          }
+          else if (progress.task.status === 'failed') {
+            toast.error(t('docMasking.maskFailed', { ns: 'datasetDocuments' }))
+          }
+        }
+      }
+      catch {
+        if (taskPollRef.current) {
+          clearInterval(taskPollRef.current)
+          taskPollRef.current = null
+        }
+        setLocalIsDetecting(false)
+      }
+    }, TASK_POLL_INTERVAL)
+
+    return () => {
+      if (taskPollRef.current) {
+        clearInterval(taskPollRef.current)
+        taskPollRef.current = null
+      }
+    }
+    // eslint-disable-next-line react/exhaustive-deps
+  }, [currentTask?.status, currentTask?.id, datasetId, refetchTaskList, setLocalIsDetecting, t])
+
+  // Auto-open sidebar when files are selected
+  const handleSelectedPathsChange = useCallback((paths: string[]) => {
+    setSelectedPaths(paths)
+    if (paths.length > 0) {
+      setShowSidebar(true)
+    }
+  }, [setSelectedPaths])
+
+  const handleClearAllSelected = useCallback(() => {
+    setSelectedPaths([])
+  }, [setSelectedPaths])
+
+  const handleRemoveSelectedFile = useCallback((path: string) => {
+    setSelectedPaths((prev) => {
+      const next = prev.filter(p => p !== path)
+      return next
+    })
+  }, [setSelectedPaths])
+
+  // Resizable left panel
+  const RESIZE_STORAGE_KEY = 'doc-masking-left-panel-width'
+  const DEFAULT_LEFT_WIDTH = 240
+  const MIN_LEFT_WIDTH = 150
+  const MIN_RIGHT_WIDTH = 200
+
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [leftWidth, setLeftWidth] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem(RESIZE_STORAGE_KEY)
+      if (saved) {
+        const parsed = Number.parseInt(saved, 10)
+        if (Number.isFinite(parsed) && parsed >= MIN_LEFT_WIDTH)
+          return parsed
+      }
+    }
+    return DEFAULT_LEFT_WIDTH
+  })
+  const isDraggingRef = useRef(false)
+  const startXRef = useRef(0)
+  const startWidthRef = useRef(0)
+  const leftWidthRef = useRef(leftWidth)
+
+  useEffect(() => {
+    leftWidthRef.current = leftWidth
+  }, [leftWidth])
+
+  const handleResizeStart = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    isDraggingRef.current = true
+    startXRef.current = e.clientX
+    startWidthRef.current = leftWidthRef.current
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+  }, [])
+
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!isDraggingRef.current || !containerRef.current)
+        return
+      const containerWidth = containerRef.current.offsetWidth
+      const delta = e.clientX - startXRef.current
+      let newWidth = startWidthRef.current + delta
+      const maxLeft = containerWidth - MIN_RIGHT_WIDTH
+      newWidth = Math.max(MIN_LEFT_WIDTH, Math.min(newWidth, maxLeft))
+      setLeftWidth(newWidth)
+    }
+
+    const handleMouseUp = () => {
+      if (!isDraggingRef.current)
+        return
+      isDraggingRef.current = false
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      localStorage.setItem(RESIZE_STORAGE_KEY, String(leftWidthRef.current))
+    }
+
+    document.addEventListener('mousemove', handleMouseMove)
+    document.addEventListener('mouseup', handleMouseUp)
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove)
+      document.removeEventListener('mouseup', handleMouseUp)
+    }
+  }, [])
+
+  const _applyStageBatch = useCallback((paths: string[], stage: LocalFileStage) => {
+    setFileStage((prev) => {
+      const next = { ...prev }
+      paths.forEach(p => (next[p] = stage))
+      return next
+    })
+  }, [])
+
+  const _applyStageSingle = useCallback((path: string, stage: LocalFileStage) => {
+    setFileStage(prev => ({ ...prev, [path]: stage }))
+  }, [])
+
+  // Right panel: files at currentPath
+  const {
+    data: localRes,
+    isFetching: isLocalFetching,
+    error: localBrowseQueryError,
+  } = useQuery({
+    queryKey: ['localBrowse', datasetId, currentPath, localCurrPage, localLimit],
+    queryFn: () => browseLocalDirectory(datasetId, {
+      path: currentPath,
+      page: localCurrPage,
+      limit: localLimit,
+    }),
+    retry: false,
+    placeholderData: keepPreviousData,
+  })
+
+  // Tree root: drive folders from the same root-level browse call
+  const { data: rootBrowseRes } = useQuery({
+    queryKey: ['localBrowseRoot', datasetId],
+    queryFn: () => browseLocalDirectory(datasetId, { path: '', page: 1, limit: 200 }),
+    retry: false,
+    staleTime: 30_000,
+  })
+
+  const rootFolders = rootBrowseRes?.folders ?? []
+
+  const localBrowseError = useMemo<string | null>(() => {
+    if (!localBrowseQueryError)
+      return null
+    const err = localBrowseQueryError as unknown as { message?: string }
+    return err?.message || t('docMasking.notInWhitelist', { ns: 'datasetDocuments' })
+  }, [localBrowseQueryError, t])
+
+  const localFiles: LocalFileInfo[] = useMemo(() => localRes?.files.data ?? [], [localRes])
+  const localTotal = localRes?.files.total ?? 0
+
+  const selectedFileDetails = useMemo(() => {
+    if (selectedPaths.length === 0)
+      return []
+    const pathMap = new Map(localFiles.map(f => [f.absolute_path, f]))
+    return selectedPaths.map((path) => {
+      const file = pathMap.get(path)
+      if (file)
+        return { name: file.name, path }
+      const parts = path.replace(/\\/g, '/').split('/')
+      return { name: parts[parts.length - 1] || path, path }
+    })
+  }, [selectedPaths, localFiles])
+
+  // -------------------------- Task create & run ----------------------------
+
+  const handleOpenCreateTask = useCallback(() => {
+    if (selectedPaths.length === 0) {
+      toast.error(t('docMasking.selectDocuments', { ns: 'datasetDocuments' }))
+      return
+    }
+    setNewTaskName(`${t('docMasking.defaultTaskName')} ${new Date().toLocaleString()}`)
+    setNewTaskDesc('')
+    setCreateTaskLoadingFalse()
+    setShowCreateTaskDialog(true)
+  }, [selectedPaths, t, setCreateTaskLoadingFalse])
+
+  const handleConfirmCreateTask = useCallback(async () => {
+    if (!newTaskName.trim()) {
+      toast.error(t('docMasking.taskNameRequired', { ns: 'datasetDocuments' }))
+      return
+    }
+    if (selectedPaths.length === 0) {
+      toast.error(t('docMasking.selectDocuments', { ns: 'datasetDocuments' }))
+      return
+    }
+
+    setCreateTaskLoadingTrue()
+    try {
+      const task = await createDocMaskingTask(datasetId, {
+        name: newTaskName.trim(),
+        description: newTaskDesc.trim() || undefined,
+        file_paths: selectedPaths,
+      })
+
+      setCurrentTask(task)
+      setTaskList((prev) => {
+        const prevArray = Array.isArray(prev) ? prev : []
+        return [task, ...prevArray]
+      })
+      setShowCreateTaskDialog(false)
+      setNewTaskName('')
+      setNewTaskDesc('')
+      setShowSidebar(true)
+
+      // Load task files immediately after creation
+      try {
+        const detail = await getDocMaskingTask(datasetId, task.id)
+        if (detail.files) {
+          setTaskFiles(detail.files)
+        }
+      }
+      catch {
+        // Ignore error
+      }
+
+      toast.success(t('docMasking.taskCreated', { ns: 'datasetDocuments' }))
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || t('docMasking.createTaskFailed', { ns: 'datasetDocuments' }))
+    }
+    finally {
+      setCreateTaskLoadingFalse()
+    }
+  }, [datasetId, newTaskName, newTaskDesc, selectedPaths, t, setCreateTaskLoadingTrue, setCreateTaskLoadingFalse])
+
+  const handleRunTask = useCallback(async () => {
+    if (!currentTask) {
+      toast.error(t('docMasking.noTask', { ns: 'datasetDocuments' }))
+      return
+    }
+
+    setLocalIsDetecting(true)
+
+    // Clear existing file stage for the task files
+    setFileStage({})
+
+    try {
+      const updatedTask = await runDocMaskingTask(datasetId, currentTask.id)
+      setCurrentTask(updatedTask)
+      setTaskList(prev => Array.isArray(prev) ? prev.map(tk => tk.id === updatedTask.id ? updatedTask : tk) : [])
+      toast.success(t('docMasking.taskStarted', { ns: 'datasetDocuments' }))
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || t('docMasking.taskStartFailed', { ns: 'datasetDocuments' }))
+      setLocalIsDetecting(false)
+    }
+  }, [currentTask, datasetId, t, setLocalIsDetecting])
+
+  const handleStopTask = useCallback(async () => {
+    if (!currentTask)
+      return
+    try {
+      const updatedTask = await stopDocMaskingTask(datasetId, currentTask.id)
+      setCurrentTask(updatedTask)
+      setTaskList(prev => Array.isArray(prev) ? prev.map(tk => tk.id === updatedTask.id ? updatedTask : tk) : [])
+      if (taskPollRef.current) {
+        clearInterval(taskPollRef.current)
+        taskPollRef.current = null
+      }
+      setLocalIsDetecting(false)
+      toast.success(t('docMasking.taskStopped', { ns: 'datasetDocuments' }))
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || t('docMasking.stopTaskFailed', { ns: 'datasetDocuments' }))
+    }
+  }, [currentTask, datasetId, t, setLocalIsDetecting])
+
+  // -------------------------- Render --------------------------------------
+  const renderLocalContent = () => {
+    if (isLocalFetching && !localRes)
+      return <Loading type="app" />
+
+    if (localBrowseError) {
+      return (
+        <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
+          {localBrowseError}
+        </div>
+      )
+    }
+
+    const isEmptyFolder = !!currentPath && localFiles.length === 0 && localTotal === 0
+
+    return (
+      <div
+        ref={containerRef}
+        className={`flex h-full min-h-0 grow gap-1 ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
+      >
+        {/* Left panel: directory tree */}
+        <div
+          className="flex h-full shrink-0 flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg"
+          style={{ width: `${leftWidth}px` }}
+        >
+          {localRes?.parent_path && (
+            <button
+              type="button"
+              onClick={() => setCurrentPath(localRes.parent_path!)}
+              disabled={localIsDetectingFlag}
+              className="mt-2 mb-1 ml-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-text-tertiary hover:bg-state-base-hover hover:text-text-primary disabled:opacity-50"
+            >
+              ↑
+              {' '}
+              {localRes.parent_path}
+            </button>
+          )}
+          <div className="min-h-0 flex-1 overflow-auto py-1">
+            <LocalFileTree
+              datasetId={datasetId}
+              rootFolders={rootFolders}
+              selectedPath={currentPath}
+              expandedFolders={expandedFolders}
+              onFolderSelect={(p) => {
+                setCurrentPath(p)
+              }}
+              onToggleExpand={toggleFolderExpanded}
+            />
+          </div>
+        </div>
+
+        {/* Resizable divider */}
+        <div
+          onMouseDown={handleResizeStart}
+          className={`group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center ${
+            isDraggingRef.current ? 'bg-text-accent/30' : 'hover:bg-text-accent/20'
+          }`}
+        >
+          <div className={`h-8 w-0.5 rounded-full transition-colors ${
+            isDraggingRef.current ? 'bg-text-accent' : 'bg-text-tertiary/50 group-hover:bg-text-accent'
+          }`}
+          />
+        </div>
+
+        {/* Right panel: file list */}
+        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-divider-deep bg-components-panel-bg">
+          <div className="flex h-full min-h-0 flex-col px-3 py-3">
+            {isEmptyFolder
+              ? (
+                  <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
+                    {t('docMasking.emptyFolder', { ns: 'datasetDocuments' })}
+                  </div>
+                )
+              : (
+                  <LocalFileList
+                    files={localFiles}
+                    selectedPaths={selectedPaths}
+                    onSelectedPathsChange={handleSelectedPathsChange}
+                    pagination={{
+                      total: localTotal,
+                      current: localCurrPage,
+                      limit: localLimit,
+                      onChange: handleLocalPageChange,
+                      onLimitChange: handleLocalLimitChange,
+                    }}
+                    fileStage={fileStage}
+                    isDetecting={localIsDetectingFlag}
+                    onNavigateDocument={() => {}}
+                  />
+                )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      <DocMaskingHeader
+        onCreateTask={handleOpenCreateTask}
+        isDetecting={localIsDetectingFlag}
+        hasTask={!!currentTask && (currentTask.status === 'pending' || currentTask.status === 'running')}
+        selectedCount={selectedPaths.length}
+        embeddingAvailable={embeddingAvailable}
+        showSidebar={showSidebar}
+        onToggleSidebar={() => setShowSidebar(!showSidebar)}
+      />
+      <div className="flex h-0 grow flex-row px-6 pt-4">
+        <div className="flex min-h-0 min-w-0 grow flex-col pr-3">
+          {renderLocalContent()}
+        </div>
+        <FloatRightContainer
+          showClose
+          isOpen={showSidebar}
+          onClose={() => setShowSidebar(false)}
+          isMobile={isMobile}
+          panelClassName="justify-start!"
+        >
+          <ErrorBoundary
+            showDetails
+            customTitle="侧边栏渲染错误"
+            customMessage="脱敏任务侧边栏渲染时发生了错误，请查看详情或重试。"
+          >
+            <DocMaskingSidebar
+              className="mt-3"
+              task={currentTask}
+              files={taskFiles}
+              onRunTask={handleRunTask}
+              onStopTask={handleStopTask}
+              isRunning={localIsDetectingFlag}
+              selectedFiles={selectedFileDetails}
+              onClearAllSelected={handleClearAllSelected}
+              onRemoveSelectedFile={handleRemoveSelectedFile}
+            />
+          </ErrorBoundary>
+        </FloatRightContainer>
+      </div>
+
+      {/* Create Task Dialog */}
+      <Dialog
+        open={showCreateTaskDialog}
+        onOpenChange={(open) => {
+          if (!open)
+            setShowCreateTaskDialog(false)
+        }}
+      >
+        <DialogContent className="w-full max-w-[480px]! overflow-hidden! border-none text-left align-middle">
+          <DialogTitle className="title-2xl-semi-bold text-text-primary">
+            {t('docMasking.createTaskTitle', { ns: 'datasetDocuments' })}
+          </DialogTitle>
+          <div className="mt-6 space-y-4">
+            <div>
+              <div className="mb-1 text-sm text-text-secondary">
+                {t('docMasking.taskName', { ns: 'datasetDocuments' })}
+                <span className="text-text-destructive"> *</span>
+              </div>
+              <Input
+                value={newTaskName}
+                onChange={e => setNewTaskName(e.target.value)}
+                placeholder={t('docMasking.taskNamePlaceholder', { ns: 'datasetDocuments' })}
+              />
+            </div>
+            <div>
+              <div className="mb-1 text-sm text-text-secondary">
+                {t('docMasking.taskDesc', { ns: 'datasetDocuments' })}
+              </div>
+              <Textarea
+                value={newTaskDesc}
+                onValueChange={(value) => {
+                  setNewTaskDesc(value)
+                }}
+                className="resize-none"
+                rows={3}
+                placeholder={t('docMasking.taskDescPlaceholder', { ns: 'datasetDocuments' })}
+              />
+            </div>
+            <div className="text-xs text-text-tertiary">
+              {t('docMasking.taskFileCount', { ns: 'datasetDocuments' })}
+              :
+              {' '}
+              <span className="font-medium text-text-primary">{selectedPaths.length}</span>
+              {' '}
+              {t('docMasking.files', { ns: 'datasetDocuments' })}
+            </div>
+            <div className="text-[11px] leading-relaxed text-text-destructive">
+              {t('docMasking.createTaskWarning', { ns: 'datasetDocuments' })}
+            </div>
+          </div>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => setShowCreateTaskDialog(false)}
+              disabled={createTaskLoading}
+            >
+              {t('operation.cancel', { ns: 'common' })}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={handleConfirmCreateTask}
+              loading={createTaskLoading}
+            >
+              {t('docMasking.confirmCreateTask', { ns: 'datasetDocuments' })}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
+export default DocMasking

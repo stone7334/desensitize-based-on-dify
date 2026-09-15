@@ -153,6 +153,7 @@
   "dataSource.website.with": "With",
   "datasetMenus.dataRelationViewer": "Data Relation Viewer",
   "datasetMenus.detectionTaskManagement": "Detection Tasks",
+  "datasetMenus.docMasking": "Batch Document Masking",
   "datasetMenus.documentUploadCheck": "Upload & Detect",
   "datasetMenus.documents": "Documents",
   "datasetMenus.emptyTip": "This Knowledge has not been integrated within any application. Please refer to the document for guidance.",

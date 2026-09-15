@@ -153,6 +153,7 @@
   "dataSource.website.with": "使用",
   "datasetMenus.dataRelationViewer": "数据关系视图",
   "datasetMenus.detectionTaskManagement": "检测任务管理",
+  "datasetMenus.docMasking": "批量文档脱敏",
   "datasetMenus.documentUploadCheck": "文档上传检测",
   "datasetMenus.documents": "文档",
   "datasetMenus.emptyTip": "此知识尚未集成到任何应用程序中。请参阅文档以获取指导。",
