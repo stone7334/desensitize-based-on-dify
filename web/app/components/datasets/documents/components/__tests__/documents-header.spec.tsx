@@ -73,13 +73,9 @@ describe('DocumentsHeader', () => {
       expect(screen.getByText(/list\.desc/i)).toBeInTheDocument()
     })
 
-    it('should render learn more link', () => {
+    it('should not render learn more link', () => {
       render(<DocumentsHeader {...defaultProps} />)
-      const link = screen.getByRole('link')
-      expect(link).toHaveTextContent(/list\.learnMore/i)
-      expect(link).toHaveAttribute('href', expect.stringContaining('use-dify/knowledge'))
-      expect(link).toHaveAttribute('target', '_blank')
-      expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+      expect(screen.queryByText(/list\.learnMore/i)).not.toBeInTheDocument()
     })
 
     it('should render filter input', () => {

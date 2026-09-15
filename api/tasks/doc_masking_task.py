@@ -250,6 +250,11 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     text_entities_count=stats["text_entities_count"],
                     image_entities_count=stats["image_entities_count"],
                     images_masked_count=stats["images_masked_count"],
+                    # Detected-entity detail for the future type sidebar.
+                    # Empty lists are stored as NULL (same convention as the
+                    # detection pipeline's ``sensitive_entities*`` columns).
+                    masked_text_entities=stats["text_entities"] or None,
+                    masked_image_entities=stats["image_entities"] or None,
                     error_message=None,
                     masked_at=datetime.utcnow(),
                     completed_at=datetime.utcnow(),

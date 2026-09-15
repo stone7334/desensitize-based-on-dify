@@ -21,7 +21,7 @@ function loadPersistedState(storageKey: string): Partial<PersistedState> {
   return {}
 }
 
-export function useLocalFilePageState(defaultRootPath = '', storageKey?: string) {
+export function useLocalFilePageState(defaultRootPath = '', storageKey?: string, defaultLimit = 10) {
   const persisted = storageKey ? loadPersistedState(storageKey) : {}
 
   const [currentPath, setCurrentPath] = useState<string>(
@@ -29,7 +29,7 @@ export function useLocalFilePageState(defaultRootPath = '', storageKey?: string)
   )
 
   const [currPage, setCurrPage] = useState<number>(0) // 0-based
-  const [limit, setLimit] = useState<number>(10)
+  const [limit, setLimit] = useState<number>(defaultLimit)
 
   const [selectedPaths, setSelectedPaths] = useState<string[]>(
     persisted.selectedPaths ?? [],

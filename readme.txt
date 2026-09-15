@@ -55,6 +55,11 @@ uv run flask db upgrade
 启动vllm+MemPrivacy-4B-RL模型（docker desktop模式）
 docker run -d --name vllm-qwen4b --gpus all --shm-size=2g -v D:/models/qwen3_MemPrivacy/MemPrivacy-4B-RL/:/root/model -p 8000:8000 vllm/vllm-openai:latest --model /root/model --host 0.0.0.0 --port 8000 --max-model-len 4096 --gpu-memory-utilization 0.75 --enforce-eager
 
+-----------------------------  每次git提交前的全量检测的prompt  ------------------------------
+核查以上问题，仅对在git未提交的新增和修改后的代码，不要核查未改动的代码。
+先只列出问题，让我确认。
+
+
 -----------------------------  运行问题  ------------------------------
 启动dev报数据库错误，现在来删除 Turbopack 的持久化缓存以解决问题：
 手动运行 dify\web\.next，删除这个目录

@@ -17,6 +17,7 @@ import FloatRightContainer from '@/app/components/base/float-right-container'
 import Loading from '@/app/components/base/loading'
 import { useDatasetDetailContextWithSelector } from '@/context/dataset-detail'
 import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
+import { useRouter } from '@/next/navigation'
 import {
   createDocMaskingTask,
   getDocMaskingTask,
@@ -26,11 +27,11 @@ import {
   stopDocMaskingTask,
 } from '@/service/knowledge/doc-masking-tasks'
 import { browseLocalDirectory } from '@/service/knowledge/sensitive-detection'
-import LocalFileList from '../sensitive-detection/components/local-file-list'
 import LocalFileTree from '../sensitive-detection/components/local-file-tree'
 import { useLocalFilePageState } from '../sensitive-detection/hooks/use-local-file-page-state'
 import DocMaskingHeader from './components/doc-masking-header'
 import DocMaskingSidebar from './components/doc-masking-sidebar'
+import MaskingLocalFileList from './components/masking-local-file-list'
 
 type IDocMaskingProps = {
   datasetId: string
@@ -47,6 +48,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
   const media = useBreakpoints()
   const isMobile = media === MediaType.mobile
   const [showSidebar, setShowSidebar] = useState(false)
+  const router = useRouter()
 
   // eslint-disable-next-line react/use-state -- object destructuring from custom hook uses wrapper fns instead of raw setters
   const {
@@ -62,7 +64,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     toggleFolderExpanded,
     isDetecting: localIsDetectingFlag,
     setIsDetecting: setLocalIsDetecting,
-  } = useLocalFilePageState('', `doc-masking-state-${datasetId}`)
+  } = useLocalFilePageState('', `doc-masking-state-${datasetId}`, 25)
 
   const [fileStage, setFileStage] = useState<LocalFilePerStage>({})
 
@@ -183,9 +185,15 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     })
   }, [setSelectedPaths])
 
+  const handlePreviewFile = useCallback((file: LocalFileInfo) => {
+    router.push(`/datasets/${datasetId}/docMasking/preview?path=${encodeURIComponent(file.absolute_path)}`)
+  }, [datasetId, router])
+
   // Resizable left panel
-  const RESIZE_STORAGE_KEY = 'doc-masking-left-panel-width'
-  const DEFAULT_LEFT_WIDTH = 240
+  // v2: bump the key so the wider default (300px) replaces any previously
+  // remembered narrower width; dragging the divider still persists anew.
+  const RESIZE_STORAGE_KEY = 'doc-masking-left-panel-width-v2'
+  const DEFAULT_LEFT_WIDTH = 300
   const MIN_LEFT_WIDTH = 150
   const MIN_RIGHT_WIDTH = 200
 
@@ -487,7 +495,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
                   </div>
                 )
               : (
-                  <LocalFileList
+                  <MaskingLocalFileList
                     files={localFiles}
                     selectedPaths={selectedPaths}
                     onSelectedPathsChange={handleSelectedPathsChange}
@@ -500,7 +508,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
                     }}
                     fileStage={fileStage}
                     isDetecting={localIsDetectingFlag}
-                    onNavigateDocument={() => {}}
+                    onPreviewFile={handlePreviewFile}
                   />
                 )}
           </div>

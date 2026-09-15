@@ -18,6 +18,7 @@ Field ordering follows the same ``MappedAsDataclass`` constraint as
 """
 
 from datetime import datetime
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy import DateTime, func
@@ -26,7 +27,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from libs.uuid_utils import uuidv7
 
 from .base import TypeBase
-from .types import LongText, StringUUID
+from .types import AdjustedJSON, LongText, StringUUID
 
 # --- Status constants ---------------------------------------------------
 
@@ -168,6 +169,17 @@ class DocMaskingTaskFile(TypeBase):
     images_masked_count: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
     )
+    # Detected sensitive-entity detail captured while masking, kept for the
+    # future type sidebar. Same entity field names as the detection pipeline
+    # (``document_segments.sensitive_entities*``) plus a docx ``location``.
+    # Text entities: {entity_text, entity_type, start, end, prob, source,
+    #   [privacy_level], kind:"text",
+    #   location:{paragraph_index, in_table[, table_index, table_path,
+    #   row_index, col_index, cell_paragraph_index]}}
+    # Image entities: {entity_text, entity_type, prob, source, kind:"image",
+    #   image_index, image_part(partname), image_bbox:[x1,y1,x2,y2] 0-1000}.
+    masked_text_entities: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    masked_image_entities: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     error_message: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     masked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)

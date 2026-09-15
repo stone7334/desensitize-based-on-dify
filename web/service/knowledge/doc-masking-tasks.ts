@@ -69,8 +69,17 @@ export type CreateDocMaskingTaskRequest = {
   file_paths: string[]
 }
 
-export function listDocMaskingTasks(datasetId: string, params?: { page?: number, limit?: number }): Promise<DocMaskingTaskListResponse> {
+export function listDocMaskingTasks(
+  datasetId: string,
+  params?: { name?: string, dateFrom?: string, dateTo?: string, page?: number, limit?: number },
+): Promise<DocMaskingTaskListResponse> {
   const sp = new URLSearchParams()
+  if (params?.name)
+    sp.set('name', params.name)
+  if (params?.dateFrom)
+    sp.set('date_from', params.dateFrom)
+  if (params?.dateTo)
+    sp.set('date_to', params.dateTo)
   if (params?.page)
     sp.set('page', String(params.page))
   if (params?.limit)
@@ -126,4 +135,79 @@ export function stopDocMaskingTask(
   taskId: string,
 ): Promise<DocMaskingTask> {
   return post<DocMaskingTask>(`/datasets/${datasetId}/doc-masking-tasks/${taskId}/stop`, { body: {} })
+}
+
+/**
+ * Find the latest masked task file for a given original file path.
+ *
+ * The backend reads the stored ``output_path`` from the latest ``masked``
+ * task-file row matching the original path (case-insensitive for Windows
+ * drive letters). Returns the task file row or null when no completed
+ * masked copy exists.
+ */
+export function getMaskedFileByOriginalPath(
+  datasetId: string,
+  filePath: string,
+): Promise<{ file: DocMaskingTaskFile | null }> {
+  const sp = new URLSearchParams({ file_path: filePath })
+  return get<{ file: DocMaskingTaskFile | null }>(`/datasets/${datasetId}/doc-masking-tasks/by-file?${sp.toString()}`)
+}
+
+// ---- Detected-entity detail (feeds the masking type sidebar) -----------
+
+/** docx location of a text entity (paragraph / table-row-column). */
+export type MaskedTextEntityLocation = {
+  paragraph_index: number
+  in_table: boolean
+  table_index?: number
+  table_path?: number[]
+  row_index?: number
+  col_index?: number
+  cell_paragraph_index?: number
+}
+
+export type MaskedTextEntity = {
+  kind: 'text'
+  entity_text: string
+  entity_type: string
+  code?: string | null
+  start: number
+  end: number
+  prob?: number | null
+  source?: string | null
+  privacy_level?: string | null
+  location: MaskedTextEntityLocation
+}
+
+export type MaskedImageEntity = {
+  kind: 'image'
+  entity_text: string
+  entity_type: string
+  code?: string | null
+  prob?: number | null
+  source?: string | null
+  image_index: number
+  image_part: string
+  image_bbox?: number[] | null
+  image_url?: string | null
+}
+
+export type MaskedTaskFileEntitiesResponse = {
+  file_id: string
+  task_id: string
+  file_name: string
+  status: DocMaskingTaskFileStatus
+  text_entities: MaskedTextEntity[]
+  image_entities: MaskedImageEntity[]
+  text_entities_count: number
+  image_entities_count: number
+}
+
+export function getMaskedTaskFileEntities(
+  datasetId: string,
+  fileId: string,
+): Promise<MaskedTaskFileEntitiesResponse> {
+  return get<MaskedTaskFileEntitiesResponse>(
+    `/datasets/${datasetId}/doc-masking-task-files/${fileId}/entities`,
+  )
 }

@@ -10,10 +10,11 @@ writes a masked copy next to each original docx on local disk.
 
 import logging
 import os
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from flask import request
+from flask import request, send_file
 from flask_restx import Resource
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
@@ -173,6 +174,56 @@ def _validate_docx_file_paths(paths: list[str]) -> list[tuple[str, str]]:
     return validated
 
 
+def _validate_local_file_path(raw_path: str, allowed_extensions: set[str]) -> str:
+    """Validate a single local file path for download.
+
+    Reuses the same safety model as ``_validate_local_path``: no traversal,
+    parent directory must live inside the configured browse roots, the file
+    must exist, and its extension must be in ``allowed_extensions``.
+
+    Returns the normalised absolute path.
+    """
+    if not raw_path:
+        from werkzeug.exceptions import Forbidden
+
+        raise Forbidden("Path is required")
+
+    if ".." in raw_path.replace("\\", "/").split("/"):
+        from werkzeug.exceptions import Forbidden
+
+        raise Forbidden(f"Invalid path (traversal not allowed): {raw_path}")
+
+    try:
+        normalized = os.path.realpath(raw_path)
+    except Exception:
+        logger.exception("Failed to normalize path: %s", raw_path)
+        from werkzeug.exceptions import Forbidden
+
+        raise Forbidden("Invalid path")
+
+    if not os.path.exists(normalized):
+        from werkzeug.exceptions import NotFound
+
+        raise NotFound("File not found")
+
+    if not os.path.isfile(normalized):
+        from werkzeug.exceptions import Forbidden
+
+        raise Forbidden("Path is not a file")
+
+    ext = os.path.splitext(normalized)[1].lstrip(".").lower()
+    if ext not in allowed_extensions:
+        from werkzeug.exceptions import Forbidden
+
+        raise Forbidden(f"Unsupported file extension .{ext}")
+
+    # Parent directory must be within the allowed browse roots
+    parent_dir = os.path.dirname(normalized) or normalized
+    _validate_local_path(parent_dir)
+
+    return normalized
+
+
 def _get_task_or_404(task_id: str, tenant_id: str, dataset_id: str) -> DocMaskingTask:
     task = db.session.scalar(
         select(DocMaskingTask).where(
@@ -233,14 +284,36 @@ class DocMaskingTaskListApi(Resource):
         page = max(page, 1)
         limit = min(max(limit, 1), 100)
 
-        base_query = select(DocMaskingTask).where(
+        query = select(DocMaskingTask).where(
             DocMaskingTask.tenant_id == current_tenant_id,
             DocMaskingTask.dataset_id == dataset_id_str,
         )
-        total_count = db.session.scalar(select(func.count()).select_from(base_query.subquery())) or 0
+
+        # Optional filters, mirroring DetectionTaskListApi:
+        # - name: case-insensitive partial match on task name
+        # - date_from / date_to: ISO date bounds on created_at
+        name_filter = request.args.get("name", "").strip()
+        if name_filter:
+            query = query.where(DocMaskingTask.name.ilike(f"%{name_filter}%"))
+
+        date_from = request.args.get("date_from", "").strip()
+        if date_from:
+            try:
+                query = query.where(DocMaskingTask.created_at >= datetime.fromisoformat(date_from))
+            except ValueError:
+                pass
+
+        date_to = request.args.get("date_to", "").strip()
+        if date_to:
+            try:
+                query = query.where(DocMaskingTask.created_at <= datetime.fromisoformat(date_to))
+            except ValueError:
+                pass
+
+        total_count = db.session.scalar(select(func.count()).select_from(query.subquery())) or 0
 
         tasks = db.session.scalars(
-            base_query.order_by(DocMaskingTask.created_at.desc()).offset((page - 1) * limit).limit(limit)
+            query.order_by(DocMaskingTask.created_at.desc()).offset((page - 1) * limit).limit(limit)
         ).all()
 
         return {
@@ -499,6 +572,114 @@ class DocMaskingTaskProgressApi(Resource):
         }, 200
 
 
+@console_ns.route("/datasets/<uuid:dataset_id>/doc-masking-tasks/by-file")
+class DocMaskingTaskByFileApi(Resource):
+    """Find the latest masked output for a given original file path.
+
+    Used by the before/after comparison page. Reads the ``output_path``
+    stored on the latest ``masked`` task-file row whose ``file_path`` matches
+    the original. Matching is case-insensitive because the browse API returns
+    Windows drive letters lower-cased (``d:\\...``) via ``os.path.normcase``
+    while task rows store the realpath casing (``D:\\...``); the Windows
+    filesystem itself is case-insensitive. Returns ``null`` when no completed
+    masked copy exists.
+    """
+
+    @console_ns.doc("get_doc_masking_task_by_file")
+    @console_ns.doc(description="Find the latest masked task file for an original file path")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "file_path": "Absolute original file path"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID):
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+
+        _check_dataset_permission(dataset_id_str, current_user)
+
+        file_path = request.args.get("file_path") or ""
+        if not file_path:
+            return {"error": "file_path is required"}, 400
+
+        # Validates whitelist / traversal and confirms the original exists.
+        normalized = _validate_local_file_path(file_path, DOC_MASKING_ALLOWED_EXTENSIONS)
+
+        row = (
+            db.session.execute(
+                select(DocMaskingTaskFile)
+                .where(
+                    DocMaskingTaskFile.tenant_id == current_tenant_id,
+                    DocMaskingTaskFile.dataset_id == dataset_id_str,
+                    # Case-insensitive path match (Windows drive-letter casing)
+                    func.lower(DocMaskingTaskFile.file_path) == normalized.lower(),
+                    DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+                    DocMaskingTaskFile.output_path.is_not(None),
+                )
+                .order_by(DocMaskingTaskFile.completed_at.desc().nullslast(), DocMaskingTaskFile.id.desc())
+                .limit(1)
+            )
+            .scalar_one_or_none()
+        )
+
+        if not row:
+            return {"file": None}, 200
+
+        return {"file": _serialize_task_file(row)}, 200
+
+
+def _entity_list(value: Any) -> list[dict]:
+    """Normalise a nullable JSON entity column to a list of dicts."""
+    return value if isinstance(value, list) else []
+
+
+@console_ns.route(
+    "/datasets/<uuid:dataset_id>/doc-masking-task-files/<uuid:file_id>/entities"
+)
+class DocMaskingTaskFileEntitiesApi(Resource):
+    """Return the detected-entity detail stored for one masked task file.
+
+    Feeds the future docx-masking type sidebar. Text entities carry a docx
+    ``location`` (paragraph / table-row-column); image entities carry the
+    image part ordinal/name and a 0-1000 ``image_bbox``. Rows masked before
+    the detail columns existed return empty lists.
+    """
+
+    @console_ns.doc("get_doc_masking_task_file_entities")
+    @console_ns.doc(description="Get detected sensitive-entity detail for a masked task file")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "file_id": "Doc masking task file ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID, file_id: UUID):
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+
+        _check_dataset_permission(dataset_id_str, current_user)
+
+        row = db.session.scalar(
+            select(DocMaskingTaskFile).where(
+                DocMaskingTaskFile.id == str(file_id),
+                DocMaskingTaskFile.tenant_id == current_tenant_id,
+                DocMaskingTaskFile.dataset_id == dataset_id_str,
+            )
+        )
+        if not row:
+            return {"error": "Task file not found"}, 404
+
+        text_entities = _entity_list(row.masked_text_entities)
+        image_entities = _entity_list(row.masked_image_entities)
+        return {
+            "file_id": row.id,
+            "task_id": row.task_id,
+            "file_name": row.file_name,
+            "status": row.status,
+            "text_entities": text_entities,
+            "image_entities": image_entities,
+            "text_entities_count": len(text_entities),
+            "image_entities_count": len(image_entities),
+        }, 200
+
+
 @console_ns.route("/datasets/<uuid:dataset_id>/doc-masking-tasks/<uuid:task_id>/stop")
 class DocMaskingTaskStopApi(Resource):
     """Mark a running docx masking task as interrupted (best-effort stop)."""
@@ -523,3 +704,36 @@ class DocMaskingTaskStopApi(Resource):
         db.session.commit()
 
         return _serialize_task(task), 200
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/documents/local-file-download")
+class LocalFileDownloadApi(Resource):
+    """Stream a single local file (docx) for client-side preview.
+
+    Used by the doc-masking before/after comparison page to render both the
+    original and the masked copy with ``docx-preview``. The path is validated
+    against the configured browse roots and restricted to ``.docx``.
+    """
+
+    @console_ns.doc("download_local_file")
+    @console_ns.doc(description="Stream a local docx file by absolute path")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "path": "Absolute local file path"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID):
+        current_user, _current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+
+        _check_dataset_permission(dataset_id_str, current_user)
+
+        raw_path = request.args.get("path") or ""
+        normalized = _validate_local_file_path(raw_path, DOC_MASKING_ALLOWED_EXTENSIONS)
+
+        file_name = os.path.basename(normalized)
+        return send_file(
+            normalized,
+            mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            as_attachment=False,
+            download_name=file_name,
+        )

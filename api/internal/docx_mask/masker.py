@@ -47,24 +47,50 @@ MASK_TEXT = "*****"
 # ---------------------------------------------------------------------------
 
 
-def _iter_table_paragraphs(table, out: list[Paragraph]) -> None:
-    """Collect paragraphs of a table, recursing into nested tables."""
-    for row in table.rows:
-        for cell in row.cells:
-            out.extend(cell.paragraphs)
-            for nested in cell.tables:
-                _iter_table_paragraphs(nested, out)
+def _iter_table_paragraphs(table, table_path: list[int], out: list[tuple]) -> None:
+    """Append ``(paragraph, table_location)`` for a table, recursing nested.
 
+    Iteration order is identical to the original flattening: rows in order,
+    each row's grid cells in column order, the cell's own paragraphs first,
+    then any nested tables inside that cell.
 
-def _collect_document_paragraphs(doc) -> list[Paragraph]:
-    """All body paragraphs: top-level ones plus every table cell's
-    paragraphs (nested tables included). Headers/footers are out of scope.
+    ``table_path`` is the 0-based ordinal path from the outermost table —
+    e.g. ``[0]`` for the first top-level table, ``[0, 1]`` for the second
+    nested table inside a cell of the first. ``table_index`` is always
+    ``table_path[0]`` (the top-level table ordinal). Merged cells are
+    reported per grid column (python-docx repeats the same cell object),
+    which preserves the pre-existing paragraph iteration exactly.
     """
-    paragraphs: list[Paragraph] = []
-    paragraphs.extend(doc.paragraphs)
-    for table in doc.tables:
-        _iter_table_paragraphs(table, paragraphs)
-    return paragraphs
+    for row_index, row in enumerate(table.rows):
+        for col_index, cell in enumerate(row.cells):
+            for cell_paragraph_index, para in enumerate(cell.paragraphs):
+                location = {
+                    "in_table": True,
+                    "table_index": table_path[0],
+                    "table_path": list(table_path),
+                    "row_index": row_index,
+                    "col_index": col_index,
+                    "cell_paragraph_index": cell_paragraph_index,
+                }
+                out.append((para, location))
+            for nested_index, nested in enumerate(cell.tables):
+                _iter_table_paragraphs(nested, [*table_path, nested_index], out)
+
+
+def _iter_annotated_paragraphs(doc) -> list[tuple[Paragraph, int, dict]]:
+    """All body paragraphs as ``(paragraph, paragraph_index, location)``.
+
+    Covers top-level paragraphs plus every table cell's paragraphs (nested
+    tables included). ``paragraph_index`` is the global 0-based ordinal in
+    traversal order (top-level paragraphs first, then tables), matching the
+    order masking runs in. Headers/footers are out of scope.
+    """
+    items: list[tuple[Paragraph, dict]] = []
+    for para in doc.paragraphs:
+        items.append((para, {"in_table": False}))
+    for table_index, table in enumerate(doc.tables):
+        _iter_table_paragraphs(table, [table_index], items)
+    return [(para, index, location) for index, (para, location) in enumerate(items)]
 
 
 def _run_offsets(runs: list[Run]) -> list[tuple[int, int]]:
@@ -111,7 +137,7 @@ def _merge_spans(entities: list[dict], text: str) -> list[tuple[int, int]]:
     return merged
 
 
-def _mask_paragraph(para: Paragraph, mode: str, tenant_id: str, scope_ctx) -> int:
+def _mask_paragraph(para: Paragraph, mode: str, tenant_id: str, scope_ctx) -> list[dict]:
     """Replace every detected span of one paragraph with ``MASK_TEXT``.
 
     The detection is run on the concatenated run text (the same text the
@@ -119,23 +145,23 @@ def _mask_paragraph(para: Paragraph, mode: str, tenant_id: str, scope_ctx) -> in
     crosses run boundaries is blanked in every touched run with the
     ``*****`` marker inserted into the first one.
 
-    Returns the number of detected (pre-merge) entities.
+    Returns the detected (pre-merge) entity dicts so the caller can persist
+    their type/offsets; the masking rewrite itself is unchanged.
     """
     runs = list(para.runs)
     if not runs:
-        return 0
+        return []
     text = "".join(run.text for run in runs)
     if not text.strip():
-        return 0
+        return []
 
     entities = get_all_sensitive_info(text, mode=mode, tenant_id=tenant_id, scope_ctx=scope_ctx)
     if not entities:
-        return 0
+        return []
 
-    entity_count = len(entities)
     spans = _merge_spans(entities, text)
     if not spans:
-        return entity_count
+        return entities
 
     run_spans = _run_offsets(runs)
     # Replace spans in DESCENDING order so earlier spans' run-local
@@ -155,21 +181,30 @@ def _mask_paragraph(para: Paragraph, mode: str, tenant_id: str, scope_ctx) -> in
             else:
                 run.text = original[:local_start] + original[local_end:]
 
-    return entity_count
+    return entities
 
 
-def mask_document_text(doc, mode: str, tenant_id: str, scope_ctx) -> int:
+def mask_document_text(doc, mode: str, tenant_id: str, scope_ctx) -> tuple[list[dict], int]:
     """Mask all body/table text of an open python-docx document in place.
 
-    Returns the total number of detected text entities.
+    Returns ``(text_entity_details, total_entity_count)`` where each detail
+    is the engine entity (``entity_type`` / char offsets / prob / source …)
+    augmented with ``kind:"text"`` and a docx ``location`` (global
+    ``paragraph_index`` and, for table cells, table/row/cell coordinates).
+    ``total_entity_count`` keeps its original meaning (pre-merge count) and
+    always equals ``len(text_entity_details)``.
     """
-    total = 0
-    for para in _collect_document_paragraphs(doc):
+    details: list[dict] = []
+    for para, paragraph_index, base_location in _iter_annotated_paragraphs(doc):
         try:
-            total += _mask_paragraph(para, mode, tenant_id, scope_ctx)
+            entities = _mask_paragraph(para, mode, tenant_id, scope_ctx)
         except Exception:
             logger.exception("Failed to mask paragraph, skipping it")
-    return total
+            continue
+        location = {**base_location, "paragraph_index": paragraph_index}
+        for ent in entities:
+            details.append({**ent, "kind": "text", "location": location})
+    return details, len(details)
 
 
 # ---------------------------------------------------------------------------
@@ -219,20 +254,25 @@ def _detect_image_entities(img_bytes: bytes, image_url: str, engine: str, mode: 
     return detect_image_sensitive_entities(img_bytes, image_url)
 
 
-def mask_document_images(doc, mode: str, tenant_id: str) -> tuple[int, int]:
+def mask_document_images(doc, mode: str, tenant_id: str) -> tuple[list[dict], int, int]:
     """Detect and burn every embedded body image of an open document.
 
     The mask mode (black blocks vs colored highlight frames) follows the
     global image burn-in setting, identical to the standalone image
     masking feature.
 
-    Returns ``(detected_image_entities, images_masked)``.
+    Returns ``(image_entity_details, detected_image_entities,
+    images_masked)``. Each detail is the engine entity (``entity_type`` /
+    ``image_bbox`` 0-1000 / prob / source …) augmented with
+    ``kind:"image"``, the body-image ordinal ``image_index`` and the docx
+    part name ``image_part``. Details are captured as soon as detection
+    succeeds, independent of whether the later burn-in step succeeds.
     """
     from internal.image_mask.burn_in import burn_masked_image
 
     parts = _document_image_parts(doc)
     if not parts:
-        return 0, 0
+        return [], 0, 0
 
     engine = None
     try:
@@ -246,9 +286,10 @@ def mask_document_images(doc, mode: str, tenant_id: str) -> tuple[int, int]:
     mask_mode = get_mask_mode()
     char_rules = load_mask_char_rules()
 
+    details: list[dict] = []
     detected = 0
     masked = 0
-    for part in parts:
+    for image_index, part in enumerate(parts):
         img_bytes = part.blob
         image_url = str(part.partname)
         try:
@@ -259,6 +300,15 @@ def mask_document_images(doc, mode: str, tenant_id: str) -> tuple[int, int]:
         if not entities:
             continue
         detected += len(entities)
+        for ent in entities:
+            details.append(
+                {
+                    **ent,
+                    "kind": "image",
+                    "image_index": image_index,
+                    "image_part": image_url,
+                }
+            )
         try:
             masked_bytes = burn_masked_image(img_bytes, entities, mask_mode, char_rules)
         except Exception:
@@ -268,7 +318,7 @@ def mask_document_images(doc, mode: str, tenant_id: str) -> tuple[int, int]:
             part._blob = masked_bytes
             masked += 1
 
-    return detected, masked
+    return details, detected, masked
 
 
 # ---------------------------------------------------------------------------
@@ -299,13 +349,15 @@ def mask_docx_file(
     per-paragraph / per-image failures are logged and skipped so one bad
     paragraph or image cannot abort the file.
 
-    Returns statistics:
-    ``{"text_entities_count", "image_entities_count", "images_masked_count"}``.
+    Returns statistics and the detected-entity detail lists (for
+    persistence / the future type sidebar):
+    ``{"text_entities_count", "image_entities_count", "images_masked_count",
+    "text_entities", "image_entities"}``.
     """
     doc = DocxDocument(file_path)
 
-    text_entities = mask_document_text(doc, mode, tenant_id, scope_ctx)
-    image_entities, images_masked = mask_document_images(doc, mode, tenant_id)
+    text_entity_details, text_entities = mask_document_text(doc, mode, tenant_id, scope_ctx)
+    image_entity_details, image_entities, images_masked = mask_document_images(doc, mode, tenant_id)
 
     doc.save(output_path)
 
@@ -321,4 +373,6 @@ def mask_docx_file(
         "text_entities_count": text_entities,
         "image_entities_count": image_entities,
         "images_masked_count": images_masked,
+        "text_entities": text_entity_details,
+        "image_entities": image_entity_details,
     }

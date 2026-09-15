@@ -3,7 +3,8 @@ import type { Dayjs } from 'dayjs'
 import type { TFunction } from 'i18next'
 import type { FC } from 'react'
 import type { TriggerProps } from '@/app/components/base/date-and-time-picker/types'
-import type { DetectionTask, DetectionTaskFile } from '@/service/knowledge/detection-tasks'
+import type { DetectionTask, DetectionTaskFile, TaskFileStatus, TaskStatus } from '@/service/knowledge/detection-tasks'
+import type { DocMaskingTask, DocMaskingTaskFile } from '@/service/knowledge/doc-masking-tasks'
 import { Button } from '@langgenius/dify-ui/button'
 import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { cn } from '@langgenius/dify-ui/cn'
@@ -12,15 +13,15 @@ import { PaginationContent, PaginationNavigation, PaginationNext, PaginationPage
 import { Radio } from '@langgenius/dify-ui/radio'
 import { RadioGroup } from '@langgenius/dify-ui/radio-group'
 import { toast } from '@langgenius/dify-ui/toast'
-import { useQuery } from '@tanstack/react-query'
 
+import { useQuery } from '@tanstack/react-query'
 import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Picker from '@/app/components/base/date-and-time-picker/date-picker'
 import Loading from '@/app/components/base/loading'
-import { usePathname, useRouter } from '@/next/navigation'
 
+import { usePathname, useRouter } from '@/next/navigation'
 import {
   batchDeleteDetectionTasks,
   getDetectionTask,
@@ -32,6 +33,86 @@ import {
   TASK_KIND_BATCH,
   TASK_KIND_DOCUMENT,
 } from '@/service/knowledge/detection-tasks'
+import {
+  batchDeleteDocMaskingTasks,
+  getDocMaskingTask,
+  getDocMaskingTaskProgress,
+  listDocMaskingTasks,
+  runDocMaskingTask,
+  stopDocMaskingTask,
+} from '@/service/knowledge/doc-masking-tasks'
+
+// Front-end-only category id for the doc-masking task list. Detection kinds
+// are 1 (single document) and 2 (batch); masking is a separate table/API so
+// it uses 3 purely as a radio/query-key value and is never sent to the
+// detection endpoint.
+const TASK_KIND_MASKING = 3
+
+// Adapt masking task rows to the detection list/detail shape so the existing
+// tables can render them unchanged. Fields masking does not collect are
+// left empty/zero (rendered as "-" by the table).
+const adaptMaskingTask = (m: DocMaskingTask): DetectionTask => ({
+  id: m.id,
+  dataset_id: m.dataset_id,
+  name: m.name,
+  description: m.description,
+  status: m.status as TaskStatus,
+  mode: m.mode,
+  kind: TASK_KIND_MASKING,
+  total_files: m.total_files,
+  completed_files: m.completed_files,
+  failed_files: m.failed_files,
+  current_file_index: m.current_file_index,
+  current_file_name: m.current_file_name,
+  current_chunk_index: 0,
+  current_chunk_total: 0,
+  current_file_indexing_status: null,
+  current_file_completed_segments: 0,
+  current_file_total_segments: 0,
+  total_tokens: 0,
+  total_completion_tokens: null,
+  total_llm_latency: null,
+  started_at: m.started_at,
+  completed_at: m.completed_at,
+  processing_started_at: m.processing_started_at,
+  last_snapshot_at: null,
+  live_total_tokens: 0,
+  live_completion_tokens: 0,
+  live_llm_latency: 0,
+  has_prompt: false,
+  created_by: m.created_by,
+  created_at: m.created_at,
+  updated_at: m.updated_at,
+})
+
+// Masking file statuses differ from detection file statuses; map them onto
+// the nearest detection badge: masked → completed (green), masking →
+// indexing (spinning "processing"). pending/failed already match.
+const adaptMaskingFile = (f: DocMaskingTaskFile): DetectionTaskFile => ({
+  id: f.id,
+  task_id: f.task_id,
+  file_path: f.file_path,
+  file_name: f.file_name,
+  file_size: f.file_size,
+  char_count: null,
+  status: (f.status === 'masked'
+    ? 'completed'
+    : f.status === 'masking'
+      ? 'indexing'
+      : f.status) as TaskFileStatus,
+  document_id: null,
+  error_message: f.error_message,
+  uploaded_at: null,
+  detected_at: f.masked_at,
+  total_tokens: 0,
+  completion_tokens: null,
+  llm_latency: null,
+  generation_rate: null,
+  started_at: f.started_at,
+  completed_at: f.completed_at,
+  created_at: f.created_at,
+  updated_at: f.updated_at,
+})
 
 type DetectionTasksProps = {
   datasetId: string
@@ -60,6 +141,9 @@ const TaskRate: FC<{
   instantRate: number | null
   t: TFunction
 }> = ({ taskDetail, instantRate, t }) => {
+  // Masking tasks never collect token/latency metrics — leave the rate blank.
+  if (Number(taskDetail.kind) === TASK_KIND_MASKING)
+    return null
   const isRaneR = String(taskDetail.mode) === '1'
   if (isRaneR) {
     return (
@@ -241,7 +325,25 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
 
   const { data: taskListData, refetch: refetchTaskList, isFetching: isListFetching } = useQuery({
     queryKey: ['detectionTaskList', datasetId, queryParams],
-    queryFn: () => listDetectionTasks(datasetId, queryParams),
+    queryFn: () => {
+      // Masking lives in its own table/API. Fetch it and adapt its rows to the
+      // detection list shape; `kind` is a UI-only value and is not forwarded.
+      if (queryParams.kind === TASK_KIND_MASKING) {
+        return listDocMaskingTasks(datasetId, {
+          name: queryParams.name,
+          dateFrom: queryParams.dateFrom,
+          dateTo: queryParams.dateTo,
+          page: queryParams.page,
+          limit: queryParams.limit,
+        }).then(res => ({
+          tasks: res.tasks.map(adaptMaskingTask),
+          total: res.total,
+          page: res.page,
+          limit: res.limit,
+        }))
+      }
+      return listDetectionTasks(datasetId, queryParams)
+    },
     refetchOnMount: 'always', // 切回来组件 mount 时必重拉，不看缓存
     refetchOnWindowFocus: 'always', // 切回页面/tab 必重拉
     staleTime: 0,
@@ -319,6 +421,24 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       return
     }
 
+    if (appliedTaskKind === TASK_KIND_MASKING) {
+      // Masking detail returns all files at once; paginate on the client.
+      getDocMaskingTask(datasetId, selectedTaskId)
+        .then((data) => {
+          const all = (data.files ?? []).map(adaptMaskingFile)
+          const start = (filePage - 1) * filePageSize
+          setTaskDetail(adaptMaskingTask(data))
+          setTaskFiles(all.slice(start, start + filePageSize))
+          setFilePagination({ total: all.length, page: filePage, limit: filePageSize })
+        })
+        .catch(() => {
+          setTaskDetail(null)
+          setTaskFiles([])
+          setFilePagination(null)
+        })
+      return
+    }
+
     getDetectionTask(datasetId, selectedTaskId, { page: filePage, limit: filePageSize })
       .then((data) => {
         setTaskDetail(data)
@@ -330,7 +450,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         setTaskFiles([])
         setFilePagination(null)
       })
-  }, [selectedTaskId, datasetId, filePage, filePageSize])
+  }, [selectedTaskId, datasetId, filePage, filePageSize, appliedTaskKind])
 
   // Poll running task progress
   useEffect(() => {
@@ -339,6 +459,24 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
 
     const interval = setInterval(async () => {
       try {
+        // Masking progress: adapt rows + client-side file slice; it carries no
+        // token/latency metrics so the rate window is skipped entirely.
+        if (appliedTaskKind === TASK_KIND_MASKING) {
+          const progress = await getDocMaskingTaskProgress(datasetId, taskDetail.id)
+          const adaptedTask = adaptMaskingTask(progress.task)
+          const all = (progress.files ?? []).map(adaptMaskingFile)
+          const start = (filePage - 1) * filePageSize
+          setTaskDetail(adaptedTask)
+          setTaskFiles(all.slice(start, start + filePageSize))
+          setFilePagination({ total: all.length, page: filePage, limit: filePageSize })
+
+          if (adaptedTask.status !== 'running') {
+            setIsRunning(false)
+            refetchTaskList()
+          }
+          return
+        }
+
         const progress = await getDetectionTaskProgress(datasetId, taskDetail.id)
         setTaskDetail(progress.task)
         setTaskFiles(progress.files)
@@ -374,14 +512,16 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
 
     return () => clearInterval(interval)
     // eslint-disable-next-line react/exhaustive-deps
-  }, [taskDetail?.status, taskDetail?.id, datasetId])
+  }, [taskDetail?.status, taskDetail?.id, datasetId, appliedTaskKind, filePage, filePageSize])
 
   const handleRunTask = useCallback(async () => {
     if (!taskDetail)
       return
     setIsRunning(true)
     try {
-      const updated = await runDetectionTask(datasetId, taskDetail.id)
+      const updated = appliedTaskKind === TASK_KIND_MASKING
+        ? adaptMaskingTask(await runDocMaskingTask(datasetId, taskDetail.id))
+        : await runDetectionTask(datasetId, taskDetail.id)
       setTaskDetail(updated)
       toast.success(t('sensitiveDetection.taskStarted', { ns: 'datasetDocuments' }))
     }
@@ -389,13 +529,15 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       toast.error((e as Error)?.message || t('sensitiveDetection.taskStartFailed', { ns: 'datasetDocuments' }))
       setIsRunning(false)
     }
-  }, [taskDetail, datasetId, t])
+  }, [taskDetail, datasetId, t, appliedTaskKind])
 
   const handleStopTask = useCallback(async () => {
     if (!taskDetail)
       return
     try {
-      const updated = await stopDetectionTask(datasetId, taskDetail.id)
+      const updated = appliedTaskKind === TASK_KIND_MASKING
+        ? adaptMaskingTask(await stopDocMaskingTask(datasetId, taskDetail.id))
+        : await stopDetectionTask(datasetId, taskDetail.id)
       setTaskDetail(updated)
       setIsRunning(false)
       toast.success(t('sensitiveDetection.taskStopped', { ns: 'datasetDocuments' }))
@@ -403,7 +545,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     catch (e: unknown) {
       toast.error((e as Error)?.message || t('sensitiveDetection.stopTaskFailed', { ns: 'datasetDocuments' }))
     }
-  }, [taskDetail, datasetId, t])
+  }, [taskDetail, datasetId, t, appliedTaskKind])
 
   const handleViewDocument = useCallback((documentId: string) => {
     router.push(`/datasets/${datasetId}/documents/${documentId}`)
@@ -485,7 +627,9 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     if (!window.confirm(t('sensitiveDetection.confirmBatchDelete', { ns: 'datasetDocuments' })))
       return
     try {
-      const result = await batchDeleteDetectionTasks(datasetId, Array.from(selectedTaskIds))
+      const result = appliedTaskKind === TASK_KIND_MASKING
+        ? await batchDeleteDocMaskingTasks(datasetId, Array.from(selectedTaskIds))
+        : await batchDeleteDetectionTasks(datasetId, Array.from(selectedTaskIds))
       if (result.deleted_count > 0) {
         toast.success(t('sensitiveDetection.batchDeleteSuccess', { ns: 'datasetDocuments', count: result.deleted_count }))
       }
@@ -498,7 +642,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     catch (e: unknown) {
       toast.error((e as Error)?.message || t('sensitiveDetection.deleteTaskFailed', { ns: 'datasetDocuments' }))
     }
-  }, [selectedTaskIds, datasetId, t, selectedTaskId, refetchTaskList])
+  }, [selectedTaskIds, datasetId, t, selectedTaskId, refetchTaskList, appliedTaskKind])
 
   const embeddingProgress = useMemo(() => {
     if (!taskDetail)
@@ -680,6 +824,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
               {[
                 { kind: TASK_KIND_DOCUMENT, label: t('detectionTasks.category.document', { ns: 'dataset' }) },
                 { kind: TASK_KIND_BATCH, label: t('detectionTasks.category.batch', { ns: 'dataset' }) },
+                { kind: TASK_KIND_MASKING, label: t('detectionTasks.category.masking', { ns: 'dataset' }) },
               ].map(node => (
                 <div
                   key={node.kind}
@@ -804,10 +949,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           // 左栏任务列表：生成速率列（completion_tokens / sum per-call latency)
                           let taskRateText: string = '-'
                           const isRaner = String(task.mode) === '1'
-                          if (isRaner) {
+                          if (task.kind !== TASK_KIND_MASKING && isRaner) {
                             taskRateText = t('detectionTasks.rate.na.raner', { ns: 'dataset' })
                           }
-                          else if (task.status === 'running') {
+                          else if (task.kind !== TASK_KIND_MASKING && task.status === 'running') {
                             // 左表不轮询，无瞬时速度；已进入 processing 阶段有 started 但未结束时提示进行中
                             taskRateText = processingStartedAt
                               ? t('detectionTasks.rate.running', { ns: 'dataset' })
@@ -1218,7 +1363,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                 // 文件级速度：完成时 = total_tokens / max(elapsed,1)；RaNER 模式 = N/A；进行中 = 进行中；否则 -
                                 let fileRateText: string = '—'
                                 const fIsRaner = String(taskDetail?.mode) === '1'
-                                if (fIsRaner) {
+                                if (taskDetail?.kind === TASK_KIND_MASKING) {
+                                  fileRateText = '—'
+                                }
+                                else if (fIsRaner) {
                                   fileRateText = t('detectionTasks.rate.na.raner', { ns: 'dataset' })
                                 }
                                 else if (file.total_tokens && file.total_tokens > 0 && startedAt && completedAt) {

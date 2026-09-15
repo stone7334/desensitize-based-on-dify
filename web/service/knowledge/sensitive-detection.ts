@@ -86,6 +86,28 @@ export function browseLocalDirectory(
 }
 
 /**
+ * Fetch a server-local docx file as an ArrayBuffer through the authenticated
+ * console API client (cookies / CORS handled by the shared base fetch).
+ *
+ * The endpoint streams the raw file bytes; the path query param is validated
+ * against the browse-root whitelist by the backend. ``getAbortController``
+ * lets the caller cancel the in-flight request on unmount.
+ */
+export async function fetchLocalDocxArrayBuffer(
+  datasetId: string,
+  path: string,
+  getAbortController?: (controller: AbortController) => void,
+): Promise<ArrayBuffer> {
+  const search = new URLSearchParams({ path })
+  const res = await get<Response>(
+    `/datasets/${datasetId}/documents/local-file-download?${search.toString()}`,
+    {},
+    { needAllResponseContent: true, getAbortController },
+  )
+  return res.arrayBuffer()
+}
+
+/**
  * Stream batch sensitive-entity detection for server-local files.
  *
  * Implementation is byte-for-byte aligned with `batchDetectSaveStream`
