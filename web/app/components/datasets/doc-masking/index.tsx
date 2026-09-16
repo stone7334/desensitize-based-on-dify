@@ -1,6 +1,5 @@
 'use client'
 import type { FC } from 'react'
-import type { LocalFilePerStage, LocalFileStage } from '../sensitive-detection/components/local-file-list'
 import type { DocMaskingTask, DocMaskingTaskFile } from '@/service/knowledge/doc-masking-tasks'
 import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
 import { Button } from '@langgenius/dify-ui/button'
@@ -65,8 +64,6 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     isDetecting: localIsDetectingFlag,
     setIsDetecting: setLocalIsDetecting,
   } = useLocalFilePageState('', `doc-masking-state-${datasetId}`, 25)
-
-  const [fileStage, setFileStage] = useState<LocalFilePerStage>({})
 
   // ---- Task state ----
   const [currentTask, setCurrentTask] = useState<DocMaskingTask | null>(null)
@@ -256,18 +253,6 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     }
   }, [])
 
-  const _applyStageBatch = useCallback((paths: string[], stage: LocalFileStage) => {
-    setFileStage((prev) => {
-      const next = { ...prev }
-      paths.forEach(p => (next[p] = stage))
-      return next
-    })
-  }, [])
-
-  const _applyStageSingle = useCallback((path: string, stage: LocalFileStage) => {
-    setFileStage(prev => ({ ...prev, [path]: stage }))
-  }, [])
-
   // Right panel: files at currentPath
   const {
     data: localRes,
@@ -324,7 +309,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
       toast.error(t('docMasking.selectDocuments', { ns: 'datasetDocuments' }))
       return
     }
-    setNewTaskName(`${t('docMasking.defaultTaskName')} ${new Date().toLocaleString()}`)
+    setNewTaskName(`${t('docMasking.defaultTaskName', { ns: 'datasetDocuments' })} ${new Date().toLocaleString()}`)
     setNewTaskDesc('')
     setCreateTaskLoadingFalse()
     setShowCreateTaskDialog(true)
@@ -386,9 +371,6 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     }
 
     setLocalIsDetecting(true)
-
-    // Clear existing file stage for the task files
-    setFileStage({})
 
     try {
       const updatedTask = await runDocMaskingTask(datasetId, currentTask.id)
@@ -506,7 +488,6 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
                       onChange: handleLocalPageChange,
                       onLimitChange: handleLocalLimitChange,
                     }}
-                    fileStage={fileStage}
                     isDetecting={localIsDetectingFlag}
                     onPreviewFile={handlePreviewFile}
                   />

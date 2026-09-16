@@ -46,6 +46,7 @@ from internal.qwen_vl.qwen_vl_infer import (
 )
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import Document, DocumentSegment
+from models.doc_masking_task import DocMaskingTaskFile
 from models.enums import SegmentStatus
 from models.model import UploadFile
 from services.dataset_service import DatasetService, DocumentService
@@ -2593,6 +2594,42 @@ class LocalFileBrowseApi(Resource):
                         f["available"] = row.enabled
             except Exception:
                 logger.exception("Failed to query document metadata")
+
+        # ---- 2.2 mark files related to the doc-masking pipeline -----------
+        # Source files that already produced a masked copy -> "masked";
+        # masked copies themselves -> "masked_copy".  Stored paths keep the
+        # original letter case while browse-side paths are os.path.normcase'd
+        # (lowercase on Windows), so match case-insensitively on nt.  The
+        # masked-copy marker is a property of the physical file, so scope by
+        # tenant only — visible from any dataset browsing the same folder.
+        if page_files:
+            try:
+                rows = db.session.execute(
+                    select(
+                        DocMaskingTaskFile.file_path,
+                        DocMaskingTaskFile.output_path,
+                        DocMaskingTaskFile.masked_at,
+                    ).where(
+                        DocMaskingTaskFile.tenant_id == _current_tenant_id,
+                        DocMaskingTaskFile.status == "masked",
+                    )
+                ).all()
+                norm = (lambda p: p.lower()) if os.name == "nt" else (lambda p: p)
+                path_to_masking_file = {norm(f["absolute_path"]): f for f in page_files}
+                for row in rows:
+                    src = path_to_masking_file.get(norm(row.file_path))
+                    if src is not None:
+                        src["masked"] = True
+                        if row.masked_at:
+                            src["masked_at"] = row.masked_at.timestamp()
+                    if row.output_path:
+                        out = path_to_masking_file.get(norm(row.output_path))
+                        if out is not None:
+                            out["masked_copy"] = True
+                            if row.masked_at:
+                                out["masked_at"] = row.masked_at.timestamp()
+            except Exception:
+                logger.exception("Failed to query doc masking task files")
 
         # ---- 3. compute parent_path (null if the current dir is itself a
         # configured root, otherwise the real parent inside allowed roots) -

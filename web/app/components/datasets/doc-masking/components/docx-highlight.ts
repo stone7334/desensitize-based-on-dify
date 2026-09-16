@@ -1,0 +1,287 @@
+import type { CSSProperties } from 'react'
+
+/**
+ * DOM post-processing helpers for the docx-preview rendered documents in the
+ * masking compare view.  docx-preview builds a real DOM (not canvas/iframe),
+ * so sensitive entities from the masking pipeline can be highlighted after
+ * render and jumped to from the entity sidebar — mirroring the detection
+ * page's click-to-scroll interaction.
+ *
+ * docx text is split across multiple runs; docx-preview preserves those run
+ * boundaries as separate <span> elements, so matching must concatenate the
+ * text nodes inside each paragraph and may wrap several adjacent nodes.
+ */
+
+export const HIGHLIGHT_ATTR = 'data-masking-entity-id'
+
+/** One highlightable text entity: stable id + literal text + inline style. */
+export type HighlightEntityInput = {
+  uid: string
+  text: string
+  style: CSSProperties
+  /**
+   * Backend paragraph ordinal and paragraph-relative char offset of the
+   * recorded occurrence — used to highlight exactly that one spot.
+   */
+  paragraphIndex?: number
+  start?: number
+}
+
+/** Mirror React's numeric-px behaviour when writing CSSProperties to DOM. */
+const UNITLESS_PROPS = new Set(['zIndex', 'opacity', 'fontWeight', 'lineHeight'])
+
+function applyElementStyle(el: HTMLElement, style: CSSProperties) {
+  for (const [key, value] of Object.entries(style)) {
+    if (value == null || value === '')
+      continue
+    const dash = key.replace(/[A-Z]/g, m => `-${m.toLowerCase()}`)
+    const str = typeof value === 'number' && !UNITLESS_PROPS.has(key) ? `${value}px` : String(value)
+    el.style.setProperty(dash, str)
+  }
+}
+
+/** Unwrap every highlight span previously added by applyDocxHighlights. */
+export function clearDocxHighlights(container: HTMLElement) {
+  container.querySelectorAll(`span[${HIGHLIGHT_ATTR}]`).forEach((span) => {
+    const parent = span.parentNode
+    if (!parent)
+      return
+    while (span.firstChild) parent.insertBefore(span.firstChild, span)
+    span.remove()
+  })
+  container.normalize()
+}
+
+/**
+ * Highlight exactly the recorded occurrence of each entity: scope the search
+ * to the entity's recorded paragraph (same enumeration as the masking
+ * pipeline) and pick the occurrence closest to the recorded char offset.
+ * Falls back to the first occurrence in document order only when the
+ * paragraph cannot be resolved at all (legacy rows without offsets, or
+ * exotic structures the enumeration can't mirror).
+ */
+export function applyDocxHighlights(container: HTMLElement, entities: HighlightEntityInput[]) {
+  clearDocxHighlights(container)
+  if (entities.length === 0)
+    return
+  const paragraphs = getDocxParagraphElements(container)
+  for (const ent of entities) {
+    if (!ent.text)
+      continue
+    if (ent.paragraphIndex != null) {
+      const paragraph = paragraphs[ent.paragraphIndex]
+      if (paragraph) {
+        wrapRecordedOccurrence(paragraph as HTMLElement, ent)
+        continue
+      }
+    }
+    wrapFirstOccurrence(container, ent)
+  }
+}
+
+function collectTextNodes(paragraph: HTMLElement) {
+  const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parentEl = (node as Text).parentElement
+      return parentEl?.closest(`[${HIGHLIGHT_ATTR}]`) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+    },
+  })
+  const spans: { node: Text, start: number, end: number }[] = []
+  let full = ''
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    const start = full.length
+    full += node.nodeValue ?? ''
+    spans.push({ node, start, end: full.length })
+  }
+  return { spans, full }
+}
+
+/** Wrap the occurrence nearest to the recorded offset within one paragraph. */
+function wrapRecordedOccurrence(paragraph: HTMLElement, ent: HighlightEntityInput): boolean {
+  const { spans, full } = collectTextNodes(paragraph)
+  if (!full)
+    return false
+  const ranges: [number, number][] = []
+  let from = 0
+  for (;;) {
+    const idx = full.indexOf(ent.text, from)
+    if (idx === -1)
+      break
+    ranges.push([idx, idx + ent.text.length])
+    from = idx + ent.text.length
+  }
+  if (ranges.length === 0)
+    return false
+  // Tabs/line-breaks can shift the DOM text slightly versus the python-docx
+  // offsets, so pick the closest occurrence instead of requiring an exact one.
+  const best = ent.start != null
+    ? ranges.reduce((a, b) => (Math.abs(b[0] - ent.start!) < Math.abs(a[0] - ent.start!) ? b : a))
+    : ranges[0]!
+  wrapRange(spans, best[0], best[1], ent)
+  return true
+}
+
+/** Fallback: wrap the first occurrence in document order. */
+function wrapFirstOccurrence(container: HTMLElement, ent: HighlightEntityInput) {
+  for (const p of Array.from(container.querySelectorAll('p'))) {
+    const { spans, full } = collectTextNodes(p as HTMLElement)
+    const idx = full.indexOf(ent.text)
+    if (idx !== -1) {
+      wrapRange(spans, idx, idx + ent.text.length, ent)
+      return
+    }
+  }
+}
+
+/** Masked-panel entity: recorded paragraph + original char span + token style. */
+export type MaskEntityInput = {
+  uid: string
+  paragraphIndex: number
+  start: number
+  end: number
+  style: CSSProperties
+}
+
+const MASK_MARKER = '*****'
+
+/**
+ * Masked panel: colour the literal `*****` placeholders left by the masker.
+ * Stored entities are pre-merge, while the masker wrote ONE marker per merged
+ * (overlapping) span — so entities are first clustered by interval union and
+ * cluster K maps to the K-th marker of that paragraph in document order.
+ * When marker/cluster counts disagree (e.g. the document itself contains
+ * `*****` text) the paragraph is left untouched and sidebar jumps keep
+ * falling back to the paragraph pulse.
+ */
+export function applyDocxMaskHighlights(container: HTMLElement, entities: MaskEntityInput[]) {
+  clearDocxHighlights(container)
+  if (entities.length === 0)
+    return
+  const paragraphs = getDocxParagraphElements(container)
+  const byParagraph = new Map<number, MaskEntityInput[]>()
+  for (const ent of entities) {
+    const list = byParagraph.get(ent.paragraphIndex) ?? []
+    list.push(ent)
+    byParagraph.set(ent.paragraphIndex, list)
+  }
+  for (const [paragraphIndex, list] of byParagraph) {
+    const paragraph = paragraphs[paragraphIndex] as HTMLElement | undefined
+    if (!paragraph)
+      continue
+    const clusters: MaskEntityInput[][] = []
+    for (const ent of [...list].sort((a, b) => a.start - b.start)) {
+      const last = clusters[clusters.length - 1]
+      const lastEnd = last ? Math.max(...last.map(e => e.end)) : -1
+      if (last && ent.start < lastEnd)
+        last.push(ent)
+      else
+        clusters.push([ent])
+    }
+    const { spans, full } = collectTextNodes(paragraph)
+    if (!full)
+      continue
+    const ranges: [number, number][] = []
+    let from = 0
+    for (;;) {
+      const idx = full.indexOf(MASK_MARKER, from)
+      if (idx === -1)
+        break
+      ranges.push([idx, idx + MASK_MARKER.length])
+      from = idx + MASK_MARKER.length
+    }
+    if (ranges.length !== clusters.length)
+      continue
+    // Wrap in DESCENDING order: wrapRange splits text nodes, which would
+    // invalidate the collected offsets of later ranges — descending keeps
+    // every not-yet-wrapped range's offsets valid.
+    for (let k = ranges.length - 1; k >= 0; k--) {
+      const cluster = clusters[k]!
+      const [ms, me] = ranges[k]!
+      const anchor = cluster[0]!
+      wrapRange(spans, ms, me, { uid: anchor.uid, text: MASK_MARKER, style: anchor.style })
+    }
+  }
+}
+
+function wrapRange(
+  spans: { node: Text, start: number, end: number }[],
+  matchStart: number,
+  matchEnd: number,
+  ent: HighlightEntityInput,
+) {
+  for (const { node, start, end } of spans) {
+    if (end <= matchStart || start >= matchEnd)
+      continue
+    let target = node
+    let localStart = matchStart - start
+    let localEnd = matchEnd - start
+    const len = target.nodeValue?.length ?? 0
+    if (localEnd <= 0 || localStart >= len)
+      continue
+    localEnd = Math.min(localEnd, len)
+    if (localStart > 0) {
+      target = target.splitText(localStart)
+      localEnd -= localStart
+      localStart = 0
+    }
+    if (localEnd < (target.nodeValue?.length ?? 0))
+      target.splitText(localEnd)
+    const wrap = document.createElement('span')
+    wrap.setAttribute(HIGHLIGHT_ATTR, ent.uid)
+    applyElementStyle(wrap, ent.style)
+    target.parentNode?.insertBefore(wrap, target)
+    wrap.appendChild(target)
+  }
+}
+
+/**
+ * Enumerate rendered body paragraphs in the same order as the masking
+ * pipeline's ``paragraph_index`` (masker._iter_annotated_paragraphs):
+ * top-level paragraphs first, then tables row by row, each row's grid
+ * columns expanded (merged cells repeat, mirroring python-docx
+ * ``row.cells``), cell paragraphs before nested tables.
+ */
+export function getDocxParagraphElements(container: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = []
+  const sections = Array.from(container.querySelectorAll('.docx-wrapper > section'))
+  const pushTable = (table: HTMLTableElement) => {
+    for (const row of Array.from(table.rows)) {
+      for (const cell of Array.from(row.cells)) {
+        // python-docx repeats merged cells per grid column — expand colSpan.
+        const gridSpan = Math.max(1, cell.colSpan)
+        for (let i = 0; i < gridSpan; i++) {
+          Array.from(cell.querySelectorAll(':scope > p')).forEach(p => out.push(p as HTMLElement))
+          Array.from(cell.querySelectorAll(':scope > table')).forEach(t => pushTable(t as HTMLTableElement))
+        }
+      }
+    }
+  }
+  const roots = sections.length > 0 ? sections : [container]
+  for (const root of roots) {
+    // docx-preview 0.4.x renders body content inside an <article> under each
+    // page <section>; other layouts put paragraphs directly in the section.
+    const scopes: Element[] = Array.from(root.children).filter(c => c.tagName === 'ARTICLE')
+    if (scopes.length === 0)
+      scopes.push(root)
+    for (const scope of scopes) {
+      for (const child of Array.from(scope.children)) {
+        if (child.tagName === 'P')
+          out.push(child as HTMLElement)
+        else if (child.tagName === 'TABLE')
+          pushTable(child as HTMLTableElement)
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * Scroll an element into view and pulse it (masking-page specific pulse,
+ *  kept separate from the detection page's shared sensitive-jump-highlight).
+ */
+export function scrollAndPulse(el: Element) {
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  el.classList.add('masking-jump-highlight')
+  setTimeout(() => el.classList.remove('masking-jump-highlight'), 2500)
+}

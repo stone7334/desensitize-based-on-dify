@@ -1,13 +1,11 @@
 'use client'
 import type { FC } from 'react'
-import type { MaskedImageEntity, MaskedTextEntity } from '@/service/knowledge/doc-masking-tasks'
+import type { MaskedTextEntity } from '@/service/knowledge/doc-masking-tasks'
 import { cn } from '@langgenius/dify-ui/cn'
-import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSensitiveEntityLabel } from '@/app/components/datasets/documents/detail/hooks/use-sensitive-entity-label'
 import { resolveEntityConfig } from '@/app/components/datasets/documents/detail/utils/sensitive-entity-configs'
-import { getMaskedTaskFileEntities } from '@/service/knowledge/doc-masking-tasks'
 
 // MemPrivacy privacy_level (PL1-PL4) badge colors — kept identical to the
 // detection sidebar so masking results look consistent.
@@ -18,11 +16,13 @@ const PRIVACY_LEVEL_STYLES: Record<string, string> = {
   PL4: 'bg-red-50 text-red-700',
 }
 
-type UnifiedEntity = {
+export type UnifiedEntity = {
   key: string
   entity_text: string
   entity_type: string
   code?: string | null
+  start?: number
+  end?: number
   prob?: number | null
   source?: string | null
   privacy_level?: string | null
@@ -32,8 +32,9 @@ type UnifiedEntity = {
 }
 
 type MaskingEntitySidebarProps = {
-  datasetId: string
-  fileId: string | null
+  entities: UnifiedEntity[]
+  loading?: boolean
+  onEntityClick?: (ent: UnifiedEntity) => void
   className?: string
 }
 
@@ -58,44 +59,11 @@ const TYPE_PRIORITY = [
   '组织机构',
 ]
 
-const MaskingEntitySidebar: FC<MaskingEntitySidebarProps> = ({ datasetId, fileId, className }) => {
+const MaskingEntitySidebar: FC<MaskingEntitySidebarProps> = ({ entities, loading, onEntityClick, className }) => {
   const { t: tDataset } = useTranslation('dataset')
   const { t: tDocNs } = useTranslation('datasetDocuments')
   const entityLabel = useSensitiveEntityLabel()
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set())
-
-  const { data, isLoading: loading } = useQuery({
-    queryKey: ['doc-masking-file-entities', datasetId, fileId],
-    queryFn: () => getMaskedTaskFileEntities(datasetId, fileId as string),
-    enabled: !!fileId,
-  })
-
-  const entities = useMemo<UnifiedEntity[]>(() => {
-    if (!data)
-      return []
-    const text: UnifiedEntity[] = (data.text_entities || []).map((e: MaskedTextEntity, i) => ({
-      key: `t-${i}`,
-      entity_text: e.entity_text,
-      entity_type: e.entity_type,
-      code: e.code,
-      prob: e.prob,
-      source: e.source,
-      privacy_level: e.privacy_level,
-      kind: 'text' as const,
-      location: e.location,
-    }))
-    const image: UnifiedEntity[] = (data.image_entities || []).map((e: MaskedImageEntity, i) => ({
-      key: `i-${i}`,
-      entity_text: e.entity_text,
-      entity_type: e.entity_type,
-      code: e.code,
-      prob: e.prob,
-      source: e.source,
-      kind: 'image' as const,
-      image_index: e.image_index,
-    }))
-    return [...text, ...image]
-  }, [data])
 
   // Group by stable taxonomy code when present, falling back to the Chinese
   // type name — same bucketing rule as the detection sidebar.
@@ -253,9 +221,12 @@ const MaskingEntitySidebar: FC<MaskingEntitySidebarProps> = ({ datasetId, fileId
                   {!isCollapsed && (
                     <div className="flex flex-col border-t border-divider-subtle">
                       {list.map(ent => (
-                        <div
+                        <button
                           key={ent.key}
-                          className="group flex items-center gap-x-2 px-2.5 py-2 last:rounded-b-lg hover:bg-state-base-hover"
+                          type="button"
+                          className="group flex w-full cursor-pointer items-center gap-x-2 px-2.5 py-2 text-left last:rounded-b-lg hover:bg-state-base-hover"
+                          onClick={() => onEntityClick?.(ent)}
+                          title={tDocNs('docMasking.jumpToEntity')}
                         >
                           <span
                             className={cn(
@@ -294,7 +265,7 @@ const MaskingEntitySidebar: FC<MaskingEntitySidebarProps> = ({ datasetId, fileId
                               </span>
                             )}
                           </span>
-                        </div>
+                        </button>
                       ))}
                     </div>
                   )}

@@ -373,12 +373,6 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     return nonRunningIds.length > 0 && nonRunningIds.every(id => selectedTaskIds.has(id))
   }, [taskList, selectedTaskIds])
 
-  useQuery({
-    queryKey: ['detectionTaskDetail', datasetId, selectedTaskId],
-    queryFn: () => getDetectionTask(datasetId, selectedTaskId!),
-    enabled: !!selectedTaskId,
-  })
-
   // Auto-select: prefer the ?taskId= query passed when navigating from
   // the detection sidebar (查看详情), otherwise fall back to the first
   // task in the list.
@@ -655,6 +649,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     return { isEmbeddingCompleted, completedSegments, progressPercent }
   }, [taskDetail])
 
+  // Masking tasks use masking-specific status wording (脱敏中) while the
+  // detection categories keep the generic 进行中/解析中 labels.
+  const isMaskingCategory = appliedTaskKind === TASK_KIND_MASKING
+
   const statusBadge = (status: string) => {
     switch (status) {
       case 'completed':
@@ -685,11 +683,15 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         return (
           <span
             className="inline-flex items-center whitespace-nowrap"
-            title={t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' })}
+            title={isMaskingCategory
+              ? t('docMasking.statusRunning', { ns: 'datasetDocuments' })
+              : t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' })}
           >
             <span className="i-ri-loader-2-line size-4 animate-spin text-text-accent" />
             <span className="ml-2 text-xs text-text-accent">
-              {t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' })}
+              {isMaskingCategory
+                ? t('docMasking.statusRunning', { ns: 'datasetDocuments' })
+                : t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' })}
             </span>
           </span>
         )
@@ -747,7 +749,9 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       indexing: {
         icon: 'i-ri-loader-2-line animate-spin text-text-accent',
         text: 'text-text-accent',
-        label: t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' }),
+        label: isMaskingCategory
+          ? t('docMasking.statusMasking', { ns: 'datasetDocuments' })
+          : t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' }),
       },
       detecting: {
         icon: 'i-ri-loader-2-line animate-spin text-text-accent',

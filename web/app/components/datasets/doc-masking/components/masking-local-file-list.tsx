@@ -10,7 +10,6 @@ import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
 import { FileAppearanceTypeEnum } from '@/app/components/base/file-uploader/types'
-import { formatNumber } from '@/utils/format'
 import { formatTime } from '@/utils/time'
 
 type PaginationProps = {
@@ -48,30 +47,11 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / GB).toFixed(2)} GB`
 }
 
-function formatCharCount(count: number | null | undefined): string {
-  if (count == null || count <= 0)
-    return '-'
-  if (count < 1000)
-    return String(count)
-  return `${formatNumber((count / 1000).toFixed(1))}k`
-}
-
-export type LocalFileStage
-  = | 'pending'
-    | 'uploading'
-    | 'indexing'
-    | 'detecting'
-    | 'detected'
-    | 'failed'
-
-export type LocalFilePerStage = Record<string, LocalFileStage>
-
 type MaskingLocalFileListProps = {
   files: LocalFileInfo[]
   selectedPaths: string[]
   onSelectedPathsChange: (next: string[]) => void
   pagination: PaginationProps
-  fileStage?: LocalFilePerStage
   isDetecting: boolean
   onPreviewFile: (file: LocalFileInfo) => void
 }
@@ -81,7 +61,6 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   selectedPaths,
   onSelectedPathsChange,
   pagination,
-  fileStage = {},
   isDetecting,
   onPreviewFile,
 }) => {
@@ -119,48 +98,31 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   const isDocx = (file: LocalFileInfo) => file.extension?.toLowerCase() === 'docx'
 
   const renderStatus = (file: LocalFileInfo) => {
-    const stage = fileStage[file.absolute_path]
-    const hasDocId = !!file.document_id
-    if (stage === 'detected' || hasDocId || file.available) {
+    if (file.masked) {
       return (
         <span
           className="inline-flex items-center"
-          title={t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
+          title={t('docMasking.statusMasked', { ns: 'datasetDocuments' })}
         >
           <StatusDot status="success" className="mr-2" />
-          <span className="text-xs text-util-colors-green-green-600">
-            {t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
+          <span className="text-xs">
+            {t('docMasking.statusMasked', { ns: 'datasetDocuments' })}
           </span>
         </span>
       )
     }
-    if (stage === 'failed') {
+    if (file.masked_copy) {
       return (
         <span
           className="inline-flex items-center"
-          title={t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' })}
+          title={t('docMasking.statusMaskedCopy', { ns: 'datasetDocuments' })}
         >
-          <StatusDot status="error" className="mr-2" />
-          <span className="text-xs text-util-colors-red-red-600">
-            {t('sensitiveDetection.localFile.statusFailed', { ns: 'datasetDocuments' })}
-          </span>
-        </span>
-      )
-    }
-    if (stage === 'uploading' || stage === 'indexing' || stage === 'detecting') {
-      const label = stage === 'uploading'
-        ? t('sensitiveDetection.localFile.statusUploading', { ns: 'datasetDocuments' })
-        : stage === 'indexing'
-          ? t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' })
-          : t('sensitiveDetection.notReady', { ns: 'datasetDocuments' })
-      return (
-        <span
-          className="inline-flex items-center"
-          title={label}
-        >
-          <span className="i-ri-loader-2-line size-4 animate-spin text-text-accent" />
-          <span className="ml-2 text-xs text-text-accent">
-            {t('sensitiveDetection.localFile.statusInProgress', { ns: 'datasetDocuments' })}
+          <StatusDot
+            status="normal"
+            className="mr-2 border-util-colors-orange-orange-500 bg-util-colors-orange-orange-500 shadow-none"
+          />
+          <span className="text-xs">
+            {t('docMasking.statusMaskedCopy', { ns: 'datasetDocuments' })}
           </span>
         </span>
       )
@@ -186,7 +148,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
         allValues={allPaths}
         className={cn('relative h-0 grow overflow-x-auto')}
       >
-        <table className="w-full max-w-full min-w-[700px] border-collapse border-0 text-sm">
+        <table className="w-[1068px] min-w-[1068px] table-fixed border-collapse border-0 text-sm">
           <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
             <tr>
               <td className="w-12">
@@ -200,14 +162,11 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                   #
                 </div>
               </td>
-              <td>
+              <td className="w-[460px]">
                 {t('list.table.header.fileName', { ns: 'datasetDocuments' })}
               </td>
               <td className="w-24">
                 {t('sensitiveDetection.localFile.fileSize', { ns: 'datasetDocuments' })}
-              </td>
-              <td className="w-24">
-                {t('sensitiveDetection.localFile.columnCharCount', { ns: 'datasetDocuments' })}
               </td>
               <td className="w-32">
                 {t('sensitiveDetection.localFile.columnAvailable', { ns: 'datasetDocuments' })}
@@ -216,7 +175,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                 {t('sensitiveDetection.localFile.columnModTime', { ns: 'datasetDocuments' })}
               </td>
               <td className="w-32">
-                {t('sensitiveDetection.localFile.columnUploadTime', { ns: 'datasetDocuments' })}
+                {t('docMasking.columnMaskedTime', { ns: 'datasetDocuments' })}
               </td>
               <td className="w-20">
                 {t('list.table.header.action', { ns: 'datasetDocuments' })}
@@ -227,12 +186,24 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
             {visibleFiles.map((file, index) => {
               const isSelected = selectedPaths.includes(file.absolute_path)
               const canPreview = isDocx(file)
+              // Colour the whole row's text by masking status: masked source →
+              // green, masked copy → orange, everything else keeps defaults.
+              const rowTextColor = file.masked_copy
+                ? 'text-util-colors-orange-orange-600'
+                : file.masked
+                  ? 'text-util-colors-green-green-600'
+                  : ''
+              const cellTextColor = rowTextColor ? '' : 'text-text-tertiary'
               return (
                 <tr
                   key={file.absolute_path}
-                  className={`h-8 border-b border-divider-subtle hover:bg-background-default-hover ${canPreview ? 'cursor-pointer' : ''}`}
+                  className={cn(
+                    'h-8 border-b border-divider-subtle hover:bg-background-default-hover',
+                    canPreview ? 'cursor-pointer' : '',
+                    rowTextColor,
+                  )}
                 >
-                  <td className="text-left align-middle text-xs text-text-tertiary" onClick={e => e.stopPropagation()}>
+                  <td className={cn('text-left align-middle text-xs', cellTextColor)} onClick={e => e.stopPropagation()}>
                     <div className="flex items-center">
                       <Checkbox
                         checked={isSelected}
@@ -245,7 +216,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                   </td>
                   <td>
                     <div
-                      className="mr-6 flex max-w-[460px] items-center"
+                      className="mr-6 flex w-full min-w-0 items-center"
                       onClick={() => canPreview && onPreviewFile(file)}
                       title={file.absolute_path}
                     >
@@ -253,28 +224,25 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                         type={EXT_TO_FILE_TYPE[file.extension] ?? FileAppearanceTypeEnum.document}
                         size="sm"
                       />
-                      <span className={`grow truncate text-sm ${canPreview ? 'cursor-pointer hover:underline' : ''}`}>
+                      <span className={`min-w-0 grow truncate text-sm ${canPreview ? 'cursor-pointer hover:underline' : ''}`}>
                         {file.name}
                       </span>
                     </div>
                   </td>
-                  <td className="text-xs text-text-tertiary">
+                  <td className={cn('text-xs', cellTextColor)}>
                     {formatFileSize(file.size)}
-                  </td>
-                  <td className="text-xs text-text-tertiary">
-                    {formatCharCount(file.char_count)}
                   </td>
                   <td className="text-left">
                     {renderStatus(file)}
                   </td>
-                  <td className="text-xs text-text-tertiary">
+                  <td className={cn('text-xs', cellTextColor)}>
                     {file.mtime
                       ? formatTime({ date: file.mtime * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
                       : '-'}
                   </td>
-                  <td className="text-xs text-text-tertiary">
-                    {file.upload_time
-                      ? formatTime({ date: file.upload_time * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
+                  <td className={cn('text-xs', cellTextColor)}>
+                    {file.masked_at
+                      ? formatTime({ date: file.masked_at * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
                       : '-'}
                   </td>
                   <td>
