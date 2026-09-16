@@ -39,6 +39,9 @@ export type DocMaskingTask = {
   failed_files: number
   current_file_index: number
   current_file_name: string | null
+  // Paragraph masking progress of the current file (no upload/segments)
+  current_paragraph_index: number
+  current_paragraph_total: number
   started_at: string | null
   completed_at: string | null
   processing_started_at: string | null

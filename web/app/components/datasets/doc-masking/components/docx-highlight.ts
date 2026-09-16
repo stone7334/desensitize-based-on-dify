@@ -143,16 +143,69 @@ export type MaskEntityInput = {
   style: CSSProperties
 }
 
-const MASK_MARKER = '*****'
+/** Any run of consecutive mask stars (half-width and/or full-width). */
+const STAR_RUN_RE = /[*＊]+/g
+/** Legacy files were written with exactly five half-width stars per span. */
+const LEGACY_MARKER = '*****'
+
+type StarRun = { start: number, end: number }
+type Cluster = { start: number, end: number, anchor: MaskEntityInput }
+type ClusterRunMapping = { cluster: Cluster, run: StarRun }
+
+function findStarRuns(text: string): StarRun[] {
+  const runs: StarRun[] = []
+  for (const match of text.matchAll(STAR_RUN_RE))
+    runs.push({ start: match.index!, end: match.index! + match[0].length })
+  return runs
+}
 
 /**
- * Masked panel: colour the literal `*****` placeholders left by the masker.
- * Stored entities are pre-merge, while the masker wrote ONE marker per merged
- * (overlapping) span — so entities are first clustered by interval union and
- * cluster K maps to the K-th marker of that paragraph in document order.
- * When marker/cluster counts disagree (e.g. the document itself contains
- * `*****` text) the paragraph is left untouched and sidebar jumps keep
- * falling back to the paragraph pulse.
+ * Map each merged cluster to its mask star run for equal-length masking.
+ * Every cluster claims the NEAREST unused star run whose length equals the
+ * recorded merged-span length: the masker replaces each span with the same
+ * number of characters, so the star run sits at the recorded offsets (tabs
+ * or line-breaks rendered by docx-preview may shift them by a few chars,
+ * hence nearest instead of an exact match). Unclaimed runs are stars the
+ * document itself contained and stay uncoloured. Returns null when any
+ * cluster cannot be anchored, so the caller can leave the paragraph
+ * untouched rather than colour the wrong spot.
+ */
+function anchorStarRuns(clusters: Cluster[], starRuns: StarRun[]): ClusterRunMapping[] | null {
+  const claimed = new Set<number>()
+  const mappings: ClusterRunMapping[] = []
+  for (const cluster of clusters) {
+    const spanLength = cluster.end - cluster.start
+    let bestIndex = -1
+    let bestDistance = Number.POSITIVE_INFINITY
+    starRuns.forEach((run, index) => {
+      if (claimed.has(index) || run.end - run.start !== spanLength)
+        return
+      const distance = Math.abs(run.start - cluster.start)
+      if (distance < bestDistance) {
+        bestDistance = distance
+        bestIndex = index
+      }
+    })
+    if (bestIndex === -1)
+      return null
+    claimed.add(bestIndex)
+    mappings.push({ cluster, run: starRuns[bestIndex]! })
+  }
+  return mappings
+}
+
+/**
+ * Masked panel: colour the star placeholders left by the masker.
+ * Stored entities are pre-merge, while the masker wrote ONE star run per
+ * merged (overlapping/adjacent) span — entities are first clustered by
+ * interval union and each cluster is mapped to a star run:
+ * - equal-length masking (current): anchor by the recorded offsets plus an
+ *   exact star-run length check (see ``anchorStarRuns``);
+ * - legacy fixed-marker files (five half-width stars per span): map cluster
+ *   K to the K-th run in document order, only when counts match.
+ * When the mapping is ambiguous (e.g. the document itself contains stars)
+ * the paragraph is left untouched and sidebar jumps keep falling back to
+ * the paragraph pulse.
  */
 export function applyDocxMaskHighlights(container: HTMLElement, entities: MaskEntityInput[]) {
   clearDocxHighlights(container)
@@ -169,37 +222,47 @@ export function applyDocxMaskHighlights(container: HTMLElement, entities: MaskEn
     const paragraph = paragraphs[paragraphIndex] as HTMLElement | undefined
     if (!paragraph)
       continue
-    const clusters: MaskEntityInput[][] = []
+    const clusters: Cluster[] = []
     for (const ent of [...list].sort((a, b) => a.start - b.start)) {
       const last = clusters[clusters.length - 1]
-      const lastEnd = last ? Math.max(...last.map(e => e.end)) : -1
-      if (last && ent.start < lastEnd)
-        last.push(ent)
+      // Overlapping AND end-to-start-adjacent entities were merged into one
+      // mask run by the backend (start <= lastEnd), so mirror that exactly.
+      if (last && ent.start <= last.end)
+        last.end = Math.max(last.end, ent.end)
       else
-        clusters.push([ent])
+        clusters.push({ start: ent.start, end: ent.end, anchor: ent })
     }
     const { spans, full } = collectTextNodes(paragraph)
     if (!full)
       continue
-    const ranges: [number, number][] = []
-    let from = 0
-    for (;;) {
-      const idx = full.indexOf(MASK_MARKER, from)
-      if (idx === -1)
-        break
-      ranges.push([idx, idx + MASK_MARKER.length])
-      from = idx + MASK_MARKER.length
+    const starRuns = findStarRuns(full)
+    if (starRuns.length === 0)
+      continue
+
+    // Legacy fixed-width files: every run is exactly the five-half-width
+    // marker and length carries no span information, so ordinal mapping is
+    // the only option (and requires equal counts).
+    const isLegacy = starRuns.every(run => full.slice(run.start, run.end) === LEGACY_MARKER)
+    let mappings: ClusterRunMapping[] | null
+    if (isLegacy) {
+      mappings = starRuns.length === clusters.length
+        ? clusters.map((cluster, k) => ({ cluster, run: starRuns[k]! }))
+        : null
     }
-    if (ranges.length !== clusters.length)
+    else {
+      mappings = anchorStarRuns(clusters, starRuns)
+    }
+    if (!mappings)
       continue
     // Wrap in DESCENDING order: wrapRange splits text nodes, which would
-    // invalidate the collected offsets of later ranges — descending keeps
-    // every not-yet-wrapped range's offsets valid.
-    for (let k = ranges.length - 1; k >= 0; k--) {
-      const cluster = clusters[k]!
-      const [ms, me] = ranges[k]!
-      const anchor = cluster[0]!
-      wrapRange(spans, ms, me, { uid: anchor.uid, text: MASK_MARKER, style: anchor.style })
+    // invalidate the collected offsets of later runs — descending keeps
+    // every not-yet-wrapped run's offsets valid.
+    for (const { cluster, run } of [...mappings].sort((a, b) => b.run.start - a.run.start)) {
+      wrapRange(spans, run.start, run.end, {
+        uid: cluster.anchor.uid,
+        text: full.slice(run.start, run.end),
+        style: cluster.anchor.style,
+      })
     }
   }
 }

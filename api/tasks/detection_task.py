@@ -25,8 +25,9 @@ import mimetypes
 import os
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
+
+from libs.datetime_utils import beijing_now
 
 # Ensure the api directory is in sys.path for Celery Worker
 _api_dir = os.path.normcase(os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -255,7 +256,7 @@ def _detect_segments_and_update_progress(
             _preloaded_apply_segment_token_usage(seg, mode, metadata)
             # 方案 A：每轮推理后写快照（抗坑1：首推理时同时写 processing_started_at）
             if call_tokens > 0:
-                now = datetime.utcnow()
+                now = beijing_now()
                 # processing_started_at 只在第一次真正拿到 tokens 时写入 (抗坑 1)
                 stmt = DetectionTask.__table__.update().where(DetectionTask.id == task_id)
                 values_update = {
@@ -570,7 +571,7 @@ def _mark_task_failed_globally(task_id: str, error: Exception):
         logger.exception("Session rollback failed while failing task %s", task_id)
 
     try:
-        now = datetime.utcnow()
+        now = beijing_now()
         db.session.execute(
             DetectionTaskFile.__table__.update()
             .where(
@@ -1024,7 +1025,7 @@ def _run_detection_task_impl(self, task_id: str):
                 .values(
                     document_id=doc_id,
                     status=TaskFileStatus.INDEXING,
-                    uploaded_at=datetime.utcnow(),
+                    uploaded_at=beijing_now(),
                 )
             )
             db.session.commit()
@@ -1152,7 +1153,7 @@ def _run_detection_task_impl(self, task_id: str):
             )
             backfill_char_count = segments_char_total if segments_char_total > 0 else None
 
-            detection_started_at = datetime.utcnow()
+            detection_started_at = beijing_now()
             db.session.execute(
                 DetectionTaskFile.__table__.update()
                 .where(DetectionTaskFile.id == task_file.id)
@@ -1198,7 +1199,7 @@ def _run_detection_task_impl(self, task_id: str):
                 # Model backend is down/unauthorized: fail the current
                 # file, mark the whole task FAILED and stop.  Remaining
                 # files keep their status so a later re-run can resume.
-                aborted_at = datetime.utcnow()
+                aborted_at = beijing_now()
                 total_file_tokens = (
                     db.session.scalar(
                         select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
@@ -1267,7 +1268,7 @@ def _run_detection_task_impl(self, task_id: str):
                 )
                 return
 
-            detected_at = datetime.utcnow()
+            detected_at = beijing_now()
             # Final-pass backfill for char_count / file_size.  In the
             # resume-from-DETECTING path we skip Stage 2 entirely, so
             # the INDEXING->DETECTING transition never runs.  Compute
@@ -1453,7 +1454,7 @@ def _run_detection_task_impl(self, task_id: str):
                     DetectionTaskFile.completed_at.isnot(None),
                 )
             )
-            or datetime.utcnow()
+            or beijing_now()
         )
 
         final_status = TaskStatus.COMPLETED if total_updated > 0 else TaskStatus.FAILED
@@ -1605,7 +1606,7 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
     )
     if not task_file or not task_file.document_id:
         logger.error("Document detection task %s has no linked document file row", task_id)
-        now = datetime.utcnow()
+        now = beijing_now()
         db.session.execute(
             DetectionTask.__table__.update()
             .where(DetectionTask.id == task_id)
@@ -1628,7 +1629,7 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
     document = db.session.get(Document, document_id)
     if not document:
         logger.error("Document %s not found for task %s", document_id, task_id)
-        now = datetime.utcnow()
+        now = beijing_now()
         db.session.execute(
             DetectionTaskFile.__table__.update()
             .where(DetectionTaskFile.id == task_file.id)
@@ -1666,7 +1667,7 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
             _preloaded_ensure_raner_available()
     except ValueError as e:
         logger.exception("Model not available for document detection task %s", task_id)
-        now = datetime.utcnow()
+        now = beijing_now()
         db.session.execute(
             DetectionTaskFile.__table__.update()
             .where(DetectionTaskFile.id == task_file.id)
@@ -1690,7 +1691,7 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
         return
     except ScopeContextError as e:
         logger.exception("Detection taxonomy unavailable for task %s", task_id)
-        now = datetime.utcnow()
+        now = beijing_now()
         db.session.execute(
             DetectionTaskFile.__table__.update()
             .where(DetectionTaskFile.id == task_file.id)
@@ -1725,7 +1726,7 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
     strip_usage_keys = (mode, "image") if image_enabled else (mode,)
 
     # ---- Mark task/file as actively detecting ----
-    started_at = datetime.utcnow()
+    started_at = beijing_now()
     db.session.execute(
         DetectionTaskFile.__table__.update()
         .where(DetectionTaskFile.id == task_file.id)
@@ -1782,7 +1783,7 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
         )
     except ModelUnavailableError as e:
         logger.exception("Document detection task %s aborted: model unavailable", task_id)
-        aborted_at = datetime.utcnow()
+        aborted_at = beijing_now()
         db.session.execute(
             DetectionTaskFile.__table__.update()
             .where(DetectionTaskFile.id == task_file.id)
@@ -1813,7 +1814,7 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
         db.session.commit()
         return
 
-    finished_at = datetime.utcnow()
+    finished_at = beijing_now()
 
     # Backfill char_count from segment contents (exactly what is sent to
     # the model), mirroring the batch pipeline's final-pass backfill.

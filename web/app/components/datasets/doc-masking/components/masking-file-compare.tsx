@@ -134,8 +134,8 @@ const DocxPreview: FC<{
     applyDocxHighlights(container, highlightEntities ?? [])
   }, [docRendered, highlightEntities, mode])
 
-  // Masked panel: colour the `*****` placeholders (mapped back to their
-  // source entities) after render.
+  // Masked panel: colour the equal-length star placeholders (mapped back to
+  // their source entities) after render.
   useEffect(() => {
     const container = containerRef.current
     if (!container || !docRendered || mode !== 'masked')
@@ -145,7 +145,7 @@ const DocxPreview: FC<{
 
   // Sidebar click → scroll the target into view and pulse it.  In the
   // original panel a text entity jumps to its highlight span; in the masked
-  // panel it jumps to the coloured `*****` placeholder when one was matched,
+  // panel it jumps to the coloured star placeholder when one was matched,
   // falling back to the recorded paragraph otherwise.  Image entities jump
   // to the image element in both panels.
   useEffect(() => {
@@ -398,8 +398,9 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
   const leftPreviewRef = useRef<HTMLDivElement>(null)
   const rightPreviewRef = useRef<HTMLDivElement>(null)
 
-  // Masked-panel input: colour the `*****` placeholders.  Cluster-overlap is
-  // handled inside applyDocxMaskHighlights; pass the raw recorded spans.
+  // Masked-panel input: colour the star placeholders.  Cluster-overlap and
+  // star-run anchoring are handled inside applyDocxMaskHighlights; pass the
+  // raw recorded spans.
   const maskedHighlightEntities = useMemo<MaskEntityInput[]>(() => entities
     .filter(e =>
       e.kind === 'text'

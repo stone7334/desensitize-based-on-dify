@@ -102,6 +102,8 @@ def _serialize_task(task: DocMaskingTask, include_files: bool = False, files: li
             "failed_files": task.failed_files,
             "current_file_index": task.current_file_index,
             "current_file_name": task.current_file_name,
+            "current_paragraph_index": task.current_paragraph_index,
+            "current_paragraph_total": task.current_paragraph_total,
             "started_at": task.started_at.isoformat() if task.started_at else None,
             "completed_at": task.completed_at.isoformat() if task.completed_at else None,
             "processing_started_at": (
@@ -529,6 +531,8 @@ class DocMaskingTaskRunApi(Resource):
                 status=DocMaskingTaskStatus.RUNNING,
                 current_file_index=0,
                 current_file_name=None,
+                current_paragraph_index=0,
+                current_paragraph_total=0,
                 completed_files=completed_count,
                 failed_files=failed_count,
                 completed_at=None,

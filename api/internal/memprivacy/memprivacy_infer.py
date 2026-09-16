@@ -64,8 +64,9 @@ import json
 import logging
 import operator
 import re
-from datetime import datetime
 from typing import Any
+
+from libs.datetime_utils import beijing_now
 
 try:
     import json_repair
@@ -683,7 +684,7 @@ def apply_segment_token_usage(seg: Any, mode: str, metadata: dict | None) -> Non
         "context_size": context_size,
         "latency": float(metadata.get("latency", 0) or 0),
         "truncated": bool(context_size and total_tokens >= context_size - _TRUNCATION_MARGIN_TOKENS),
-        "detected_at": datetime.utcnow().isoformat(),
+        "detected_at": beijing_now().isoformat(),
     }
     seg.detection_token_usage = usage_map
 
@@ -733,6 +734,6 @@ def record_failed_segment_usage(seg, mode, error, latency: float = 0.0) -> None:
         "truncated": True,
         "failed": True,
         "error": message[:200],
-        "detected_at": datetime.utcnow().isoformat(),
+        "detected_at": beijing_now().isoformat(),
     }
     seg.detection_token_usage = usage_map

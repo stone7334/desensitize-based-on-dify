@@ -258,6 +258,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     data: localRes,
     isFetching: isLocalFetching,
     error: localBrowseQueryError,
+    refetch: refetchLocalBrowse,
   } = useQuery({
     queryKey: ['localBrowse', datasetId, currentPath, localCurrPage, localLimit],
     queryFn: () => browseLocalDirectory(datasetId, {
@@ -267,6 +268,9 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     }),
     retry: false,
     placeholderData: keepPreviousData,
+    // 全局 staleTime 是 5 分钟，目录内容会随时变化（新建/删除文件），
+    // 这里必须始终视为过期：重进目录/切回页面时后台重新拉取。
+    staleTime: 0,
   })
 
   // Tree root: drive folders from the same root-level browse call
@@ -274,7 +278,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     queryKey: ['localBrowseRoot', datasetId],
     queryFn: () => browseLocalDirectory(datasetId, { path: '', page: 1, limit: 200 }),
     retry: false,
-    staleTime: 30_000,
+    staleTime: 0,
   })
 
   const rootFolders = rootBrowseRes?.folders ?? []
@@ -470,6 +474,18 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
         {/* Right panel: file list */}
         <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-divider-deep bg-components-panel-bg">
           <div className="flex h-full min-h-0 flex-col px-3 py-3">
+            <div className="mb-1 flex shrink-0 items-center justify-end">
+              <button
+                type="button"
+                aria-label={t('docMasking.refresh', { ns: 'datasetDocuments' })}
+                title={t('docMasking.refresh', { ns: 'datasetDocuments' })}
+                disabled={isLocalFetching}
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border-none p-1 text-text-tertiary hover:bg-state-base-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => refetchLocalBrowse()}
+              >
+                <span className={`i-ri-refresh-line inline-block size-4 align-middle ${isLocalFetching ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
             {isEmptyFolder
               ? (
                   <div className="flex h-full items-center justify-center text-sm text-text-tertiary">

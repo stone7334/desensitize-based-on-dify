@@ -17,11 +17,40 @@ class _NowFunction(Protocol):
 _now_func: _NowFunction = datetime.datetime.now
 
 
+# Project-wide business timezone: Beijing time (UTC+8, fixed offset —
+# mainland China has no DST). This deployment is a domestic-only project
+# and stores/display naive Beijing wall-clock time everywhere.
+BEIJING_TZ = datetime.timezone(datetime.timedelta(hours=8))
+
+
 def naive_utc_now() -> datetime.datetime:
     """Return a naive datetime object (without timezone information)
     representing current UTC time.
     """
     return _now_func(datetime.UTC).replace(tzinfo=None)
+
+
+def beijing_now() -> datetime.datetime:
+    """Return current Beijing time as a naive datetime (UTC+8, no tzinfo).
+
+    This is THE single time source for all business timestamps in this
+    project: write it to the DB, put it into API responses (``isoformat()``),
+    use it for comparisons. Do NOT use ``datetime.utcnow()`` in business
+    code.
+    """
+    return _now_func(BEIJING_TZ).replace(tzinfo=None)
+
+
+def beijing_to_timestamp(dt: datetime.datetime) -> float:
+    """Convert a naive Beijing datetime (the project storage convention)
+    to a POSIX timestamp, regardless of the OS/container timezone.
+
+    Naive inputs are assumed to be Beijing wall-clock time; aware inputs
+    are converted normally.
+    """
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=BEIJING_TZ)
+    return dt.timestamp()
 
 
 def ensure_naive_utc(dt: datetime.datetime) -> datetime.datetime:

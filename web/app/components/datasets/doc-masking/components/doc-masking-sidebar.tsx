@@ -93,6 +93,11 @@ const DocMaskingSidebar: FC<DocMaskingSidebarProps> = ({
   const progressPercent = totalFiles > 0
     ? Math.round((currentFileIndex / totalFiles) * 100)
     : 0
+  const paragraphIndex = task?.current_paragraph_index ?? 0
+  const paragraphTotal = task?.current_paragraph_total ?? 0
+  const paragraphPercent = paragraphTotal > 0
+    ? Math.round((paragraphIndex / paragraphTotal) * 100)
+    : 0
 
   return (
     <div className={`flex h-full min-h-0 w-[320px] shrink-0 flex-col gap-y-3 overflow-hidden pr-2 ${className || ''}`}>
@@ -137,6 +142,28 @@ const DocMaskingSidebar: FC<DocMaskingSidebarProps> = ({
                 <div
                   className="h-full rounded-full bg-util-colors-blue-blue-500 transition-all duration-300"
                   style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Paragraph masking progress within the current file (running only) */}
+          {isTaskRunning && (
+            <div className="mb-3">
+              <div className="flex items-center justify-between text-xs text-text-tertiary">
+                <span>
+                  {t('docMasking.progressParagraph', { ns: 'datasetDocuments' })}
+                  :
+                  {' '}
+                  {paragraphIndex}
+                  /
+                  {paragraphTotal}
+                </span>
+              </div>
+              <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
+                <div
+                  className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
+                  style={{ width: `${paragraphPercent}%` }}
                 />
               </div>
             </div>

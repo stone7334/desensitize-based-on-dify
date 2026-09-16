@@ -64,8 +64,10 @@ const adaptMaskingTask = (m: DocMaskingTask): DetectionTask => ({
   failed_files: m.failed_files,
   current_file_index: m.current_file_index,
   current_file_name: m.current_file_name,
-  current_chunk_index: 0,
-  current_chunk_total: 0,
+  // Masking has no chunks/segments — its third progress bar is paragraph
+  // masking progress within the current file.
+  current_chunk_index: m.current_paragraph_index,
+  current_chunk_total: m.current_paragraph_total,
   current_file_indexing_status: null,
   current_file_completed_segments: 0,
   current_file_total_segments: 0,
@@ -1231,42 +1233,46 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           />
                         </div>
                       </div>
+                      {Number(taskDetail.kind) !== TASK_KIND_MASKING && (
+                        <div>
+                          <div className="flex items-center justify-between text-xs text-text-tertiary">
+                            <span>
+                              {t('sensitiveDetection.progressEmbedding', { ns: 'datasetDocuments' })}
+                              {' '}
+                              {!embeddingProgress.isEmbeddingCompleted && taskDetail?.current_file_indexing_status
+                                ? (
+                                    <span className="text-text-accent">
+                                      (
+                                      {getIndexingStatusLabel(t, taskDetail.current_file_indexing_status)}
+                                      )
+                                    </span>
+                                  )
+                                : null}
+                              :
+                              {' '}
+                              {embeddingProgress.completedSegments}
+                              /
+                              {taskDetail?.current_file_total_segments ?? 0}
+                            </span>
+                            <span>
+                              {embeddingProgress.progressPercent}
+                              %
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/20">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${embeddingProgress.isEmbeddingCompleted ? 'bg-util-colors-green-green-500' : 'bg-util-colors-orange-orange-500'}`}
+                              style={{ width: `${embeddingProgress.progressPercent}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
                       <div>
                         <div className="flex items-center justify-between text-xs text-text-tertiary">
                           <span>
-                            {t('sensitiveDetection.progressEmbedding', { ns: 'datasetDocuments' })}
-                            {' '}
-                            {!embeddingProgress.isEmbeddingCompleted && taskDetail?.current_file_indexing_status
-                              ? (
-                                  <span className="text-text-accent">
-                                    (
-                                    {getIndexingStatusLabel(t, taskDetail.current_file_indexing_status)}
-                                    )
-                                  </span>
-                                )
-                              : null}
-                            :
-                            {' '}
-                            {embeddingProgress.completedSegments}
-                            /
-                            {taskDetail?.current_file_total_segments ?? 0}
-                          </span>
-                          <span>
-                            {embeddingProgress.progressPercent}
-                            %
-                          </span>
-                        </div>
-                        <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/20">
-                          <div
-                            className={`h-full rounded-full transition-all duration-300 ${embeddingProgress.isEmbeddingCompleted ? 'bg-util-colors-green-green-500' : 'bg-util-colors-orange-orange-500'}`}
-                            style={{ width: `${embeddingProgress.progressPercent}%` }}
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-between text-xs text-text-tertiary">
-                          <span>
-                            {t('sensitiveDetection.progressChunk', { ns: 'datasetDocuments' })}
+                            {Number(taskDetail.kind) === TASK_KIND_MASKING
+                              ? t('docMasking.progressParagraph', { ns: 'datasetDocuments' })
+                              : t('sensitiveDetection.progressChunk', { ns: 'datasetDocuments' })}
                             :
                             {' '}
                             {taskDetail.current_chunk_index}

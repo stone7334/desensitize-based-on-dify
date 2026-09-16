@@ -2,10 +2,11 @@
 
 Standalone masking pipeline (批量文档脱敏): for every selected local
 ``.docx`` file the worker writes a masked copy next to the original
-(``<原名>_脱敏_<时间戳>.docx``) — detected text is replaced with
-``*****`` and embedded images are burned with the configured mask mode
-(black blocks or colored highlight frames, mirroring the image
-burn-in settings).  The original file is never modified.
+(``<原名>_脱敏_<时间戳>.docx``) — detected text is replaced with an
+equal-length star mask (one full/half-width star per original char) and
+embedded images are burned with the configured mask mode (black blocks
+or colored highlight frames, mirroring the image burn-in settings).
+The original file is never modified.
 
 Two tables:
 - ``datasets_doc_masking_tasks``: one row per masking task, scoped by
@@ -100,6 +101,16 @@ class DocMaskingTask(TypeBase):
     failed_files: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     current_file_index: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     current_file_name: Mapped[str | None] = mapped_column(sa.String(500), nullable=True, default=None)
+    # Per-file paragraph masking progress of the CURRENT file (body + table
+    # paragraphs, same enumeration as the masker). Unlike the detection
+    # pipeline there is no upload/segment stage, so the third UI progress
+    # bar is driven by these paragraph counters instead.
+    current_paragraph_index: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
+    current_paragraph_total: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
+    )
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     processing_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
@@ -158,8 +169,8 @@ class DocMaskingTaskFile(TypeBase):
     # (``<原名>_脱敏_<yyyyMMdd_HHmmss>.docx``).
     output_path: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     output_file_name: Mapped[str | None] = mapped_column(sa.String(500), nullable=True, default=None)
-    # Statistics: detected text entities replaced with "*****" and embedded
-    # images burned with the configured mask mode.
+    # Statistics: detected text entities replaced with an equal-length
+    # star mask and embedded images burned with the configured mask mode.
     text_entities_count: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
     )

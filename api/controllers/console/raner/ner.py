@@ -5,7 +5,6 @@ import operator
 import os
 import re
 import time
-from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -44,6 +43,7 @@ from internal.qwen_vl.qwen_vl_infer import (
     get_detection_prompt_files,
     save_detection_prompt_file,
 )
+from libs.datetime_utils import beijing_now, beijing_to_timestamp
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import Document, DocumentSegment
 from models.doc_masking_task import DocMaskingTaskFile
@@ -805,7 +805,7 @@ def _run_image_detection(seg: DocumentSegment, tenant_id: str, *, mode: str = "1
         "engine": source_key,
         "latency": round(time.perf_counter() - started, 3),
         "entity_count": len(existing[source_key]),
-        "detected_at": datetime.utcnow().isoformat() + "Z",
+        "detected_at": beijing_now().isoformat(),
     }
     seg.detection_token_usage = usage
 
@@ -1150,7 +1150,7 @@ class CodeDictionaryApi(Resource):
 
         if existing:
             existing.code_name = code_name
-            existing.updated_at = datetime.utcnow()
+            existing.updated_at = beijing_now()
         else:
             new_entry = CodeDictionary(
                 code_type=code_type,
@@ -2589,7 +2589,7 @@ class LocalFileBrowseApi(Resource):
                     f = path_to_file.get(row.local_file_path)
                     if f is not None:
                         f["document_id"] = row.id
-                        f["upload_time"] = row.created_at.timestamp() if row.created_at else None
+                        f["upload_time"] = beijing_to_timestamp(row.created_at) if row.created_at else None
                         f["char_count"] = row.word_count if row.word_count is not None else None
                         f["available"] = row.enabled
             except Exception:
@@ -2621,13 +2621,13 @@ class LocalFileBrowseApi(Resource):
                     if src is not None:
                         src["masked"] = True
                         if row.masked_at:
-                            src["masked_at"] = row.masked_at.timestamp()
+                            src["masked_at"] = beijing_to_timestamp(row.masked_at)
                     if row.output_path:
                         out = path_to_masking_file.get(norm(row.output_path))
                         if out is not None:
                             out["masked_copy"] = True
                             if row.masked_at:
-                                out["masked_at"] = row.masked_at.timestamp()
+                                out["masked_at"] = beijing_to_timestamp(row.masked_at)
             except Exception:
                 logger.exception("Failed to query doc masking task files")
 

@@ -2,8 +2,8 @@
 
 Executes a :class:`~models.doc_masking_task.DocMaskingTask`: for every
 task file the worker masks the local docx into a timestamped copy next
-to the original (text → ``*****``, embedded images → burned with the
-configured mask mode) and updates progress in both
+to the original (text → equal-length full/half-width star mask, embedded
+images → burned with the configured mask mode) and updates progress in both
 ``datasets_doc_masking_tasks`` and ``datasets_doc_masking_task_files``.
 
 Structure mirrors ``tasks/detection_task.py`` (safety net, interrupt
@@ -12,13 +12,13 @@ itself is masking-specific: there is no upload/index stage.
 """
 
 import logging
-from datetime import datetime
 
 from celery import shared_task
 from celery.exceptions import Retry
 from sqlalchemy import func, select
 
 from extensions.ext_database import db
+from libs.datetime_utils import beijing_now
 from models.dataset import Dataset
 from models.doc_masking_task import (
     DocMaskingTask,
@@ -37,7 +37,7 @@ def _mark_task_failed_globally(task_id: str, exc: Exception) -> None:
         db.session.execute(
             DocMaskingTask.__table__.update()
             .where(DocMaskingTask.id == task_id, DocMaskingTask.status == DocMaskingTaskStatus.RUNNING)
-            .values(status=DocMaskingTaskStatus.FAILED, completed_at=datetime.utcnow())
+            .values(status=DocMaskingTaskStatus.FAILED, completed_at=beijing_now())
         )
         db.session.execute(
             DocMaskingTaskFile.__table__.update()
@@ -114,9 +114,11 @@ def _run_doc_masking_task_impl(self, task_id: str):
             "status": DocMaskingTaskStatus.RUNNING,
             "current_file_index": 0,
             "current_file_name": None,
+            "current_paragraph_index": 0,
+            "current_paragraph_total": 0,
             "completed_files": completed_count,
             "failed_files": failed_count,
-            "processing_started_at": datetime.utcnow(),
+            "processing_started_at": beijing_now(),
         }
         db.session.execute(DocMaskingTask.__table__.update().where(DocMaskingTask.id == task_id).values(**task_update))
         db.session.commit()
@@ -225,10 +227,40 @@ def _run_doc_masking_task_impl(self, task_id: str):
             .values(
                 status=DocMaskingTaskFileStatus.MASKING,
                 error_message=None,
-                started_at=task_file.started_at or datetime.utcnow(),
+                started_at=task_file.started_at or beijing_now(),
             )
         )
+        db.session.execute(
+            DocMaskingTask.__table__.update()
+            .where(DocMaskingTask.id == task_id)
+            .values(current_paragraph_index=0, current_paragraph_total=0)
+        )
         db.session.commit()
+
+        # Paragraph progress callback fed by the masker. Persistence is
+        # throttled (first tick, then every >=5 percentage points, plus the
+        # final tick) to avoid a commit per paragraph, and any persistence
+        # error is swallowed: progress reporting must never fail masking.
+        last_paragraph_pct = -1
+
+        def report_paragraph_progress(processed: int, total: int) -> None:
+            nonlocal last_paragraph_pct
+            try:
+                db.session.execute(
+                    DocMaskingTask.__table__.update()
+                    .where(DocMaskingTask.id == task_id)
+                    .values(
+                        current_paragraph_index=processed,
+                        current_paragraph_total=total,
+                    )
+                )
+                pct = int(processed * 100 / total) if total else 0
+                if processed in (0, total) or pct >= last_paragraph_pct + 5:
+                    db.session.commit()
+                    last_paragraph_pct = pct
+            except Exception:
+                db.session.rollback()
+                logger.exception("Failed to persist paragraph progress for task %s", task_id)
 
         try:
             output_path = build_masked_output_path(task_file.file_path)
@@ -238,6 +270,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 tenant_id=tenant_id,
                 mode=mode,
                 scope_ctx=scope_ctx,
+                progress_cb=report_paragraph_progress,
             )
             output_name = output_path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
             db.session.execute(
@@ -256,8 +289,8 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     masked_text_entities=stats["text_entities"] or None,
                     masked_image_entities=stats["image_entities"] or None,
                     error_message=None,
-                    masked_at=datetime.utcnow(),
-                    completed_at=datetime.utcnow(),
+                    masked_at=beijing_now(),
+                    completed_at=beijing_now(),
                 )
             )
             total_updated += 1
@@ -269,7 +302,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 .values(
                     status=DocMaskingTaskFileStatus.FAILED,
                     error_message=str(e),
-                    completed_at=datetime.utcnow(),
+                    completed_at=beijing_now(),
                 )
             )
             total_failed += 1
@@ -319,7 +352,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
             completed_files=final_completed,
             failed_files=final_failed,
             current_file_name=None,
-            completed_at=datetime.utcnow(),
+            current_paragraph_index=0,
+            current_paragraph_total=0,
+            completed_at=beijing_now(),
         )
     )
     db.session.commit()

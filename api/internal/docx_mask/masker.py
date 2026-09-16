@@ -6,8 +6,9 @@ file on local disk — the original file is never modified:
 - Text (body paragraphs + tables, nested tables included): every text
   span detected by the same underlying engines used by sensitive
   detection (``internal.raner_local.raner_infer.get_all_sensitive_info``,
-  which dispatches RaNER+regex / MemPrivacy by mode) is replaced with
-  ``*****``.
+  which dispatches RaNER+regex / MemPrivacy by mode) is replaced with an
+  equal-length star mask — one star per original character, full-width
+  ``＊`` for CJK/full-width characters and half-width ``*`` otherwise.
 - Embedded images: each image part of the document body is analysed with
   the same image-detection engines used by sensitive detection
   (Qwen2-VL / PP-OCR fallback), then burned with the configured mask
@@ -22,7 +23,8 @@ low-level modules.
 
 import logging
 import os
-from datetime import datetime
+import unicodedata
+from collections.abc import Callable
 from typing import Any
 
 from docx import Document as DocxDocument
@@ -35,11 +37,33 @@ from internal.image_mask.burn_in import (
 )
 from internal.qwen_vl.qwen_vl_infer import detect_image_sensitive_entities
 from internal.raner_local.raner_infer import get_all_sensitive_info
+from libs.datetime_utils import beijing_now
 
 logger = logging.getLogger(__name__)
 
-# Replacement written over every detected text span.
-MASK_TEXT = "*****"
+# Mask characters: the full-width star keeps the visual width of CJK /
+# full-width characters; the half-width star is used for ASCII and other
+# narrow characters.
+_FULLWIDTH_MASK_CHAR = "＊"
+_HALFWIDTH_MASK_CHAR = "*"
+
+
+def _mask_for(original: str) -> str:
+    """Build the equal-length mask written over ``original``.
+
+    Each character is replaced by one star: full-width ``＊`` for
+    East-Asian wide/full-width characters (CJK ideographs, CJK
+    punctuation, full-width letters/digits, …) so the masked text keeps
+    roughly the original visual width, half-width ``*`` for everything
+    else. The result is always exactly ``len(original)`` characters, so
+    the masked document layout and the recorded char offsets stay stable.
+    """
+    return "".join(
+        _FULLWIDTH_MASK_CHAR
+        if unicodedata.east_asian_width(ch) in ("W", "F")
+        else _HALFWIDTH_MASK_CHAR
+        for ch in original
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -138,12 +162,14 @@ def _merge_spans(entities: list[dict], text: str) -> list[tuple[int, int]]:
 
 
 def _mask_paragraph(para: Paragraph, mode: str, tenant_id: str, scope_ctx) -> list[dict]:
-    """Replace every detected span of one paragraph with ``MASK_TEXT``.
+    """Replace every detected span of one paragraph with an equal-length mask.
 
     The detection is run on the concatenated run text (the same text the
     engines see), then spans are mapped back onto the runs — a span that
-    crosses run boundaries is blanked in every touched run with the
-    ``*****`` marker inserted into the first one.
+    crosses run boundaries has its covered characters blanked in every
+    touched run, with the span's mask (``_mask_for``) inserted into the
+    first one. The mask length equals the span length, so the total text
+    length is unchanged.
 
     Returns the detected (pre-merge) entity dicts so the caller can persist
     their type/offsets; the masking rewrite itself is unchanged.
@@ -164,9 +190,14 @@ def _mask_paragraph(para: Paragraph, mode: str, tenant_id: str, scope_ctx) -> li
         return entities
 
     run_spans = _run_offsets(runs)
-    # Replace spans in DESCENDING order so earlier spans' run-local
-    # offsets stay valid (each edit only shifts text after its position).
+    # Every mask is exactly as long as its span (no length shift), and
+    # spans are replaced in DESCENDING order anyway so earlier spans'
+    # run-local offsets stay valid while the runs are rewritten.
     for span_start, span_end in sorted(spans, reverse=True):
+        # Equal-length mask built from the span's ORIGINAL text (full-width
+        # star for wide chars, half-width otherwise); inserting it into the
+        # first touched run and blanking the rest keeps the run-text length.
+        mask_text = _mask_for(text[span_start:span_end])
         marker_written = False
         for run, (run_start, run_end) in zip(runs, run_spans):
             if run_end <= span_start or run_start >= span_end:
@@ -176,7 +207,7 @@ def _mask_paragraph(para: Paragraph, mode: str, tenant_id: str, scope_ctx) -> li
             local_end = min(span_end, run_end) - run_start
             original = run.text
             if not marker_written:
-                run.text = original[:local_start] + MASK_TEXT + original[local_end:]
+                run.text = original[:local_start] + mask_text + original[local_end:]
                 marker_written = True
             else:
                 run.text = original[:local_start] + original[local_end:]
@@ -184,7 +215,13 @@ def _mask_paragraph(para: Paragraph, mode: str, tenant_id: str, scope_ctx) -> li
     return entities
 
 
-def mask_document_text(doc, mode: str, tenant_id: str, scope_ctx) -> tuple[list[dict], int]:
+def mask_document_text(
+    doc,
+    mode: str,
+    tenant_id: str,
+    scope_ctx,
+    progress_cb: Callable[[int, int], None] | None = None,
+) -> tuple[list[dict], int]:
     """Mask all body/table text of an open python-docx document in place.
 
     Returns ``(text_entity_details, total_entity_count)`` where each detail
@@ -193,17 +230,31 @@ def mask_document_text(doc, mode: str, tenant_id: str, scope_ctx) -> tuple[list[
     ``paragraph_index`` and, for table cells, table/row/cell coordinates).
     ``total_entity_count`` keeps its original meaning (pre-merge count) and
     always equals ``len(text_entity_details)``.
+
+    ``progress_cb(processed, total)`` is optional: called once with
+    ``(0, total)`` before the loop (total is the body + table paragraph
+    count, including empty paragraphs) and after each attempted paragraph.
+    Callbacks must never raise (the caller is responsible for throttling
+    persistence); image masking is a separate phase and keeps the last
+    text-phase value.
     """
+    annotated_paragraphs = _iter_annotated_paragraphs(doc)
+    total_paragraphs = len(annotated_paragraphs)
+    if progress_cb is not None:
+        progress_cb(0, total_paragraphs)
+
     details: list[dict] = []
-    for para, paragraph_index, base_location in _iter_annotated_paragraphs(doc):
+    for index, (para, paragraph_index, base_location) in enumerate(annotated_paragraphs):
         try:
             entities = _mask_paragraph(para, mode, tenant_id, scope_ctx)
         except Exception:
             logger.exception("Failed to mask paragraph, skipping it")
-            continue
+            entities = []
         location = {**base_location, "paragraph_index": paragraph_index}
         for ent in entities:
             details.append({**ent, "kind": "text", "location": location})
+        if progress_cb is not None:
+            progress_cb(index + 1, total_paragraphs)
     return details, len(details)
 
 
@@ -332,7 +383,7 @@ def build_masked_output_path(file_path: str) -> str:
     """
     directory = os.path.dirname(file_path)
     stem = os.path.splitext(os.path.basename(file_path))[0]
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = beijing_now().strftime("%Y%m%d_%H%M%S")
     return os.path.join(directory, f"{stem}_脱敏_{timestamp}.docx")
 
 
@@ -342,12 +393,16 @@ def mask_docx_file(
     tenant_id: str,
     mode: str,
     scope_ctx=None,
+    progress_cb: Callable[[int, int], None] | None = None,
 ) -> dict:
     """Mask one docx file into a new copy next to the original.
 
     Never modifies ``file_path``.  Raises on fatal (whole-file) failures;
     per-paragraph / per-image failures are logged and skipped so one bad
     paragraph or image cannot abort the file.
+
+    ``progress_cb(processed, total)`` (optional) reports paragraph masking
+    progress for the text phase only — see ``mask_document_text``.
 
     Returns statistics and the detected-entity detail lists (for
     persistence / the future type sidebar):
@@ -356,7 +411,9 @@ def mask_docx_file(
     """
     doc = DocxDocument(file_path)
 
-    text_entity_details, text_entities = mask_document_text(doc, mode, tenant_id, scope_ctx)
+    text_entity_details, text_entities = mask_document_text(
+        doc, mode, tenant_id, scope_ctx, progress_cb=progress_cb
+    )
     image_entity_details, image_entities, images_masked = mask_document_images(doc, mode, tenant_id)
 
     doc.save(output_path)
