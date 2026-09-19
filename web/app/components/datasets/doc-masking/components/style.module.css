@@ -3,5 +3,7 @@
 .toggleSidebarIcon {
   @apply p-2 ml-2 border-[0.5px] border-components-button-secondary-border hover:border-components-button-secondary-border-hover
   rounded-lg bg-components-button-secondary-bg hover:bg-components-button-secondary-bg-hover cursor-pointer
-  shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px];
+  shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px]
+  disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-components-button-secondary-border
+  disabled:hover:bg-components-button-secondary-bg;
 }

@@ -12,6 +12,8 @@ type DocMaskingHeaderProps = {
   embeddingAvailable: boolean
   showSidebar: boolean
   onToggleSidebar: () => void
+  onRefresh: () => void
+  refreshing: boolean
 }
 
 const DocMaskingHeader: FC<DocMaskingHeaderProps> = ({
@@ -22,6 +24,8 @@ const DocMaskingHeader: FC<DocMaskingHeaderProps> = ({
   embeddingAvailable,
   showSidebar,
   onToggleSidebar,
+  onRefresh,
+  refreshing,
 }) => {
   const { t } = useTranslation()
 
@@ -57,6 +61,16 @@ const DocMaskingHeader: FC<DocMaskingHeaderProps> = ({
               </span>
             )}
           </Button>
+          <button
+            type="button"
+            aria-label={t('docMasking.refresh', { ns: 'datasetDocuments' })}
+            title={t('docMasking.refresh', { ns: 'datasetDocuments' })}
+            disabled={refreshing}
+            className={style.toggleSidebarIcon}
+            onClick={onRefresh}
+          >
+            <span className={`i-ri-refresh-line size-4 text-components-button-secondary-text ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
           <button
             type="button"
             aria-label={showSidebar ? t('operation.close', { ns: 'common' }) : t('operation.view', { ns: 'common' })}

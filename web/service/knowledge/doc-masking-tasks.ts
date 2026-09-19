@@ -191,7 +191,8 @@ export type MaskedImageEntity = {
   source?: string | null
   image_index: number
   image_part: string
-  image_bbox?: number[] | null
+  /** Flat [x1,y1,x2,y2] (Qwen2-VL) or four-point polygon [[x,y] × 4] (PP-OCR), 0–1000. */
+  image_bbox?: number[] | number[][] | null
   image_url?: string | null
 }
 

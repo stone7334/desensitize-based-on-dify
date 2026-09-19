@@ -112,7 +112,7 @@ const AppDetailNav = ({
     <div
       ref={sidebarRef}
       className={cn(
-        'flex shrink-0 flex-col border-r border-divider-burn bg-background-default-subtle transition-all',
+        'flex shrink-0 flex-col border-r border-divider-deep bg-background-default-subtle transition-all',
         expand ? 'w-[216px]' : 'w-14',
       )}
     >

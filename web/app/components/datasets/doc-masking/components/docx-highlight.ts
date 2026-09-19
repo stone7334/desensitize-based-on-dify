@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { bboxToAABB } from '@/app/components/base/image-gallery/bbox-utils'
 
 /**
  * DOM post-processing helpers for the docx-preview rendered documents in the
@@ -347,4 +348,172 @@ export function scrollAndPulse(el: Element) {
   el.scrollIntoView({ behavior: 'smooth', block: 'center' })
   el.classList.add('masking-jump-highlight')
   setTimeout(() => el.classList.remove('masking-jump-highlight'), 2500)
+}
+
+// ---------------------------------------------------------------------------
+// Image entity overlays — normalised 0–1000 bbox → absolutely-positioned
+// divs stacked on top of each embedded docx <img>.  Geometry is derived
+// from the <img>'s own rect (percentages of its parent wrapper), so every
+// box stays correctly placed across fit-to-width re-computations and
+// resizeObserver-driven panel width changes; overlays only need to be
+// (re)built when the image entity set itself changes (new file loaded).
+
+export const IMAGE_OVERLAY_ATTR = 'data-masking-image-overlay'
+/** Matches backend _BBOX_NORM (1000.0) — normalised image bbox space. */
+const NORM = 1000
+
+/**
+ * Backend bbox payloads come in two shapes depending on the detection
+ * engine:
+ *   - Qwen2-VL: flat axis-aligned [x1, y1, x2, y2]
+ *   - PP-OCR:   four-point polygon [[x,y] × 4] (OCR rows may be trapezoids)
+ * Both arrive in the same 0–1000 normalised space.
+ */
+export type ImageBboxInput = number[] | number[][]
+
+/** Axis-aligned rect in 0–1000 space, normalised from either bbox shape. */
+export type NormalizedBbox = { x1: number, y1: number, x2: number, y2: number }
+
+export function normalizeImageBbox(bbox: ImageBboxInput | null | undefined): NormalizedBbox | null {
+  // Single source of truth for the flat-vs-polygon discrimination — shared
+  // with the detection pages' BboxLayer / image preview.  It returns a
+  // plain tuple in both cases (polygon vertices → min/max AABB).  Runtime
+  // validation below covers the looser wire shape (number[]) we accept.
+  const aabb = bboxToAABB(
+    bbox as [number, number, number, number] | [number, number][] | null,
+  )
+  if (!aabb)
+    return null
+  const [rx1, ry1, rx2, ry2] = aabb
+  if (![rx1, ry1, rx2, ry2].every(Number.isFinite))
+    return null
+  if (!(rx2 > rx1 && ry2 > ry1))
+    return null
+  // Defensive: never highlight the whole image (VL occasionally returns the
+  // document-level frame instead of a field-level box).
+  if (rx1 <= 0 && ry1 <= 0 && rx2 >= NORM - 1 && ry2 >= NORM - 1)
+    return null
+  const clamp = (v: number) => Math.min(NORM, Math.max(0, v))
+  return { x1: clamp(rx1), y1: clamp(ry1), x2: clamp(rx2), y2: clamp(ry2) }
+}
+
+/**
+ * Embedded document images in visual order, restricted to body content.
+ * docx-preview also renders header/footer images inside the same rendered
+ * container (section > .docx-header/.docx-footer), but the backend's
+ * ``image_index`` covers body images only — counting header imgs would
+ * shift every index.  Fall back to every <img> if the expected structure
+ * is absent (defensive across docx-preview versions).
+ */
+export function getDocxImages(container: HTMLElement): HTMLImageElement[] {
+  const bodyImgs = container.querySelectorAll('.docx-wrapper section article img')
+  const nodes = bodyImgs.length ? bodyImgs : container.querySelectorAll('img')
+  return Array.from(nodes) as HTMLImageElement[]
+}
+
+/**
+ * Absolutely position a box over the given <img>.
+ *
+ * Percentages are resolved against the img's *parent* wrapper (the
+ * containing block), but they are computed from the img's own rect so
+ * the box stays correct even when the wrapper is wider/taller than the
+ * picture (centered images, block-level paragraphs).  All measurements
+ * come from getBoundingClientRect and are ratio-based, so the fit-to-width
+ * CSS zoom factor cancels out automatically.
+ */
+function positionEntityBox(el: HTMLElement, img: HTMLImageElement, box: NormalizedBbox): boolean {
+  const wrapper = img.parentElement
+  if (!wrapper)
+    return false
+  const ir = img.getBoundingClientRect()
+  const wr = wrapper.getBoundingClientRect()
+  if (!(wr.width > 0 && wr.height > 0))
+    return false
+  if (getComputedStyle(wrapper).position === 'static')
+    wrapper.style.position = 'relative'
+  const offsetX = (ir.left - wr.left) / wr.width * 100
+  const offsetY = (ir.top - wr.top) / wr.height * 100
+  const scaleX = ir.width / wr.width
+  const scaleY = ir.height / wr.height
+  el.style.left = `${offsetX + (box.x1 / NORM) * 100 * scaleX}%`
+  el.style.top = `${offsetY + (box.y1 / NORM) * 100 * scaleY}%`
+  el.style.width = `${((box.x2 - box.x1) / NORM) * 100 * scaleX}%`
+  el.style.height = `${((box.y2 - box.y1) / NORM) * 100 * scaleY}%`
+  return true
+}
+
+export type ImageHighlightInput = {
+  uid: string
+  image_index: number
+  image_bbox?: ImageBboxInput | null
+  style: CSSProperties
+}
+
+/**
+ * Stack a semi-transparent coloured overlay on every embedded docx image
+ * that has at least one valid-location image entity.  The panel must
+ * already be rendered (docx-preview DOM present) when this runs — call it
+ * from a `useEffect` gated on `docRendered`.
+ */
+export function applyDocxImageOverlays(container: HTMLElement, imageEntities: ImageHighlightInput[]) {
+  // Remove any overlays left behind from the previous render.
+  clearDocxImageOverlays(container)
+  if (!imageEntities.length)
+    return
+  const images = getDocxImages(container)
+  for (const ent of imageEntities) {
+    if (ent.image_index == null)
+      continue
+    const box = normalizeImageBbox(ent.image_bbox)
+    if (!box)
+      continue
+    const img = images[ent.image_index]
+    if (!img)
+      continue
+    const overlay = document.createElement('div')
+    overlay.setAttribute(IMAGE_OVERLAY_ATTR, ent.uid)
+    overlay.style.position = 'absolute'
+    overlay.style.boxSizing = 'border-box'
+    // Light coloured fill with a matching border — matches the text-entity
+    // highlight palette so users recognise the same token on both panels.
+    const bg = (ent.style.background as string | undefined) ?? 'rgba(59, 130, 246, 0.22)'
+    const border = (ent.style.background as string | undefined) ?? 'rgba(59, 130, 246, 0.8)'
+    overlay.style.backgroundColor = bg
+    overlay.style.border = `1px solid ${border}`
+    overlay.style.borderRadius = '3px'
+    overlay.style.pointerEvents = 'none'
+    overlay.style.zIndex = '1'
+    if (!positionEntityBox(overlay, img, box))
+      continue
+    img.parentElement!.appendChild(overlay)
+  }
+}
+
+export function clearDocxImageOverlays(container: HTMLElement) {
+  container.querySelectorAll(`[${IMAGE_OVERLAY_ATTR}]`).forEach(el => el.remove())
+}
+
+/**
+ * Scroll a specific bbox of an embedded docx image into view and blink the
+ * highlighted region — the amber sibling of the text entity's
+ * ``masking-jump-highlight`` pulse (same 1.2s × 2 rhythm), used when the
+ * entity sidebar jumps to an image entity.
+ */
+export function imageBboxPulse(img: HTMLImageElement, bbox: ImageBboxInput | null | undefined) {
+  img.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  const box = normalizeImageBbox(bbox)
+  if (!box)
+    return
+  const pulse = document.createElement('div')
+  pulse.className = 'masking-image-jump-highlight'
+  pulse.style.position = 'absolute'
+  pulse.style.boxSizing = 'border-box'
+  pulse.style.borderRadius = '3px'
+  pulse.style.pointerEvents = 'none'
+  pulse.style.zIndex = '2'
+  if (!positionEntityBox(pulse, img, box))
+    return
+  img.parentElement!.appendChild(pulse)
+  // Matches the text pulse / connecting-line lifetime (2 × 1.2s + slack).
+  setTimeout(() => pulse.remove(), 2500)
 }

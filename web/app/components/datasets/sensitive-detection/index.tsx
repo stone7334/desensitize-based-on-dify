@@ -509,7 +509,7 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     return (
       <div
         ref={containerRef}
-        className={`flex h-full min-h-0 grow gap-1 ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
+        className={`flex h-full min-h-0 grow gap-1 rounded-xl bg-background-default-lighter pt-1 pr-2 pb-3 pl-2 ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
       >
         {/* Left panel: directory tree */}
         <div

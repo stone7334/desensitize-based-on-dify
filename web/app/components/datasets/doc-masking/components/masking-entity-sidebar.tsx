@@ -29,6 +29,11 @@ export type UnifiedEntity = {
   kind: 'text' | 'image'
   location?: MaskedTextEntity['location']
   image_index?: number
+  /**
+   * 0–1000 normalised location: flat [x1,y1,x2,y2] (Qwen2-VL) or a
+   * four-point polygon [[x,y] × 4] (PP-OCR).
+   */
+  image_bbox?: number[] | number[][] | null
 }
 
 type MaskingEntitySidebarProps = {

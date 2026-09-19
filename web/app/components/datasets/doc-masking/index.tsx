@@ -425,7 +425,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     return (
       <div
         ref={containerRef}
-        className={`flex h-full min-h-0 grow gap-1 ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
+        className={`flex h-full min-h-0 grow gap-1 rounded-xl bg-background-default-lighter pt-1 pr-2 pb-3 pl-2 ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
       >
         {/* Left panel: directory tree */}
         <div
@@ -474,18 +474,6 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
         {/* Right panel: file list */}
         <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-divider-deep bg-components-panel-bg">
           <div className="flex h-full min-h-0 flex-col px-3 py-3">
-            <div className="mb-1 flex shrink-0 items-center justify-end">
-              <button
-                type="button"
-                aria-label={t('docMasking.refresh', { ns: 'datasetDocuments' })}
-                title={t('docMasking.refresh', { ns: 'datasetDocuments' })}
-                disabled={isLocalFetching}
-                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border-none p-1 text-text-tertiary hover:bg-state-base-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
-                onClick={() => refetchLocalBrowse()}
-              >
-                <span className={`i-ri-refresh-line inline-block size-4 align-middle ${isLocalFetching ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
             {isEmptyFolder
               ? (
                   <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
@@ -524,6 +512,8 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
         embeddingAvailable={embeddingAvailable}
         showSidebar={showSidebar}
         onToggleSidebar={() => setShowSidebar(!showSidebar)}
+        onRefresh={() => refetchLocalBrowse()}
+        refreshing={isLocalFetching}
       />
       <div className="flex h-0 grow flex-row px-6 pt-4">
         <div className="flex min-h-0 min-w-0 grow flex-col pr-3">

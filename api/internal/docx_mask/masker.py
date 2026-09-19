@@ -28,6 +28,7 @@ from collections.abc import Callable
 from typing import Any
 
 from docx import Document as DocxDocument
+from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
@@ -215,47 +216,84 @@ def _mask_paragraph(para: Paragraph, mode: str, tenant_id: str, scope_ctx) -> li
     return entities
 
 
-def mask_document_text(
-    doc,
-    mode: str,
-    tenant_id: str,
-    scope_ctx,
-    progress_cb: Callable[[int, int], None] | None = None,
-) -> tuple[list[dict], int]:
-    """Mask all body/table text of an open python-docx document in place.
+def _paragraph_has_content(para: Paragraph) -> bool:
+    """True iff the paragraph carries any text or inline image content.
 
-    Returns ``(text_entity_details, total_entity_count)`` where each detail
-    is the engine entity (``entity_type`` / char offsets / prob / source …)
-    augmented with ``kind:"text"`` and a docx ``location`` (global
-    ``paragraph_index`` and, for table cells, table/row/cell coordinates).
-    ``total_entity_count`` keeps its original meaning (pre-merge count) and
-    always equals ``len(text_entity_details)``.
-
-    ``progress_cb(processed, total)`` is optional: called once with
-    ``(0, total)`` before the loop (total is the body + table paragraph
-    count, including empty paragraphs) and after each attempted paragraph.
-    Callbacks must never raise (the caller is responsible for throttling
-    persistence); image masking is a separate phase and keeps the last
-    text-phase value.
+    Used as the single source of truth for deciding whether a paragraph
+    counts toward the merged progress total.  One paragraph = one unit —
+    even when it has both text and an embedded image, it must NOT be
+    double-counted as two units.  Pure blank paragraphs (``.text`` empty
+    *and* no ``<w:drawing>``) are the only ones filtered out.
     """
-    annotated_paragraphs = _iter_annotated_paragraphs(doc)
-    total_paragraphs = len(annotated_paragraphs)
-    if progress_cb is not None:
-        progress_cb(0, total_paragraphs)
+    if para.text.strip() != "":
+        return True
+    # Images, charts and other inline objects live under ``<w:drawing>`` /
+    # legacy ``<w:pict>`` nodes — python-docx does not expose them via
+    # ``.text`` so we have to check the element tree.
+    part = para._element  # type: ignore[attr-defined]
+    return bool(part.findall(".//" + qn("w:drawing")) or part.findall(".//" + qn("w:pict")))
 
-    details: list[dict] = []
-    for index, (para, paragraph_index, base_location) in enumerate(annotated_paragraphs):
-        try:
-            entities = _mask_paragraph(para, mode, tenant_id, scope_ctx)
-        except Exception:
-            logger.exception("Failed to mask paragraph, skipping it")
-            entities = []
-        location = {**base_location, "paragraph_index": paragraph_index}
-        for ent in entities:
-            details.append({**ent, "kind": "text", "location": location})
-        if progress_cb is not None:
-            progress_cb(index + 1, total_paragraphs)
-    return details, len(details)
+
+def _paragraph_has_text(para: Paragraph) -> bool:
+    """True iff the paragraph has non-whitespace text runs.
+
+    Used only by the text-masking phase's internal work queue so we can
+    skip expensive model inference on paragraphs that only carry images.
+    Must NOT be used for progress counting — that always uses
+    ``_paragraph_has_content`` so a paragraph that has images but no
+    text still contributes exactly one unit to the merged total.
+    """
+    return para.text.strip() != ""
+
+
+# XML attribute names (Clark notation) for the two ways docx embeds images.
+# ``qn`` resolves modern prefixes through python-docx's own namespace
+# table; legacy VML is not registered there so its namespace URI is
+# written out literally.
+_R_EMBED_ATTR = qn("r:embed")
+_R_ID_ATTR = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+_A_BLIP_TAG = ".//" + qn("a:blip")
+_V_IMAGEDATA_TAG = ".//{urn:schemas-microsoft-com:vml}imagedata"
+
+
+def _paragraph_image_part_names(doc, para: Paragraph) -> list[str]:
+    """Return image-part names referenced by one paragraph, in document order.
+
+    Modern drawings embed images via ``<a:blip r:embed="rIdX">``; legacy
+    VML uses ``<v:imagedata r:id="rIdX">``.  Both are resolved through the
+    document part's relationships and filtered to image relationships.
+    Duplicate references within the same paragraph are collapsed.
+    """
+    element = para._element  # type: ignore[attr-defined]
+    rel_ids = [
+        *(node.get(_R_EMBED_ATTR) for node in element.findall(_A_BLIP_TAG)),
+        *(node.get(_R_ID_ATTR) for node in element.findall(_V_IMAGEDATA_TAG)),
+    ]
+    names: list[str] = []
+    for rel_id in rel_ids:
+        part = _resolve_image_part(doc, rel_id)
+        if part is None:
+            continue
+        name = str(part.partname)
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _resolve_image_part(doc, rel_id: str | None):
+    """Resolve an ``r:embed`` / ``r:id`` value to an image package part."""
+    if not rel_id:
+        return None
+    rel = doc.part.rels.get(rel_id)
+    if rel is None or rel.reltype not in _IMAGE_RELS:
+        return None
+    try:
+        part = rel.target_part
+    except (KeyError, AttributeError):
+        return None
+    if part is not None and part.blob:
+        return part
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +323,47 @@ def _document_image_parts(doc) -> list:
     return parts
 
 
+# Element tags for the two image embed shapes (the constants near
+# ``_paragraph_image_part_names`` are xpath strings, not bare tags).
+_BLIP_TAG = qn("a:blip")
+_VML_IMAGEDATA_TAG = "{urn:schemas-microsoft-com:vml}imagedata"
+# Legacy VML copies inside <mc:Fallback> are never rendered by docx-preview
+# (it renders the <mc:Choice> branch), so they must not consume an index.
+_MC_FALLBACK_TAG = (
+    "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+)
+
+
+def _document_image_part_order(doc) -> list[str]:
+    """Body image part names in visual (XML document) order, deduped.
+
+    This is the order the frontend ``image_index`` must index: docx-preview
+    emits ``<img>`` nodes in document order, while the package relationship
+    (.rels) order follows insertion history and can disagree.
+    """
+    names: list[str] = []
+    seen: set[str] = set()
+    for node in doc.element.body.iter():
+        if node.tag == _BLIP_TAG:
+            rel_id = node.get(_R_EMBED_ATTR)
+        elif node.tag == _VML_IMAGEDATA_TAG:
+            rel_id = node.get(_R_ID_ATTR)
+        else:
+            continue
+        if not rel_id:
+            continue
+        if any(ancestor.tag == _MC_FALLBACK_TAG for ancestor in node.iterancestors()):
+            continue
+        part = _resolve_image_part(doc, rel_id)
+        if part is None:
+            continue
+        name = str(part.partname)
+        if name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
 def _detect_image_entities(img_bytes: bytes, image_url: str, engine: str, mode: str, tenant_id: str) -> Any:
     """Run the same engine selection as the detection pipeline.
 
@@ -305,71 +384,200 @@ def _detect_image_entities(img_bytes: bytes, image_url: str, engine: str, mode: 
     return detect_image_sensitive_entities(img_bytes, image_url)
 
 
-def mask_document_images(doc, mode: str, tenant_id: str) -> tuple[list[dict], int, int]:
-    """Detect and burn every embedded body image of an open document.
-
-    The mask mode (black blocks vs colored highlight frames) follows the
-    global image burn-in setting, identical to the standalone image
-    masking feature.
-
-    Returns ``(image_entity_details, detected_image_entities,
-    images_masked)``. Each detail is the engine entity (``entity_type`` /
-    ``image_bbox`` 0-1000 / prob / source …) augmented with
-    ``kind:"image"``, the body-image ordinal ``image_index`` and the docx
-    part name ``image_part``. Details are captured as soon as detection
-    succeeds, independent of whether the later burn-in step succeeds.
-    """
-    from internal.image_mask.burn_in import burn_masked_image
-
-    parts = _document_image_parts(doc)
-    if not parts:
-        return [], 0, 0
-
-    engine = None
+def _get_image_engine() -> str | None:
+    """Read the configured image detection engine (same source as detection)."""
     try:
         # Shared with the detection pipeline (controller-level helper).
         from controllers.console.raner.ner import get_image_detection_engine
 
-        engine = get_image_detection_engine()
+        return get_image_detection_engine()
     except Exception:
         logger.warning("Failed to read image detection engine, falling back to Qwen2-VL")
+        return None
 
+
+def _process_image_part(
+    part,
+    image_index: int,
+    engine: str | None,
+    mode: str,
+    tenant_id: str,
+    mask_mode: str,
+    char_rules,
+) -> tuple[list[dict], bool]:
+    """Detect entities in one image part and burn the mask back into it.
+
+    Returns ``(entity_details, burned)``.  ``entity_details`` carries the
+    ``kind:"image"`` / ``image_index`` / ``image_part`` augmentation used
+    by persistence and the frontend sidebar; ``burned`` is True only when
+    a rewritten image blob was actually written back.
+    """
+    from internal.image_mask.burn_in import burn_masked_image
+
+    image_url = str(part.partname)
+    try:
+        entities = _detect_image_entities(part.blob, image_url, engine or "vl", mode, tenant_id)
+    except Exception:
+        logger.exception("Image detection failed for %s, image left unchanged", image_url)
+        return [], False
+    if not entities:
+        return [], False
+
+    details = [
+        {
+            **ent,
+            "kind": "image",
+            "image_index": image_index,
+            "image_part": image_url,
+        }
+        for ent in entities
+    ]
+    try:
+        masked_bytes = burn_masked_image(part.blob, entities, mask_mode, char_rules)
+    except Exception:
+        logger.exception("Image mask burning failed for %s, image left unchanged", image_url)
+        return details, False
+    if masked_bytes:
+        part._blob = masked_bytes
+        return details, True
+    return details, False
+
+
+def mask_document(
+    doc,
+    mode: str,
+    tenant_id: str,
+    scope_ctx,
+    progress_cb: Callable[[int, int], None] | None = None,
+) -> tuple[list[dict], list[dict], int]:
+    """Mask text and images of an open python-docx document in place.
+
+    Progress is emitted in **paragraph units**: the loop walks every
+    body/table paragraph that has text or an embedded image (pure blank
+    paragraphs are skipped without a model call or a progress tick), and
+    for each paragraph it
+
+    1. runs the sensitive-info model on the paragraph text (when present), and
+    2. detects + burns every image referenced by that paragraph,
+
+    emitting ``progress_cb(done, total)`` only AFTER both are finished.
+    This is what keeps the bar honest for image-only documents: an
+    image-only paragraph ticks when its OCR/VL call completes — not
+    before.
+
+    A paragraph that carries both text and an image counts as exactly one
+    unit.  An image part referenced from more than one paragraph is
+    processed once (the first paragraph that reaches it).  Image parts
+    that are not referenced by any iterated paragraph are appended as
+    extra units so no work is ever hidden from the progress total.
+
+    Returns ``(text_entity_details, image_entity_details, images_masked)``.
+    Each text detail is augmented with ``kind:"text"`` and a ``location``;
+    each image detail with ``kind:"image"`` / ``image_index`` /
+    ``image_part``.
+    """
+    annotated = [
+        item for item in _iter_annotated_paragraphs(doc)
+        if _paragraph_has_content(item[0])
+    ]
+
+    # Global ordering of image parts — ``image_index`` follows visual
+    # document order (the order docx-preview renders <img> nodes in the
+    # body), not the .rels insertion order.  Parts present in the package
+    # but never referenced from body XML get a stable tail index.
+    all_parts = _document_image_parts(doc)
+    parts_by_name = {str(part.partname): part for part in all_parts}
+    ordered_names = _document_image_part_order(doc)
+    ordered = set(ordered_names)
+    for part in all_parts:
+        name = str(part.partname)
+        if name not in ordered:
+            ordered.add(name)
+            ordered_names.append(name)
+    part_order = {name: index for index, name in enumerate(ordered_names)}
+
+    # Resolve every paragraph's referenced image parts up front (cheap XML
+    # walk, no model calls) and detect orphan parts that no retained
+    # paragraph references.
+    paragraph_image_names: list[list[str]] = []
+    referenced_names: set[str] = set()
+    for para, _idx, _loc in annotated:
+        names = _paragraph_image_part_names(doc, para)
+        paragraph_image_names.append(names)
+        referenced_names.update(names)
+    orphan_names = [name for name in part_order if name not in referenced_names]
+
+    total_units = len(annotated) + len(orphan_names)
+    if progress_cb is not None:
+        progress_cb(0, total_units)
+
+    engine = _get_image_engine()
     mask_mode = get_mask_mode()
     char_rules = load_mask_char_rules()
 
-    details: list[dict] = []
-    detected = 0
-    masked = 0
-    for image_index, part in enumerate(parts):
-        img_bytes = part.blob
-        image_url = str(part.partname)
-        try:
-            entities = _detect_image_entities(img_bytes, image_url, engine or "vl", mode, tenant_id)
-        except Exception:
-            logger.exception("Image detection failed for %s, image left unchanged", image_url)
-            continue
-        if not entities:
-            continue
-        detected += len(entities)
-        for ent in entities:
-            details.append(
-                {
-                    **ent,
-                    "kind": "image",
-                    "image_index": image_index,
-                    "image_part": image_url,
-                }
-            )
-        try:
-            masked_bytes = burn_masked_image(img_bytes, entities, mask_mode, char_rules)
-        except Exception:
-            logger.exception("Image mask burning failed for %s, image left unchanged", image_url)
-            continue
-        if masked_bytes:
-            part._blob = masked_bytes
-            masked += 1
+    text_details: list[dict] = []
+    image_details: list[dict] = []
+    processed_parts: set[str] = set()
+    images_masked = 0
+    done = 0
 
-    return details, detected, masked
+    for (para, paragraph_index, base_location), image_names in zip(annotated, paragraph_image_names):
+        # 1) text of this paragraph (skipped entirely for image-only ones)
+        if _paragraph_has_text(para):
+            try:
+                entities = _mask_paragraph(para, mode, tenant_id, scope_ctx)
+            except Exception:
+                logger.exception("Failed to mask paragraph, skipping it")
+                entities = []
+            location = {**base_location, "paragraph_index": paragraph_index}
+            for ent in entities:
+                text_details.append({**ent, "kind": "text", "location": location})
+
+        # 2) images owned by this paragraph — the expensive OCR/VL work.
+        #    The progress tick for the paragraph waits until these finish.
+        for name in image_names:
+            if name in processed_parts:
+                continue
+            processed_parts.add(name)
+            details, burned = _process_image_part(
+                parts_by_name[name],
+                part_order[name],
+                engine,
+                mode,
+                tenant_id,
+                mask_mode,
+                char_rules,
+            )
+            image_details.extend(details)
+            if burned:
+                images_masked += 1
+
+        done += 1
+        if progress_cb is not None:
+            progress_cb(done, total_units)
+
+    # Orphan image parts (referenced outside the iterated paragraphs, if
+    # any) — each gets its own progress unit.
+    for name in orphan_names:
+        if name not in processed_parts:
+            processed_parts.add(name)
+            details, burned = _process_image_part(
+                parts_by_name[name],
+                part_order[name],
+                engine,
+                mode,
+                tenant_id,
+                mask_mode,
+                char_rules,
+            )
+            image_details.extend(details)
+            if burned:
+                images_masked += 1
+        done += 1
+        if progress_cb is not None:
+            progress_cb(done, total_units)
+
+    return text_details, image_details, images_masked
 
 
 # ---------------------------------------------------------------------------
@@ -401,8 +609,16 @@ def mask_docx_file(
     per-paragraph / per-image failures are logged and skipped so one bad
     paragraph or image cannot abort the file.
 
-    ``progress_cb(processed, total)`` (optional) reports paragraph masking
-    progress for the text phase only — see ``mask_document_text``.
+    ``progress_cb(processed, total)`` (optional) reports progress in
+    **paragraph units** — every ``<w:p>`` element that has text or an
+    embedded image counts as exactly one unit, regardless of whether it
+    carries text-only, image-only, or both.  Pure-blank paragraphs are
+    filtered out and skipped entirely (no model call, no progress tick).
+
+    Text detection and image detection/burning for a paragraph happen in
+    the same loop iteration, so a tick is emitted only when that
+    paragraph's real work is finished — image-only documents no longer
+    jump straight to full at the start.
 
     Returns statistics and the detected-entity detail lists (for
     persistence / the future type sidebar):
@@ -411,10 +627,9 @@ def mask_docx_file(
     """
     doc = DocxDocument(file_path)
 
-    text_entity_details, text_entities = mask_document_text(
-        doc, mode, tenant_id, scope_ctx, progress_cb=progress_cb
+    text_entity_details, image_entity_details, images_masked = mask_document(
+        doc, mode, tenant_id, scope_ctx, progress_cb=progress_cb,
     )
-    image_entity_details, image_entities, images_masked = mask_document_images(doc, mode, tenant_id)
 
     doc.save(output_path)
 
@@ -422,13 +637,13 @@ def mask_docx_file(
         "Masked docx %s -> %s (text_entities=%d, image_entities=%d, images_masked=%d)",
         file_path,
         output_path,
-        text_entities,
-        image_entities,
+        len(text_entity_details),
+        len(image_entity_details),
         images_masked,
     )
     return {
-        "text_entities_count": text_entities,
-        "image_entities_count": image_entities,
+        "text_entities_count": len(text_entity_details),
+        "image_entities_count": len(image_entity_details),
         "images_masked_count": images_masked,
         "text_entities": text_entity_details,
         "image_entities": image_entity_details,
