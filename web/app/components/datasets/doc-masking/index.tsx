@@ -425,11 +425,11 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     return (
       <div
         ref={containerRef}
-        className={`flex h-full min-h-0 grow gap-1 rounded-xl bg-background-default-lighter pt-1 pr-2 pb-3 pl-2 ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
+        className={`flex h-full min-h-0 grow gap-1 rounded-xl bg-background-default-subtle ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
       >
         {/* Left panel: directory tree */}
         <div
-          className="flex h-full shrink-0 flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg"
+          className="flex h-full shrink-0 flex-col overflow-hidden rounded-xl border border-divider-intense bg-components-panel-bg"
           style={{ width: `${leftWidth}px` }}
         >
           {localRes?.parent_path && (
@@ -472,7 +472,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
         </div>
 
         {/* Right panel: file list */}
-        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-divider-deep bg-components-panel-bg">
+        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-divider-intense bg-components-panel-bg">
           <div className="flex h-full min-h-0 flex-col px-3 py-3">
             {isEmptyFolder
               ? (
@@ -516,7 +516,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
         refreshing={isLocalFetching}
       />
       <div className="flex h-0 grow flex-row px-6 pt-4">
-        <div className="flex min-h-0 min-w-0 grow flex-col pr-3">
+        <div className="flex min-h-0 min-w-0 grow flex-col pr-3 pb-3">
           {renderLocalContent()}
         </div>
         <FloatRightContainer

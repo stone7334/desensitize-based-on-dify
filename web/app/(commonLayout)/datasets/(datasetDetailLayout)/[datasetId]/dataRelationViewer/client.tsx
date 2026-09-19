@@ -278,7 +278,7 @@ const DataRelationViewer: FC<DataRelationViewerProps> = ({ datasetId }) => {
       className={`flex h-full gap-4 p-4 text-sm ${isDragging ? 'cursor-col-resize select-none' : ''}`}
     >
       <div
-        className="flex h-full shrink-0 flex-col rounded-xl border border-components-panel-border bg-components-panel-bg"
+        className="flex h-full shrink-0 flex-col rounded-xl border border-divider-intense bg-components-panel-bg"
         style={{ width: sidebarWidth }}
       >
         <RelationTree
@@ -310,7 +310,7 @@ const DataRelationViewer: FC<DataRelationViewerProps> = ({ datasetId }) => {
       </div>
 
       <div className="flex h-full min-w-0 flex-1 flex-col gap-4">
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-components-panel-border bg-components-panel-bg">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-divider-intense bg-components-panel-bg">
           <div className="border-b border-divider-subtle px-4 py-3">
             <div className="flex items-center gap-1 text-xs text-text-tertiary">
               <button

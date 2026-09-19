@@ -13,6 +13,20 @@ vi.mock('@/app/components/base/app-icon', () => ({
   ),
 }))
 
+// The header reads the global PII detection mode and scope summary via
+// react-query; mock them to avoid requiring a QueryClientProvider here.
+// Mode '2' = MemPrivacy-4B; scope summary mirrors the settings page (10 / 85).
+vi.mock('@tanstack/react-query', () => ({
+  useQuery: ({ queryKey, enabled }: { queryKey: string[], enabled?: boolean }) => {
+    // Disabled queries (external provider / hidden doc mode info) never fetch
+    if (enabled === false)
+      return { data: undefined }
+    if (queryKey[1] === 'memprivacy-scope')
+      return { data: { checkedCount: 10, total: 85 } }
+    return { data: '2' }
+  },
+}))
+
 // Mock useFormatTimeFromNow hook
 vi.mock('@/hooks/use-format-time-from-now', () => ({
   useFormatTimeFromNow: () => ({
@@ -26,7 +40,7 @@ vi.mock('@/hooks/use-format-time-from-now', () => ({
 // Mock useKnowledge hook
 vi.mock('@/hooks/use-knowledge', () => ({
   useKnowledge: () => ({
-    formatIndexingTechniqueAndMethod: (technique: string, _method: string) => {
+    formatIndexingTechnique: (technique: string) => {
       if (technique === 'high_quality')
         return 'High Quality'
       if (technique === 'economy')
@@ -122,6 +136,8 @@ describe('DatasetCardHeader', () => {
       const dataset = createMockDataset({ provider: 'external' })
       render(<DatasetCardHeader dataset={dataset} />)
       expect(screen.getByText(/externalKnowledgeBase/)).toBeInTheDocument()
+      // External cards must not show detection mode / scope summary (queries disabled)
+      expect(screen.queryByText(/datasetCard\.pii/)).not.toBeInTheDocument()
     })
 
     it('should show chunking mode for text_model doc_form', () => {
@@ -228,6 +244,19 @@ describe('DatasetCardHeader', () => {
       })
       render(<DatasetCardHeader dataset={dataset} />)
       expect(screen.getByText(/chunkingMode/)).toBeInTheDocument()
+    })
+
+    it('should show the current pii detection mode below the doc mode info', () => {
+      const dataset = createMockDataset()
+      render(<DatasetCardHeader dataset={dataset} />)
+      expect(screen.getByText(/form\.piiDetectionMode\.memprivacy$/)).toBeInTheDocument()
+      expect(screen.getByText(/datasetCard\.piiModelPrefix/)).toBeInTheDocument()
+    })
+
+    it('should show selected/total count of sensitive detection types', () => {
+      const dataset = createMockDataset()
+      render(<DatasetCardHeader dataset={dataset} />)
+      expect(screen.getByText(/datasetCard\.piiScopeSummary/)).toBeInTheDocument()
     })
   })
 

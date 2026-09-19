@@ -788,7 +788,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     >
       {/* Left panel: task list */}
       <div
-        className="flex h-full shrink-0 flex-col rounded-xl border border-components-panel-border bg-components-panel-bg"
+        className="flex h-full shrink-0 flex-col rounded-xl border border-divider-intense bg-components-panel-bg"
         style={{ width: taskListWidth }}
       >
         <div className="border-b border-divider-subtle px-4 py-3">
@@ -892,7 +892,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
             )}
           </div>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3">
           {taskList.length === 0
             ? (
                 <div className="p-4 text-center text-xs text-text-tertiary">
@@ -1068,7 +1068,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                     </table>
                   </div>
                   {taskListData && taskListData.total > 0 && (
-                    <div className="shrink-0 border-t border-divider-subtle px-4 py-2">
+                    <div className="shrink-0 border-t border-divider-subtle py-2">
                       <PaginationRoot
                         className="justify-center"
                         page={currentPage}
@@ -1117,7 +1117,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       </div>
 
       {/* Right panel: task detail */}
-      <div className="flex h-full min-w-0 flex-1 flex-col rounded-xl border border-components-panel-border bg-components-panel-bg">
+      <div className="flex h-full min-w-0 flex-1 flex-col rounded-xl border border-divider-intense bg-components-panel-bg">
         {!taskDetail
           ? (
               <div className="flex flex-1 items-center justify-center text-sm text-text-tertiary">

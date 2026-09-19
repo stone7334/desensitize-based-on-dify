@@ -146,7 +146,13 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
         value={selectedPaths}
         onValueChange={nextSelectedPaths => onSelectedPathsChange(nextSelectedPaths)}
         allValues={allPaths}
-        className={cn('relative h-0 grow overflow-x-auto')}
+        className={cn('dt-scroll relative h-0 grow overflow-x-auto')}
+        onMouseEnter={(e) => {
+          e.currentTarget.classList.add('dt-scroll-hover')
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.classList.remove('dt-scroll-hover')
+        }}
       >
         <table className="w-[1068px] min-w-[1068px] table-fixed border-collapse border-0 text-sm">
           <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">

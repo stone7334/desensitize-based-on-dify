@@ -404,7 +404,7 @@ function ModelComparisonClient({
           </div>
 
           {/* Entity Comparison Chart - shorter bar height */}
-          <div className="mb-3 rounded-xl border border-divider-deep bg-components-panel-bg p-4 shadow-xs">
+          <div className="mb-3 rounded-xl border border-divider-intense bg-components-panel-bg p-4 shadow-xs">
             <div className="mb-4 flex items-end justify-between">
               <div>
                 <div className="system-sm-semibold text-text-primary">
@@ -460,7 +460,7 @@ function ModelComparisonClient({
           </div>
 
           {/* Filter Tabs + Sample rows — header attached to the content panel */}
-          <div className="overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg shadow-xs">
+          <div className="overflow-hidden rounded-xl border border-divider-intense bg-components-panel-bg shadow-xs">
             {/* Tab header (attached to content below) */}
             <div className="flex flex-wrap items-center gap-0 border-b border-divider-subtle px-2 py-2">
               {dynamicFilterTabs.map((tab) => {

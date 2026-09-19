@@ -130,7 +130,15 @@ const LocalFileTree: FC<LocalFileTreeProps> = ({
 }) => {
   const { t } = useTranslation()
   return (
-    <div className="flex h-full flex-col overflow-y-auto py-2">
+    <div
+      className="dt-scroll flex h-full flex-col overflow-y-auto py-2"
+      onMouseEnter={(e) => {
+        e.currentTarget.classList.add('dt-scroll-hover')
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.classList.remove('dt-scroll-hover')
+      }}
+    >
       {rootFolders.length === 0 && (
         <div className="px-4 py-2 text-xs text-text-tertiary">
           {t('sensitiveDetection.localFile.emptyFolder', { ns: 'datasetDocuments' })}

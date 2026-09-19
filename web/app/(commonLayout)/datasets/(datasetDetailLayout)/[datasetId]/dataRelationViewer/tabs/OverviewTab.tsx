@@ -86,7 +86,7 @@ const OverviewTab: FC<OverviewTabProps> = ({ overview, onSelectTable, onOpenChai
 
   return (
     <div className="flex h-full flex-col gap-4 p-4 text-sm">
-      <div className="rounded-xl border border-components-panel-border bg-components-panel-bg p-4">
+      <div className="rounded-xl border border-divider-intense bg-components-panel-bg p-4">
         <div className="mb-3 flex items-center justify-between">
           <h3 className="text-sm font-semibold text-text-primary">
             <span className="mr-1.5 i-ri-git-branch-line inline-block size-4 align-middle text-text-accent" />
@@ -154,7 +154,7 @@ const OverviewTab: FC<OverviewTabProps> = ({ overview, onSelectTable, onOpenChai
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-components-panel-border bg-components-panel-bg">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-divider-intense bg-components-panel-bg">
         <div className="shrink-0 border-b border-divider-subtle px-4 py-3">
           <h3 className="text-sm font-semibold text-text-primary">
             {t('dataRelationViewer.tableHeader.name', { ns: 'datasetDocuments' }).replace('表名', '7 表清单')}

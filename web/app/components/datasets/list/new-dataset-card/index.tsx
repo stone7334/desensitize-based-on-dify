@@ -8,6 +8,9 @@ import { useTranslation } from 'react-i18next'
 import { ApiConnectionMod } from '@/app/components/base/icons/src/vender/solid/development'
 import Option from './option'
 
+// 暂时屏蔽「通过知识流水线创建知识库」入口，后续如需恢复将此开关置为 true 即可
+const ENABLE_PIPELINE_CREATION = false
+
 const CreateAppCard = () => {
   const { t } = useTranslation()
 
@@ -19,11 +22,13 @@ const CreateAppCard = () => {
           Icon={RiAddLine}
           text={t('createDataset', { ns: 'dataset' })}
         />
-        <Option
-          href="/datasets/create-from-pipeline"
-          Icon={RiFunctionAddLine}
-          text={t('createFromPipeline', { ns: 'dataset' })}
-        />
+        {ENABLE_PIPELINE_CREATION && (
+          <Option
+            href="/datasets/create-from-pipeline"
+            Icon={RiFunctionAddLine}
+            text={t('createFromPipeline', { ns: 'dataset' })}
+          />
+        )}
       </div>
       <div className="border-t-[0.5px] border-divider-subtle p-2">
         <Option

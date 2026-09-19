@@ -154,14 +154,14 @@ describe('List', () => {
       expect(screen.getByTestId('tag-filter')).toBeInTheDocument()
     })
 
-    it('should render external API panel button', () => {
+    it('should not render external API panel button while disabled', () => {
       render(<List />)
-      expect(screen.getByText(/externalAPIPanelTitle/)).toBeInTheDocument()
+      expect(screen.queryByText(/externalAPIPanelTitle/)).not.toBeInTheDocument()
     })
 
-    it('should render dataset footer when branding is disabled', () => {
+    it('should not render dataset footer (tip block removed)', () => {
       render(<List />)
-      expect(screen.getByTestId('dataset-footer')).toBeInTheDocument()
+      expect(screen.queryByTestId('dataset-footer')).not.toBeInTheDocument()
     })
   })
 
@@ -183,13 +183,11 @@ describe('List', () => {
   })
 
   describe('User Interactions', () => {
-    it('should open external API panel when button is clicked', () => {
+    it('should not open external API panel while the button is disabled', () => {
       render(<List />)
 
-      const button = screen.getByText(/externalAPIPanelTitle/)
-      fireEvent.click(button)
-
-      expect(mockSetShowExternalApiPanel).toHaveBeenCalledWith(true)
+      expect(screen.queryByText(/externalAPIPanelTitle/)).not.toBeInTheDocument()
+      expect(mockSetShowExternalApiPanel).not.toHaveBeenCalled()
     })
 
     it('should update search input value', () => {

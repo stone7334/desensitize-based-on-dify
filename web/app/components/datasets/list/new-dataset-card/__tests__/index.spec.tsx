@@ -79,9 +79,9 @@ describe('New Dataset Card Integration', () => {
     describe('Rendering', () => {
       it('should render without crashing', () => {
         render(<CreateAppCard />)
-        // All 3 options should be visible
+        // Pipeline creation entry is temporarily disabled, only 2 options visible
         const links = screen.getAllByRole('link')
-        expect(links).toHaveLength(3)
+        expect(links).toHaveLength(2)
       })
 
       it('should render the create dataset option', () => {
@@ -89,9 +89,9 @@ describe('New Dataset Card Integration', () => {
         expect(screen.getByText(/createDataset/)).toBeInTheDocument()
       })
 
-      it('should render the create from pipeline option', () => {
+      it('should not render the create from pipeline option while disabled', () => {
         render(<CreateAppCard />)
-        expect(screen.getByText(/createFromPipeline/)).toBeInTheDocument()
+        expect(screen.queryByText(/createFromPipeline/)).not.toBeInTheDocument()
       })
 
       it('should render the connect dataset option', () => {
@@ -108,11 +108,11 @@ describe('New Dataset Card Integration', () => {
         expect(createLink).toBeDefined()
       })
 
-      it('should have correct href for create from pipeline', () => {
+      it('should not have href for create from pipeline while disabled', () => {
         render(<CreateAppCard />)
         const links = screen.getAllByRole('link')
         const pipelineLink = links.find(link => link.getAttribute('href') === '/datasets/create-from-pipeline')
-        expect(pipelineLink).toBeDefined()
+        expect(pipelineLink).toBeUndefined()
       })
 
       it('should have correct href for connect dataset', () => {
