@@ -438,6 +438,8 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
       code: e.code,
       start: e.start,
       end: e.end,
+      mask_start: e.mask_start,
+      mask_end: e.mask_end,
       prob: e.prob,
       source: e.source,
       privacy_level: e.privacy_level,
@@ -646,8 +648,11 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
     .map(e => ({
       uid: e.key,
       paragraphIndex: e.location!.paragraph_index,
-      start: e.start!,
-      end: e.end!,
+      // Use actual masked offsets if available (sub-range when a type has
+      // a mask_char_rule), else fall back to the full entity span so old
+      // masked files keep working.
+      start: e.mask_start ?? e.start!,
+      end: e.mask_end ?? e.end!,
       style: entityTokenStyle(e.code, e.entity_type),
     })), [entities])
 

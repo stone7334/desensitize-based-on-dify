@@ -260,7 +260,8 @@ const DetectionSidebar: FC<DetectionSidebarProps> = ({
                 )
               : (
                   <Button
-                    variant="secondary"
+                    variant="primary"
+                    tone="destructive"
                     size="small"
                     onClick={onStopTask}
                   >

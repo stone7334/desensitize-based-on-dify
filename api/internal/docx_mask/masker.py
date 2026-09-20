@@ -9,12 +9,16 @@ file on local disk — the original file is never modified:
   which dispatches RaNER+regex / MemPrivacy by mode) is replaced with an
   equal-length star mask — one star per original character, full-width
   ``＊`` for CJK/full-width characters and half-width ``*`` otherwise.
+  Each type's configurable ``mask_char_rule`` (settings UI → type edit
+  modal) is honoured: when set, only the configured sub-range of each
+  entity is masked; no rule → mask the whole entity (historical default).
 - Embedded images: each image part of the document body is analysed with
   the same image-detection engines used by sensitive detection
   (Qwen2-VL / PP-OCR fallback), then burned with the configured mask
   mode (black blocks or colored highlight frames) via the shared
   ``internal.image_mask.burn_in.burn_masked_image`` and replaced inside
-  the document package.
+  the document package.  The same ``mask_char_rule`` is honoured here
+  (char-level rectangles within the entity bbox).
 
 This module contains ONLY docx-specific logic; all detection and
 mask-burning capabilities are reused from the project's internal
@@ -35,6 +39,7 @@ from docx.text.run import Run
 from internal.image_mask.burn_in import (
     get_mask_mode,
     load_mask_char_rules,
+    parse_mask_char_rule,
 )
 from internal.qwen_vl.qwen_vl_infer import detect_image_sensitive_entities
 from internal.raner_local.raner_infer import get_all_sensitive_info
@@ -129,31 +134,17 @@ def _run_offsets(runs: list[Run]) -> list[tuple[int, int]]:
     return spans
 
 
-def _merge_spans(entities: list[dict], text: str) -> list[tuple[int, int]]:
-    """Validated, merged, non-overlapping char spans for masking.
+def _merge_spans_from_offsets(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Merge a list of ``[start, end)`` offsets into non-overlapping spans.
 
-    Entities whose stored text does not match the text at the stated
-    offsets are dropped defensively (both engines normally guarantee
-    this, but overlapping NER+regex hits must be merged anyway).
+    Skips malformed entries (end <= start / negative / etc.).  Sorts first
+    so the merge is deterministic regardless of input order.
     """
-    spans: list[tuple[int, int]] = []
-    for ent in entities:
-        try:
-            start, end = int(ent["start"]), int(ent["end"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if start < 0 or end <= start or end > len(text):
-            continue
-        if text[start:end] != ent.get("entity_text"):
-            continue
-        spans.append((start, end))
-
-    if not spans:
+    clean = sorted((s, e) for s, e in spans if 0 <= s < e)
+    if not clean:
         return []
-
-    spans.sort()
-    merged: list[tuple[int, int]] = [spans[0]]
-    for start, end in spans[1:]:
+    merged: list[tuple[int, int]] = [clean[0]]
+    for start, end in clean[1:]:
         last_start, last_end = merged[-1]
         if start <= last_end:
             merged[-1] = (last_start, max(last_end, end))
@@ -162,18 +153,86 @@ def _merge_spans(entities: list[dict], text: str) -> list[tuple[int, int]]:
     return merged
 
 
-def _mask_paragraph(para: Paragraph, mode: str, tenant_id: str, scope_ctx) -> list[dict]:
-    """Replace every detected span of one paragraph with an equal-length mask.
+def _entity_mask_span(
+    entity: dict,
+    char_rules: dict[str, str | None] | None = None,
+) -> tuple[int, int] | None:
+    """Compute the absolute char span [start, end) to actually mask for one entity.
 
-    The detection is run on the concatenated run text (the same text the
-    engines see), then spans are mapped back onto the runs — a span that
-    crosses run boundaries has its covered characters blanked in every
-    touched run, with the span's mask (``_mask_for``) inserted into the
-    first one. The mask length equals the span length, so the total text
-    length is unchanged.
+    Resolves the type's ``mask_char_rule`` (settings-configurable char-range,
+    same source as image masking) via ``code`` first (rename-proof), then
+    falls back to ``entity_type`` label match.  No rule → mask the whole
+    entity (the historical default).  A rule that would mask nothing (e.g.
+    ``"1,1"`` on a 1-char entity masks char 0..1 but is fine; out-of-range
+    start → full fallback) is treated as a bad config and falls back to
+    masking everything so the entity never leaks.
 
-    Returns the detected (pre-merge) entity dicts so the caller can persist
-    their type/offsets; the masking rewrite itself is unchanged.
+    Returns ``None`` when the entity is structurally invalid (missing
+    start/end / malformed offsets).
+    """
+    try:
+        ent_start = int(entity["start"])
+        ent_end = int(entity["end"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if ent_end <= ent_start:
+        return None
+    ent_len = ent_end - ent_start
+
+    span: tuple[int, int] | None = None
+    if char_rules:
+        code = entity.get("code")
+        etype = entity.get("entity_type")
+        rule = char_rules.get(f"code:{code}") if code else None
+        if rule is None and etype:
+            rule = char_rules.get(f"zh:{etype}")
+        parsed = parse_mask_char_rule(rule)
+        if parsed is not None:
+            start, end = parsed  # 1-based inclusive
+            # Negative start / end count from the end, same as image path.
+            lo = (start - 1) if start > 0 else (ent_len + start)
+            if end is None:
+                hi = ent_len
+            else:
+                hi = end if end > 0 else (ent_len + end + 1)
+            lo = max(0, min(lo, ent_len))
+            hi = max(0, min(hi, ent_len))
+            if lo < hi:
+                span = (ent_start + lo, ent_start + hi)
+            else:
+                # Bad config → mask whole entity (fail closed).
+                span = (ent_start, ent_end)
+
+    if span is None:
+        span = (ent_start, ent_end)
+
+    return span
+
+
+def _mask_paragraph(
+    para: Paragraph,
+    mode: str,
+    tenant_id: str,
+    scope_ctx,
+    char_rules: dict[str, str | None] | None = None,
+) -> list[dict]:
+    """Mask sensitive entities in one paragraph, respecting ``mask_char_rule``.
+
+    Detection runs on the concatenated run text.  Each entity's effective
+    mask range is resolved via :func:`_entity_mask_span` — when a
+    type-specific ``mask_char_rule`` (settings-configured char-range, same
+    source as image masking) is present, only that sub-span is masked;
+    otherwise the whole entity is masked (historical default).  The
+    resulting non-overlapping spans are then rewritten onto the runs using
+    :func:`_mask_for`, preserving total text length and run count.
+
+    Entities whose stored ``entity_text`` does not match the paragraph text
+    at the stated offsets are dropped defensively (detectors normally
+    guarantee this, but overlapping NER+regex hits must be validated
+    anyway).
+
+    Returns the detected (pre-merge) entity dicts (including dropped ones —
+    the caller persists the full detection list for auditing).
     """
     runs = list(para.runs)
     if not runs:
@@ -186,7 +245,38 @@ def _mask_paragraph(para: Paragraph, mode: str, tenant_id: str, scope_ctx) -> li
     if not entities:
         return []
 
-    spans = _merge_spans(entities, text)
+    # Resolve each entity to its actual mask range (may be a sub-span
+    # of the full entity when ``mask_char_rule`` is configured), then
+    # merge into non-overlapping spans for rewriting.  Entities whose
+    # stored text does not match the paragraph text at the stated offsets
+    # are skipped defensively — the mask span would be wrong otherwise.
+    # Each entity also gets ``mask_start``/``mask_end`` (the actual
+    # char offsets rewritten to stars) persisted alongside the original
+    # ``start``/``end`` — the frontend masked panel uses them to anchor
+    # the star placeholders back to the source entity (original start/end
+    # would exceed the star-run length when a per-type rule masks only
+    # a sub-range; see ``anchorStarRuns``).  Entities without rules keep
+    # mask_start == start / mask_end == end so existing clients keep
+    # working without changes.
+    for ent in entities:
+        try:
+            start, end = int(ent["start"]), int(ent["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if start < 0 or end <= start or end > len(text):
+            continue
+        if text[start:end] != ent.get("entity_text"):
+            continue
+        ms = _entity_mask_span(ent, char_rules)
+        if ms is not None:
+            ent["mask_start"] = ms[0]
+            ent["mask_end"] = ms[1]
+    raw_spans = [
+        (int(ent["mask_start"]), int(ent["mask_end"]))
+        for ent in entities
+        if "mask_start" in ent and "mask_end" in ent
+    ]
+    spans = _merge_spans_from_offsets(raw_spans)
     if not spans:
         return entities
 
@@ -525,7 +615,7 @@ def mask_document(
         # 1) text of this paragraph (skipped entirely for image-only ones)
         if _paragraph_has_text(para):
             try:
-                entities = _mask_paragraph(para, mode, tenant_id, scope_ctx)
+                entities = _mask_paragraph(para, mode, tenant_id, scope_ctx, char_rules)
             except Exception:
                 logger.exception("Failed to mask paragraph, skipping it")
                 entities = []

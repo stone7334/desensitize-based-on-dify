@@ -1106,9 +1106,6 @@ const MemprivacyScopeSection = () => {
                     </label>
                   ))}
                 </RadioGroup>
-                <span className="text-[11px] leading-4 text-text-tertiary">
-                  {t('form.mpScope.levelChangeHint', { ns: 'datasetSettings' })}
-                </span>
               </div>
               {/* 排序权重：数字越小越靠前，仅影响同级别内的排列；新建类型自动追加末尾 */}
               {!typeForm.isNew && (
@@ -1116,7 +1113,7 @@ const MemprivacyScopeSection = () => {
                   <span className="text-xs font-medium text-text-secondary">
                     {t('form.mpScope.fieldSortOrder', { ns: 'datasetSettings' })}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center">
                     <Input
                       type="number"
                       min={0}
@@ -1124,9 +1121,6 @@ const MemprivacyScopeSection = () => {
                       onChange={e => updateFormField('sort_order', Number.isNaN(Number(e.target.value)) ? 0 : Number(e.target.value))}
                       className="w-24"
                     />
-                    <span className="text-[11px] leading-4 text-text-tertiary">
-                      {t('form.mpScope.sortOrderHint', { ns: 'datasetSettings' })}
-                    </span>
                   </div>
                 </label>
               )}
@@ -1135,52 +1129,51 @@ const MemprivacyScopeSection = () => {
                 <span className="text-xs font-medium text-text-secondary">
                   {t('form.mpScope.fieldMaskRule', { ns: 'datasetSettings' })}
                 </span>
-                <RadioGroup
-                  value={typeForm.maskUseCustom ? 'custom' : 'all'}
-                  onValueChange={value => updateFormField('maskUseCustom', value === 'custom')}
-                  className="flex w-full items-center gap-x-4"
-                >
-                  <label className="flex cursor-pointer items-center gap-1.5">
-                    <Radio value="all" />
-                    <span className="text-xs text-text-secondary">
-                      {t('form.mpScope.maskRuleAll', { ns: 'datasetSettings' })}
-                    </span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-1.5">
-                    <Radio value="custom" />
-                    <span className="text-xs text-text-secondary">
-                      {t('form.mpScope.maskRuleCustom', { ns: 'datasetSettings' })}
-                    </span>
-                  </label>
-                </RadioGroup>
-                {typeForm.maskUseCustom && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs whitespace-nowrap text-text-secondary">
-                      {t('form.mpScope.maskRuleFrom', { ns: 'datasetSettings' })}
-                    </span>
-                    <Input
-                      value={typeForm.maskStart}
-                      onChange={e => updateFormField('maskStart', e.target.value)}
-                      placeholder={t('form.mpScope.maskRuleStartPlaceholder', { ns: 'datasetSettings' })}
-                      className="w-20 text-center"
-                    />
-                    <span className="text-xs whitespace-nowrap text-text-secondary">
-                      {t('form.mpScope.maskRuleTo', { ns: 'datasetSettings' })}
-                    </span>
-                    <Input
-                      value={typeForm.maskEnd}
-                      onChange={e => updateFormField('maskEnd', e.target.value)}
-                      placeholder={t('form.mpScope.maskRuleEndPlaceholder', { ns: 'datasetSettings' })}
-                      className="w-20 text-center"
-                    />
-                    <span className="text-xs whitespace-nowrap text-text-secondary">
-                      {t('form.mpScope.maskRuleCharUnit', { ns: 'datasetSettings' })}
-                    </span>
-                  </div>
-                )}
-                <span className="text-[11px] leading-4 text-text-tertiary">
-                  {t('form.mpScope.maskRuleHint', { ns: 'datasetSettings' })}
-                </span>
+                <div className="flex items-center gap-4">
+                  <RadioGroup
+                    value={typeForm.maskUseCustom ? 'custom' : 'all'}
+                    onValueChange={value => updateFormField('maskUseCustom', value === 'custom')}
+                    className="flex items-center gap-x-4"
+                  >
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <Radio value="all" />
+                      <span className="text-xs text-text-secondary">
+                        {t('form.mpScope.maskRuleAll', { ns: 'datasetSettings' })}
+                      </span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <Radio value="custom" />
+                      <span className="text-xs text-text-secondary">
+                        {t('form.mpScope.maskRuleCustom', { ns: 'datasetSettings' })}
+                      </span>
+                    </label>
+                  </RadioGroup>
+                  {typeForm.maskUseCustom && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs whitespace-nowrap text-text-secondary">
+                        {t('form.mpScope.maskRuleFrom', { ns: 'datasetSettings' })}
+                      </span>
+                      <Input
+                        value={typeForm.maskStart}
+                        onChange={e => updateFormField('maskStart', e.target.value)}
+                        placeholder={t('form.mpScope.maskRuleStartPlaceholder', { ns: 'datasetSettings' })}
+                        className="w-20 text-center"
+                      />
+                      <span className="text-xs whitespace-nowrap text-text-secondary">
+                        {t('form.mpScope.maskRuleTo', { ns: 'datasetSettings' })}
+                      </span>
+                      <Input
+                        value={typeForm.maskEnd}
+                        onChange={e => updateFormField('maskEnd', e.target.value)}
+                        placeholder={t('form.mpScope.maskRuleEndPlaceholder', { ns: 'datasetSettings' })}
+                        className="w-20 text-center"
+                      />
+                      <span className="text-xs whitespace-nowrap text-text-secondary">
+                        {t('form.mpScope.maskRuleCharUnit', { ns: 'datasetSettings' })}
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <label className="flex flex-col gap-1">
@@ -1331,16 +1324,13 @@ const MemprivacyScopeSection = () => {
                     </label>
                   ))}
                 </RadioGroup>
-                <span className="text-[11px] leading-4 text-text-tertiary">
-                  {t('form.mpScope.levelChangeHint', { ns: 'datasetSettings' })}
-                </span>
               </div>
               {/* 排序权重（只读） */}
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-text-secondary">
                   {t('form.mpScope.fieldSortOrder', { ns: 'datasetSettings' })}
                 </span>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center">
                   <Input
                     type="number"
                     min={0}
@@ -1348,9 +1338,6 @@ const MemprivacyScopeSection = () => {
                     readOnly
                     className="w-24"
                   />
-                  <span className="text-[11px] leading-4 text-text-tertiary">
-                    {t('form.mpScope.sortOrderHint', { ns: 'datasetSettings' })}
-                  </span>
                 </div>
               </label>
               {/* 图像遮盖字符规则（只读）：与编辑弹窗位置、样式一一对应 */}
@@ -1358,49 +1345,48 @@ const MemprivacyScopeSection = () => {
                 <span className="text-xs font-medium text-text-secondary">
                   {t('form.mpScope.fieldMaskRule', { ns: 'datasetSettings' })}
                 </span>
-                <RadioGroup
-                  value={viewType.maskUseCustom ? 'custom' : 'all'}
-                  className="flex w-full items-center gap-x-4"
-                >
-                  <label className="flex items-center gap-1.5">
-                    <Radio value="all" disabled />
-                    <span className="text-xs text-text-secondary">
-                      {t('form.mpScope.maskRuleAll', { ns: 'datasetSettings' })}
-                    </span>
-                  </label>
-                  <label className="flex items-center gap-1.5">
-                    <Radio value="custom" disabled />
-                    <span className="text-xs text-text-secondary">
-                      {t('form.mpScope.maskRuleCustom', { ns: 'datasetSettings' })}
-                    </span>
-                  </label>
-                </RadioGroup>
-                {viewType.maskUseCustom && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs whitespace-nowrap text-text-secondary">
-                      {t('form.mpScope.maskRuleFrom', { ns: 'datasetSettings' })}
-                    </span>
-                    <Input
-                      value={viewType.maskStart}
-                      readOnly
-                      className="w-20 text-center"
-                    />
-                    <span className="text-xs whitespace-nowrap text-text-secondary">
-                      {t('form.mpScope.maskRuleTo', { ns: 'datasetSettings' })}
-                    </span>
-                    <Input
-                      value={viewType.maskEnd}
-                      readOnly
-                      className="w-20 text-center"
-                    />
-                    <span className="text-xs whitespace-nowrap text-text-secondary">
-                      {t('form.mpScope.maskRuleCharUnit', { ns: 'datasetSettings' })}
-                    </span>
-                  </div>
-                )}
-                <span className="text-[11px] leading-4 text-text-tertiary">
-                  {t('form.mpScope.maskRuleHint', { ns: 'datasetSettings' })}
-                </span>
+                <div className="flex items-center gap-4">
+                  <RadioGroup
+                    value={viewType.maskUseCustom ? 'custom' : 'all'}
+                    className="flex items-center gap-x-4"
+                  >
+                    <label className="flex items-center gap-1.5">
+                      <Radio value="all" disabled />
+                      <span className="text-xs text-text-secondary">
+                        {t('form.mpScope.maskRuleAll', { ns: 'datasetSettings' })}
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <Radio value="custom" disabled />
+                      <span className="text-xs text-text-secondary">
+                        {t('form.mpScope.maskRuleCustom', { ns: 'datasetSettings' })}
+                      </span>
+                    </label>
+                  </RadioGroup>
+                  {viewType.maskUseCustom && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs whitespace-nowrap text-text-secondary">
+                        {t('form.mpScope.maskRuleFrom', { ns: 'datasetSettings' })}
+                      </span>
+                      <Input
+                        value={viewType.maskStart}
+                        readOnly
+                        className="w-20 text-center"
+                      />
+                      <span className="text-xs whitespace-nowrap text-text-secondary">
+                        {t('form.mpScope.maskRuleTo', { ns: 'datasetSettings' })}
+                      </span>
+                      <Input
+                        value={viewType.maskEnd}
+                        readOnly
+                        className="w-20 text-center"
+                      />
+                      <span className="text-xs whitespace-nowrap text-text-secondary">
+                        {t('form.mpScope.maskRuleCharUnit', { ns: 'datasetSettings' })}
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <label className="flex flex-col gap-1">

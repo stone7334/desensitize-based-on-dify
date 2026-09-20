@@ -23,6 +23,12 @@ export type UnifiedEntity = {
   code?: string | null
   start?: number
   end?: number
+  /**
+   * Actual char offsets rewritten to star placeholders (may differ from
+   *  start/end when a per-type mask_char_rule masks only a sub-range).
+   */
+  mask_start?: number
+  mask_end?: number
   prob?: number | null
   source?: string | null
   privacy_level?: string | null

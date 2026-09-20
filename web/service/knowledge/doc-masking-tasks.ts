@@ -176,6 +176,14 @@ export type MaskedTextEntity = {
   code?: string | null
   start: number
   end: number
+  /**
+   * Actual char offsets rewritten to star placeholders.  When a type's
+   *  ``mask_char_rule`` masks only a sub-range of the entity, these differ
+   *  from the original ``start``/``end``.  Fallback to ``start``/``end`` for
+   *  files produced before this field existed.
+   */
+  mask_start?: number
+  mask_end?: number
   prob?: number | null
   source?: string | null
   privacy_level?: string | null

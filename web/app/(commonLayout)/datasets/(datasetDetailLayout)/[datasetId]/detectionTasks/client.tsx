@@ -710,15 +710,26 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
           </span>
         )
       case 'interrupted':
+        return (
+          <span
+            className="inline-flex items-center whitespace-nowrap"
+            title={t('sensitiveDetection.taskStatus.interrupted', { ns: 'datasetDocuments' })}
+          >
+            <span className="i-ri-stop-circle-fill size-4 text-util-colors-red-red-500" />
+            <span className="ml-2 text-xs text-util-colors-red-red-600">
+              {t('sensitiveDetection.taskStatus.interrupted', { ns: 'datasetDocuments' })}
+            </span>
+          </span>
+        )
       default:
         return (
           <span
             className="inline-flex items-center whitespace-nowrap"
-            title={t(`sensitiveDetection.taskStatus.${status === 'interrupted' ? 'interrupted' : 'pending'}`, { ns: 'datasetDocuments' })}
+            title={t('sensitiveDetection.taskStatus.pending', { ns: 'datasetDocuments' })}
           >
             <span className="i-ri-file-search-line size-4 text-text-tertiary" />
             <span className="ml-2 text-xs text-text-tertiary">
-              {t(`sensitiveDetection.taskStatus.${status === 'interrupted' ? 'interrupted' : 'pending'}`, { ns: 'datasetDocuments' })}
+              {t('sensitiveDetection.taskStatus.pending', { ns: 'datasetDocuments' })}
             </span>
           </span>
         )
