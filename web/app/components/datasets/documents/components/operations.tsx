@@ -204,20 +204,26 @@ const Operations = ({ embeddingAvailable, datasetId, detail, selectedIds, onSele
   const menuDeleteActionClassName = cn(menuActionClassName, s.deleteActionItem, 'group')
   return (
     <div className="flex items-center" onClick={e => e.stopPropagation()}>
-      {isListScene && !embeddingAvailable && (<Switch checked={false} onCheckedChange={noop} disabled={true} size="md" />)}
-      {isListScene && embeddingAvailable && (
+      {/* 暂时停用：文档列表"操作"列的启用/禁用开关。
+          恢复方法：删除下面的 `false && `（保留 isListScene 起的原条件）。 */}
+      {false && isListScene && (
         <>
-          {archived
-            ? (
-                <Popover>
-                  <PopoverTrigger nativeButton={false} openOnHover render={<div><Switch checked={false} onCheckedChange={noop} disabled={true} size="md" /></div>} />
-                  <PopoverContent popupClassName="px-3 py-2 font-semibold system-xs-regular text-text-tertiary">
-                    {t('list.action.enableWarning', { ns: 'datasetDocuments' })}
-                  </PopoverContent>
-                </Popover>
-              )
-            : <Switch checked={enabled} onCheckedChange={v => handleSwitch(v ? 'enable' : 'disable')} size="md" />}
-          <Divider className="mr-2! ml-4! h-3!" type="vertical" />
+          {!embeddingAvailable && (<Switch checked={false} onCheckedChange={noop} disabled={true} size="md" />)}
+          {embeddingAvailable && (
+            <>
+              {archived
+                ? (
+                    <Popover>
+                      <PopoverTrigger nativeButton={false} openOnHover render={<div><Switch checked={false} onCheckedChange={noop} disabled={true} size="md" /></div>} />
+                      <PopoverContent popupClassName="px-3 py-2 font-semibold system-xs-regular text-text-tertiary">
+                        {t('list.action.enableWarning', { ns: 'datasetDocuments' })}
+                      </PopoverContent>
+                    </Popover>
+                  )
+                : <Switch checked={enabled} onCheckedChange={v => handleSwitch(v ? 'enable' : 'disable')} size="md" />}
+              <Divider className="mr-2! ml-4! h-3!" type="vertical" />
+            </>
+          )}
         </>
       )}
       {embeddingAvailable && (

@@ -317,7 +317,9 @@ const DocumentDetail: FC<DocumentDetailProps> = ({ datasetId, documentId }) => {
                   <Divider type="vertical" className="mx-3! h-[14px]! bg-divider-regular!" />
                 </>
               )}
-              {documentDetail && (
+              {/* 暂时停用：文档"可用"开关。
+                  恢复方法：删除下面的 `false && `（保留 documentDetail && 原条件）。 */}
+              {false && documentDetail && (
                 <StatusItem
                   status={documentDetail.display_status || 'available'}
                   scene="detail"

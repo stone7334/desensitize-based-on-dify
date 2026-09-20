@@ -61,11 +61,26 @@ export default function NerHighlightText({ text, entities, className = '', style
       ? buildTokensFromEntities(text, entities)
       : [{ text }]
 
+  // Occurrence index among entity tokens with the same text, in render order
+  // (matches the per-(segment, text) count in sensitive-entity-list).
+  const occurrenceMap = new Map<string, number>()
+
   return (
     <div className={className} style={{ lineHeight: '26px', ...style }}>
       {tokens.map((token: NerToken, index: number) => {
         if (token.type) {
-          return <EntityToken key={`${index}-${token.type}-${token.text}`} token={token} />
+          const occurrence = occurrenceMap.get(token.text) ?? 0
+          occurrenceMap.set(token.text, occurrence + 1)
+          return (
+            <span
+              key={`${index}-${token.type}-${token.text}`}
+              data-entity-start={token.start}
+              data-entity-text={token.text}
+              data-entity-occurrence={occurrence}
+            >
+              <EntityToken token={token} />
+            </span>
+          )
         }
         return <span key={`${index}-${token.text}`}>{token.text}</span>
       })}

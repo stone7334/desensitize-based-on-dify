@@ -154,3 +154,31 @@ export function bboxToAABB(bbox: SensitiveEntity['image_bbox']): [number, number
   }
   return null
 }
+
+/**
+ * 从 OCR 逐字符框（image_char_bboxes: [[x1,y1,x2,y2], ...]）计算并集 AABB。
+ * 当 OCR 实体的 image_bbox 为 None（跨行/无法对齐行）时，用所有字符框的
+ * 并集作为字段级高亮区域，避免回退到整段闪烁。
+ */
+export function charBboxesToAABB(charBboxes: SensitiveEntity['image_char_bboxes']): [number, number, number, number] | null {
+  if (!Array.isArray(charBboxes) || charBboxes.length === 0)
+    return null
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const box of charBboxes) {
+    if (!Array.isArray(box) || box.length !== 4)
+      continue
+    const [x1, y1, x2, y2] = box as [number, number, number, number]
+    if (x2 <= x1 || y2 <= y1)
+      continue
+    minX = Math.min(minX, x1)
+    minY = Math.min(minY, y1)
+    maxX = Math.max(maxX, x2)
+    maxY = Math.max(maxY, y2)
+  }
+  if (minX === Infinity)
+    return null
+  return [minX, minY, maxX, maxY]
+}

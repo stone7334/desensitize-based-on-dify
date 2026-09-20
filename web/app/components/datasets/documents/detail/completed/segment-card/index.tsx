@@ -247,7 +247,11 @@ const SegmentCard: FC<ISegmentCardProps> = ({
           {!isFullDocMode
             ? (
                 <div className="flex items-center">
-                  <StatusItem status={enabled ? 'enabled' : 'disabled'} reverse textCls="text-text-tertiary system-xs-regular" />
+                  {/* 暂时停用：分段"已启用/已禁用"状态。
+                      恢复方法：删除下面的 `false && `。 */}
+                  {false && (
+                    <StatusItem status={enabled ? 'enabled' : 'disabled'} reverse textCls="text-text-tertiary system-xs-regular" />
+                  )}
                   {embeddingAvailable && (
                     <div className="absolute -top-2 -right-2.5 z-20 hidden items-center gap-x-0.5 rounded-[10px] border-[0.5px]
                       border-components-actionbar-border bg-components-actionbar-bg p-1 shadow-md backdrop-blur-[5px] group-hover/card:flex"

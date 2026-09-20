@@ -10,7 +10,7 @@ vi.mock('@/config', () => ({
 }))
 
 // Mock CSS module
-vi.mock('../../../index.module.css', () => ({
+vi.mock('../../index.module.css', () => ({
   default: {
     dataSourceItem: 'ds-item',
     active: 'active',
@@ -52,15 +52,38 @@ describe('DataSourceTypeSelector', () => {
   describe('interactions', () => {
     it('should call onChange and onClearPreviews on type click', () => {
       render(<DataSourceTypeSelector {...defaultProps} />)
-      fireEvent.click(screen.getByText('datasetCreation.stepOne.dataSourceType.notion'))
-      expect(defaultProps.onChange).toHaveBeenCalledWith(DataSourceType.NOTION)
-      expect(defaultProps.onClearPreviews).toHaveBeenCalledWith(DataSourceType.NOTION)
+      fireEvent.click(screen.getByText('datasetCreation.stepOne.dataSourceType.file'))
+      expect(defaultProps.onChange).toHaveBeenCalledWith(DataSourceType.FILE)
+      expect(defaultProps.onClearPreviews).toHaveBeenCalledWith(DataSourceType.FILE)
     })
 
     it('should not call onChange when disabled', () => {
       render(<DataSourceTypeSelector {...defaultProps} disabled />)
       fireEvent.click(screen.getByText('datasetCreation.stepOne.dataSourceType.notion'))
       expect(defaultProps.onChange).not.toHaveBeenCalled()
+    })
+
+    it('should not call onChange when clicking the permanently disabled notion option', () => {
+      render(<DataSourceTypeSelector {...defaultProps} />)
+      fireEvent.click(screen.getByText('datasetCreation.stepOne.dataSourceType.notion'))
+      expect(defaultProps.onChange).not.toHaveBeenCalled()
+      expect(defaultProps.onClearPreviews).not.toHaveBeenCalled()
+    })
+
+    it('should not call onChange when clicking the permanently disabled web option', () => {
+      render(<DataSourceTypeSelector {...defaultProps} />)
+      fireEvent.click(screen.getByText('datasetCreation.stepOne.dataSourceType.web'))
+      expect(defaultProps.onChange).not.toHaveBeenCalled()
+      expect(defaultProps.onClearPreviews).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('permanently disabled options', () => {
+    it('should render notion and web options with disabled style', () => {
+      render(<DataSourceTypeSelector {...defaultProps} />)
+      expect(screen.getByText('datasetCreation.stepOne.dataSourceType.notion').parentElement).toHaveClass('disabled')
+      expect(screen.getByText('datasetCreation.stepOne.dataSourceType.web').parentElement).toHaveClass('disabled')
+      expect(screen.getByText('datasetCreation.stepOne.dataSourceType.file').parentElement).not.toHaveClass('disabled')
     })
   })
 })

@@ -121,6 +121,10 @@ export type FlattenedSensitiveEntity = {
   privacy_level?: string | null
   /** Set for image-detection entities (Qwen2-VL / PP-OCRv6) — the image they were found on */
   image_url?: string | null
+  /** Normalised 0-1000 bbox for image-detection entities (same shape as SensitiveEntity.image_bbox) */
+  image_bbox?: [number, number, number, number] | [number, number][] | null
+  /** Per-character bboxes for OCR entities (same shape as SensitiveEntity.image_char_bboxes) */
+  image_char_bboxes?: [number, number, number, number][] | null
 }
 
 export type FetchSensitiveEntitiesResponse = {

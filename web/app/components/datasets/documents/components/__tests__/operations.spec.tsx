@@ -119,13 +119,16 @@ describe('Operations', () => {
       expect(screen.queryByText('datasetDocuments.list.action.settings')).not.toBeInTheDocument()
     })
 
+    /* 暂时注释：开关已禁用，相关测试同步注释，以后恢复开关时取消注释
     it('should render disabled switch when embeddingAvailable is false in list scene', () => {
       render(<Operations {...defaultProps} embeddingAvailable={false} scene="list" />)
       const disabledSwitch = screen.getByRole('switch')
       expect(disabledSwitch)!.toHaveAttribute('aria-disabled', 'true')
     })
+    */
   })
 
+  /* 暂时注释：开关已禁用，switch toggle 相关测试同步注释，以后恢复开关时取消注释
   describe('switch toggle', () => {
     it('should render switch in list scene', () => {
       render(<Operations {...defaultProps} scene="list" />)
@@ -201,6 +204,7 @@ describe('Operations', () => {
       vi.useRealTimers()
     })
   })
+  */
 
   describe('settings navigation', () => {
     it('should navigate to settings when settings button is clicked', async () => {

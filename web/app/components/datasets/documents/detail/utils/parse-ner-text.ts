@@ -15,6 +15,8 @@ export type NerToken = {
   prob?: number
   source?: string
   privacy_level?: string | null
+  /** Start offset in the original (unannotated) text — set for coordinate-based entities */
+  start?: number
 }
 
 export type SensitiveEntityInput = {
@@ -56,7 +58,7 @@ export function buildTokensFromEntities(text: string, entities: SensitiveEntityI
       continue
     if (ent.start > cursor)
       tokens.push({ text: text.slice(cursor, ent.start) })
-    tokens.push({ text: ent.entity_text, type: ent.entity_type, code: ent.code, prob: ent.prob, source: ent.source, privacy_level: ent.privacy_level })
+    tokens.push({ text: ent.entity_text, type: ent.entity_type, code: ent.code, prob: ent.prob, source: ent.source, privacy_level: ent.privacy_level, start: ent.start })
     cursor = ent.end
   }
 

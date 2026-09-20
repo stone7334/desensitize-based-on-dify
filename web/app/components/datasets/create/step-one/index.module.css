@@ -28,6 +28,10 @@
   @apply bg-components-option-card-option-bg border-[0.5px] border-components-option-card-option-border cursor-not-allowed text-text-disabled shadow-none;
 }
 
+.dataSourceItem.disabled .datasetIcon {
+  @apply opacity-40;
+}
+
 .comingTag {
   @apply flex justify-center items-center bg-white;
   position: absolute;

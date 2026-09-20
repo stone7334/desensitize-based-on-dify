@@ -2118,6 +2118,12 @@ class DatasetSensitiveEntitiesApi(Resource):
                         "source": ent.get("source"),
                         "privacy_level": ent.get("privacy_level"),
                         "image_url": ent.get("image_url"),
+                        # Image-detection entities carry a normalised 0-1000 bbox
+                        # (and per-char bboxes for OCR engines) so the frontend
+                        # can overlay a field-level highlight on the image when
+                        # the user clicks the entity in the detection-result list.
+                        "image_bbox": ent.get("image_bbox"),
+                        "image_char_bboxes": ent.get("image_char_bboxes"),
                     }
                 )
 

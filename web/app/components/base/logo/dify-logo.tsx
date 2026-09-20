@@ -6,17 +6,16 @@ import { basePath } from '@/utils/var'
 
 export type LogoStyle = 'default' | 'monochromeWhite'
 
-// logo 路径置空，隐藏 logo 显示；替换回原有路径即可恢复
 export const logoPathMap: Record<LogoStyle, string> = {
-  default: '', // 原值: '/logo/logo.svg'
-  monochromeWhite: '', // 原值: '/logo/logo-monochrome-white.svg'
+  default: '/logo/logo_blakwhite.png',
+  monochromeWhite: '/logo/logo_blakwhite.png',
 }
 
 export type LogoSize = 'large' | 'medium' | 'small'
 
 export const logoSizeMap: Record<LogoSize, string> = {
   large: 'w-16 h-7',
-  medium: 'w-12 h-[22px]',
+  medium: 'w-[63px] h-[29px]',
   small: 'w-9 h-4',
 }
 

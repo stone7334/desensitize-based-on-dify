@@ -23,6 +23,8 @@ type DataSourceOption = {
   type: DataSourceType
   iconClass?: string
   labelKey: DataSourceLabelKey
+  // 标记为 true 时卡片置灰且不可选（可恢复式禁用，去掉标记即可恢复）
+  disabled?: boolean
 }
 
 const DATA_SOURCE_OPTIONS: DataSourceOption[] = [
@@ -34,11 +36,13 @@ const DATA_SOURCE_OPTIONS: DataSourceOption[] = [
     type: DataSourceType.NOTION,
     iconClass: s.notion,
     labelKey: 'stepOne.dataSourceType.notion',
+    disabled: true,
   },
   {
     type: DataSourceType.WEB,
     iconClass: s.web,
     labelKey: 'stepOne.dataSourceType.web',
+    disabled: true,
   },
 ]
 
@@ -55,11 +59,11 @@ function DataSourceTypeSelector({
 
   const isWebEnabled = ENABLE_WEBSITE_FIRECRAWL || ENABLE_WEBSITE_JINAREADER || ENABLE_WEBSITE_WATERCRAWL
 
-  const handleTypeChange = useCallback((type: DataSourceType) => {
-    if (disabled)
+  const handleTypeChange = useCallback((option: DataSourceOption) => {
+    if (disabled || option.disabled)
       return
-    onChange(type)
-    onClearPreviews(type)
+    onChange(option.type)
+    onClearPreviews(option.type)
   }, [disabled, onChange, onClearPreviews])
 
   const visibleOptions = useMemo(() => DATA_SOURCE_OPTIONS.filter((option) => {
@@ -77,9 +81,9 @@ function DataSourceTypeSelector({
             s.dataSourceItem,
             'system-sm-medium',
             currentType === option.type && s.active,
-            disabled && currentType !== option.type && s.disabled,
+            (option.disabled || (disabled && currentType !== option.type)) && s.disabled,
           )}
-          onClick={() => handleTypeChange(option.type)}
+          onClick={() => handleTypeChange(option)}
         >
           <span className={cn(s.datasetIcon, option.iconClass)} />
           <span

@@ -39,6 +39,40 @@
   transition: all 0.2s ease;
 }
 
+/* Field-level highlight for image bbox overlay (absolute-positioned box
+   drawn on top of the matched <img>). Static border + tint stay constant;
+   an outline pulse flashes around them (sensitive-jump-pulse would
+   override the static background-color with its own keyframes). */
+.sensitive-bbox-highlight {
+  border: 2px solid #295EFF;
+  border-radius: 4px;
+  background-color: rgba(41, 94, 255, 0.18);
+  animation: sensitive-field-pulse 0.6s ease-in-out 4;
+}
+
+/* Field-level highlight for text entity spans.
+   Outline-based pulse applied to BOTH the wrapper span and the visible
+   entity pill inside it (box-shadow alone is nearly invisible on an
+   inline wrapper whose background is covered by the child pill). */
+.sensitive-field-highlight,
+.sensitive-field-highlight > span {
+  animation: sensitive-field-pulse 0.6s ease-in-out 4;
+  border-radius: 4px !important;
+}
+
+@keyframes sensitive-field-pulse {
+  0%, 100% {
+    outline: 3px solid rgba(41, 94, 255, 0);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 0 rgba(41, 94, 255, 0);
+  }
+  50% {
+    outline: 3px solid rgba(41, 94, 255, 0.9);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 6px rgba(41, 94, 255, 0.25);
+  }
+}
+
 /* Masking compare page: deeper jump pulse so the highlight is clearly
    visible against the docx-preview background.  Kept separate from the
    shared sensitive-jump-pulse so the detection page is unaffected. */

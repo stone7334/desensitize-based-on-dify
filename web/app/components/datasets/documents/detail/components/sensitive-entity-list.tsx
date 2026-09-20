@@ -40,20 +40,36 @@ export default function SensitiveEntityList({ className, datasetId, documentId }
 
   // Normalize API response (snake_case) to internal type (camelCase)
   const flattenedEntities = useMemo<FlattenedSensitiveEntity[]>(() => {
-    return allEntitiesRaw.map(e => ({
-      segmentId: e.segment_id,
-      segmentPosition: e.segment_position,
-      entityIndex: e.entity_index,
-      entity_text: e.entity_text,
-      entity_type: e.entity_type,
-      code: e.code,
-      start: e.start,
-      end: e.end,
-      prob: e.prob,
-      source: e.source,
-      privacy_level: e.privacy_level,
-      image_url: e.image_url,
-    }))
+    // Per (segment, entity_text) occurrence counter for TEXT entities only,
+    // matching the in-document order of entity spans rendered by
+    // NerHighlightText — lets the annotated-text jump fallback distinguish
+    // repeated identical entities inside one segment.
+    const occurrenceMap = new Map<string, number>()
+    return allEntitiesRaw.map((e) => {
+      let occurrenceInSegment: number | undefined
+      if (!e.image_url) {
+        const key = `${e.segment_id}\u0000${e.entity_text}`
+        occurrenceInSegment = occurrenceMap.get(key) ?? 0
+        occurrenceMap.set(key, occurrenceInSegment + 1)
+      }
+      return {
+        segmentId: e.segment_id,
+        segmentPosition: e.segment_position,
+        entityIndex: e.entity_index,
+        entity_text: e.entity_text,
+        entity_type: e.entity_type,
+        code: e.code,
+        start: e.start,
+        end: e.end,
+        prob: e.prob,
+        source: e.source,
+        privacy_level: e.privacy_level,
+        image_url: e.image_url,
+        image_bbox: e.image_bbox,
+        image_char_bboxes: e.image_char_bboxes,
+        occurrenceInSegment,
+      }
+    })
   }, [allEntitiesRaw])
 
   // Group by the stable taxonomy code when present (MemPrivacy entities) so
@@ -114,11 +130,7 @@ export default function SensitiveEntityList({ className, datasetId, documentId }
   }
 
   const handleEntityClick = (ent: FlattenedSensitiveEntity) => {
-    setTargetEntity({
-      segmentId: ent.segmentId,
-      entityIndex: ent.entityIndex,
-      segmentPosition: ent.segmentPosition,
-    })
+    setTargetEntity(ent)
   }
 
   if (totalCount === 0) {
