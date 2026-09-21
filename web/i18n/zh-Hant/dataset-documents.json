@@ -168,6 +168,8 @@
   "docMasking.taskStopped": "任務已停止",
   "docMasking.toggleEntitySidebar": "顯示/隱藏敏感類型側邊欄",
   "docMasking.toggleScrollSync": "開啟/關閉兩個預覽視窗的聯動滾動",
+  "docMasking.xlsxEntitySheetCell": "工作表{{sheet}}·{{row}}行{{col}}列",
+  "docMasking.xlsxEntitySheetImage": "工作表{{sheet}}·圖{{index}}",
   "embedding.automatic": "自動",
   "embedding.childMaxTokens": "孩子",
   "embedding.completed": "嵌入已完成",

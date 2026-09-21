@@ -12,6 +12,7 @@ itself is masking-specific: there is no upload/index stage.
 """
 
 import logging
+import os
 
 from celery import shared_task
 from celery.exceptions import Retry
@@ -84,9 +85,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
             DocMaskingTaskFile.__table__.update()
             .where(
                 DocMaskingTaskFile.task_id == task_id,
-                DocMaskingTaskFile.status.in_(
-                    [DocMaskingTaskFileStatus.MASKING, DocMaskingTaskFileStatus.FAILED]
-                ),
+                DocMaskingTaskFile.status.in_([DocMaskingTaskFileStatus.MASKING, DocMaskingTaskFileStatus.FAILED]),
             )
             .values(status=DocMaskingTaskFileStatus.PENDING)
         )
@@ -187,9 +186,20 @@ def _run_doc_masking_task_impl(self, task_id: str):
     total_updated = task.completed_files or 0
     total_failed = task.failed_files or 0
 
-    # Timestamp shared by every file of this tick so re-runs group cleanly.
-    # The per-file masked copy name is <原名>_脱敏_<时间戳>.docx.
-    from internal.docx_mask.masker import build_masked_output_path, mask_docx_file
+    # Per-format maskers: docx and xlsx are dispatched by file extension so
+    # each pipeline stays independent (xlsx_mask never touches docx_mask
+    # code and vice versa).
+    from internal.docx_mask.masker import build_masked_output_path as build_docx_path
+    from internal.docx_mask.masker import mask_docx_file
+    from internal.xlsx_mask.masker import build_masked_output_path as build_xlsx_path
+    from internal.xlsx_mask.masker import mask_xlsx_file
+
+    def _masker_for(file_name: str):
+        ext = os.path.splitext(file_name)[1].lower().lstrip(".")
+        if ext == "xlsx":
+            return build_xlsx_path, mask_xlsx_file
+        # Default to docx for .docx and anything else (historical behaviour).
+        return build_docx_path, mask_docx_file
 
     while True:
         # Check for interruption
@@ -202,9 +212,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
             select(DocMaskingTaskFile)
             .where(
                 DocMaskingTaskFile.task_id == task_id,
-                DocMaskingTaskFile.status.in_(
-                    [DocMaskingTaskFileStatus.PENDING, DocMaskingTaskFileStatus.MASKING]
-                ),
+                DocMaskingTaskFile.status.in_([DocMaskingTaskFileStatus.PENDING, DocMaskingTaskFileStatus.MASKING]),
             )
             .order_by(DocMaskingTaskFile.created_at.asc(), DocMaskingTaskFile.id.asc())
             .limit(1)
@@ -263,8 +271,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 logger.exception("Failed to persist paragraph progress for task %s", task_id)
 
         try:
-            output_path = build_masked_output_path(task_file.file_path)
-            stats = mask_docx_file(
+            build_path, mask_file = _masker_for(task_file.file_name)
+            output_path = build_path(task_file.file_path)
+            stats = mask_file(
                 file_path=task_file.file_path,
                 output_path=output_path,
                 tenant_id=tenant_id,

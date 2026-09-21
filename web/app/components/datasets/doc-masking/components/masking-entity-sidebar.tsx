@@ -36,6 +36,14 @@ export type UnifiedEntity = {
   location?: MaskedTextEntity['location']
   image_index?: number
   /**
+   * xlsx entities: 0-based worksheet ordinal and cell coordinates.  Absent
+   * for docx entities — when present the location renders as a sheet/cell
+   * chip instead of the docx paragraph/table labels.
+   */
+  sheetIndex?: number
+  sheetRow?: number
+  sheetCol?: number
+  /**
    * 0–1000 normalised location: flat [x1,y1,x2,y2] (Qwen2-VL) or a
    * four-point polygon [[x,y] × 4] (PP-OCR).
    */
@@ -116,6 +124,40 @@ const MaskingEntitySidebar: FC<MaskingEntitySidebarProps> = ({ entities, loading
   }
 
   const renderLocation = (ent: UnifiedEntity) => {
+    // xlsx entities: worksheet ordinal + cell coordinates (text) or
+    // worksheet + embedded-image ordinal (image).
+    if (ent.sheetIndex != null) {
+      const sheet = TWO_DIGIT(ent.sheetIndex + 1)
+      if (ent.kind === 'image') {
+        const label = tDocNs('docMasking.xlsxEntitySheetImage', {
+          sheet,
+          index: TWO_DIGIT((ent.image_index ?? 0) + 1),
+        })
+        return (
+          <span
+            className="inline-flex items-center gap-x-0.5 rounded bg-[#eff4ff] px-1.5 py-0.5 system-xs-medium text-[#1d4ed8]"
+            title={label}
+          >
+            <span className="i-ri-image-line inline-block size-3" />
+            {label}
+          </span>
+        )
+      }
+      const label = tDocNs('docMasking.xlsxEntitySheetCell', {
+        sheet,
+        row: TWO_DIGIT((ent.sheetRow ?? 0) + 1),
+        col: TWO_DIGIT((ent.sheetCol ?? 0) + 1),
+      })
+      return (
+        <span
+          className="inline-flex items-center gap-x-0.5 rounded bg-black/5 px-1.5 py-0.5 system-xs-medium text-text-tertiary"
+          title={label}
+        >
+          <span className="i-ri-table-line inline-block size-3" />
+          {label}
+        </span>
+      )
+    }
     if (ent.kind === 'image') {
       return (
         <span

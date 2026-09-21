@@ -95,7 +95,12 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
 
   const allSelected = allPaths.length > 0 && allPaths.every(p => selectedPaths.includes(p))
 
-  const isDocx = (file: LocalFileInfo) => file.extension?.toLowerCase() === 'docx'
+  // Files supported by the before/after compare view (docx-preview or the
+  // Univer-based xlsx compare page).
+  const isPreviewable = (file: LocalFileInfo) => {
+    const ext = file.extension?.toLowerCase()
+    return ext === 'docx' || ext === 'xlsx'
+  }
 
   const renderStatus = (file: LocalFileInfo) => {
     if (file.masked) {
@@ -191,7 +196,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
           <tbody className="text-text-secondary">
             {visibleFiles.map((file, index) => {
               const isSelected = selectedPaths.includes(file.absolute_path)
-              const canPreview = isDocx(file)
+              const canPreview = isPreviewable(file)
               // Colour the whole row's text by masking status: masked source →
               // green, masked copy → orange, everything else keeps defaults.
               const rowTextColor = file.masked_copy

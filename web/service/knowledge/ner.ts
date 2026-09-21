@@ -171,6 +171,251 @@ export function savePiIDetectionMode(data: SavePIIDetectionModeRequest): Promise
   return post<SavePIIDetectionModeResponse>('/inner/raner/code-dictionary', { body: data })
 }
 
+// ---------------------------------------------------------------------------
+// Excel (xlsx) masking / render settings — 13 independent code_dictionary
+// rows, each addressed by a distinct code_type.  Each row holds one scalar
+// value so the masker can read / write without parsing / validating a JSON
+// blob, and callers only need to save the fields that actually changed.
+// ---------------------------------------------------------------------------
+
+export const XLSX_CODE_TYPE_ROW_LIMIT = 'xlsxrowlimit'
+export const XLSX_CODE_TYPE_ENABLE = 'xlsxenable'
+export const XLSX_CODE_TYPE_STRATEGY = 'xlsxstrategy'
+export const XLSX_CODE_TYPE_HEADER_ROWS = 'xlsxheaderrows'
+export const XLSX_CODE_TYPE_MERGED_CELL = 'xlsxmergedcell'
+export const XLSX_CODE_TYPE_DELIMITER = 'xlsxdelimiter'
+export const XLSX_CODE_TYPE_CELL_FALLBACK = 'xlsxcellfallback'
+export const XLSX_CODE_TYPE_ROW_THRESHOLD = 'xlsxrowthreshold'
+export const XLSX_CODE_TYPE_TEXT_ONLY = 'xsltonlytext'
+export const XLSX_CODE_TYPE_SKIP_BLANK = 'xlsxskipblank'
+export const XLSX_CODE_TYPE_SKIP_FORMULA = 'xlsxskipformula'
+export const XLSX_CODE_TYPE_MASK_RULE_SRC = 'xlsxmaskrulesrc'
+export const XLSX_CODE_TYPE_FORMULA_CELL = 'xlsxformulacell'
+export const XLSX_CODE_TYPE_MULTI_HEAD = 'xlsxmultihead'
+export const XLSX_CODE_TYPE_COL_PLACEHOLDER = 'xlsxcolph'
+export const XLSX_CODE_TYPE_BATCH_SPLIT = 'xlsxbatchsplit'
+export const XLSX_CODE_TYPE_BATCH_MAX_CHARS = 'xlsxmaxchars'
+
+export const XLSX_ROW_RENDER_LIMIT_DEFAULT = 5000
+export const XLSX_ROW_RENDER_LIMIT_MIN = 100
+export const XLSX_ROW_RENDER_LIMIT_MAX = 50000
+
+/** Legacy code_type that held the bare-number row limit before the split. */
+const XLSX_SEGMENT_LEGACY_CODE_TYPE = 'xlsxsegment'
+
+/** Clamp / validate a raw input value to the supported row-limit range. */
+export function normalizeXlsxRowRenderLimit(raw: string | number | null | undefined): number {
+  const n = Number.parseInt(String(raw ?? ''), 10)
+  if (!Number.isFinite(n))
+    return XLSX_ROW_RENDER_LIMIT_DEFAULT
+  return Math.min(XLSX_ROW_RENDER_LIMIT_MAX, Math.max(XLSX_ROW_RENDER_LIMIT_MIN, n))
+}
+
+/** Read the configured per-sheet row render limit (falls back to default). */
+export async function fetchXlsxRowRenderLimit(): Promise<number> {
+  // New storage: dedicated 'xlsxrowlimit' row.
+  try {
+    const res = await fetchCodeDictionary(XLSX_CODE_TYPE_ROW_LIMIT)
+    const first = res.entries[0]
+    if (first)
+      return normalizeXlsxRowRenderLimit(first.code_name)
+  }
+  catch {
+    // Fall through to the legacy row below.
+  }
+  // Legacy storage: the pre-split 'xlsxsegment' row held a bare number.
+  try {
+    const res = await fetchCodeDictionary(XLSX_SEGMENT_LEGACY_CODE_TYPE)
+    const first = res.entries[0]
+    if (first)
+      return normalizeXlsxRowRenderLimit(first.code_name)
+  }
+  catch {
+    // Missing/unreadable row → default keeps the compare page usable.
+  }
+  return XLSX_ROW_RENDER_LIMIT_DEFAULT
+}
+
+// ---- Full xlsx-segment setting object (consumed by the settings tab) ----
+
+export type XlsxSegmentSettings = {
+  rowRenderLimit: number
+  globalEnable: boolean
+  mainStrategy: 'table_first' | 'row_level' | 'cell_only' | 'auto_fallback'
+  headerRows: number
+  mergedCell: 'top_left' | 'all'
+  delimiter: string
+  cellFallbackEnable: boolean
+  rowThreshold: number
+  textOnly: boolean
+  skipBlank: boolean
+  skipFormulaNumber: boolean
+  maskRuleSource: 'reuse' | 'full_stellar'
+  formulaCell: 'to_stellar' | 'keep_formula' | 'skip'
+  multilevelHeader: 'join' | 'last' | 'first'
+  colNamePlaceholder: boolean
+  batchSplit: boolean
+  batchMaxChars: number
+}
+
+export const XLSX_SEGMENT_DEFAULTS: XlsxSegmentSettings = {
+  rowRenderLimit: XLSX_ROW_RENDER_LIMIT_DEFAULT,
+  globalEnable: true,
+  mainStrategy: 'auto_fallback',
+  headerRows: 1,
+  mergedCell: 'top_left',
+  delimiter: '\n',
+  cellFallbackEnable: true,
+  rowThreshold: 5,
+  textOnly: true,
+  skipBlank: true,
+  skipFormulaNumber: true,
+  maskRuleSource: 'reuse',
+  formulaCell: 'to_stellar',
+  multilevelHeader: 'join',
+  colNamePlaceholder: true,
+  batchSplit: false,
+  batchMaxChars: 4000,
+}
+
+function _codeBool(name: string, fallback: boolean): boolean {
+  const v = name.trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(v))
+    return true
+  if (['0', 'false', 'no', 'off'].includes(v))
+    return false
+  return fallback
+}
+
+function _codeInt(name: string, fallback: number, minVal?: number, maxVal?: number): number {
+  const n = Number.parseInt(name, 10)
+  if (!Number.isFinite(n))
+    return fallback
+  if (minVal !== undefined && n < minVal)
+    return minVal
+  if (maxVal !== undefined && n > maxVal)
+    return maxVal
+  return n
+}
+
+function _codeStr(name: string, fallback: string): string {
+  // UI sends "\\n" (two chars) for literal newline; convert back.
+  return name.replace(/\\n/g, '\n').replace(/\\t/g, '\t') || fallback
+}
+
+type EntriesMap = Record<string, string>
+
+/** Fetch every xlsx code_type row in parallel and assemble the settings object. */
+export async function fetchXlsxSegmentSettings(): Promise<XlsxSegmentSettings> {
+  const allCodes = [
+    XLSX_CODE_TYPE_ROW_LIMIT,
+    XLSX_CODE_TYPE_ENABLE,
+    XLSX_CODE_TYPE_STRATEGY,
+    XLSX_CODE_TYPE_HEADER_ROWS,
+    XLSX_CODE_TYPE_MERGED_CELL,
+    XLSX_CODE_TYPE_DELIMITER,
+    XLSX_CODE_TYPE_CELL_FALLBACK,
+    XLSX_CODE_TYPE_ROW_THRESHOLD,
+    XLSX_CODE_TYPE_TEXT_ONLY,
+    XLSX_CODE_TYPE_SKIP_BLANK,
+    XLSX_CODE_TYPE_SKIP_FORMULA,
+    XLSX_CODE_TYPE_MASK_RULE_SRC,
+    XLSX_CODE_TYPE_FORMULA_CELL,
+    XLSX_CODE_TYPE_MULTI_HEAD,
+    XLSX_CODE_TYPE_COL_PLACEHOLDER,
+    XLSX_CODE_TYPE_BATCH_SPLIT,
+    XLSX_CODE_TYPE_BATCH_MAX_CHARS,
+    XLSX_SEGMENT_LEGACY_CODE_TYPE,
+  ]
+  const map: EntriesMap = {}
+  const results = await Promise.allSettled(allCodes.map(c => fetchCodeDictionary(c)))
+  results.forEach((res, idx) => {
+    const codeType = allCodes[idx]
+    if (codeType && res.status === 'fulfilled') {
+      const first = res.value.entries[0]
+      if (first)
+        map[codeType] = first.code_name
+    }
+  })
+  const d = XLSX_SEGMENT_DEFAULTS
+  return {
+    rowRenderLimit: _codeInt(
+      map[XLSX_CODE_TYPE_ROW_LIMIT] ?? map[XLSX_SEGMENT_LEGACY_CODE_TYPE] ?? '',
+      d.rowRenderLimit,
+      XLSX_ROW_RENDER_LIMIT_MIN,
+      XLSX_ROW_RENDER_LIMIT_MAX,
+    ),
+    globalEnable: _codeBool(map[XLSX_CODE_TYPE_ENABLE] ?? '', d.globalEnable),
+    mainStrategy: (map[XLSX_CODE_TYPE_STRATEGY] as XlsxSegmentSettings['mainStrategy'] | undefined) ?? d.mainStrategy,
+    headerRows: _codeInt(map[XLSX_CODE_TYPE_HEADER_ROWS] ?? '', d.headerRows, 0, 20),
+    mergedCell: (map[XLSX_CODE_TYPE_MERGED_CELL] as XlsxSegmentSettings['mergedCell'] | undefined) ?? d.mergedCell,
+    delimiter: _codeStr(map[XLSX_CODE_TYPE_DELIMITER] ?? '', d.delimiter),
+    cellFallbackEnable: _codeBool(map[XLSX_CODE_TYPE_CELL_FALLBACK] ?? '', d.cellFallbackEnable),
+    rowThreshold: _codeInt(map[XLSX_CODE_TYPE_ROW_THRESHOLD] ?? '', d.rowThreshold, 1, 100),
+    textOnly: _codeBool(map[XLSX_CODE_TYPE_TEXT_ONLY] ?? '', d.textOnly),
+    skipBlank: _codeBool(map[XLSX_CODE_TYPE_SKIP_BLANK] ?? '', d.skipBlank),
+    skipFormulaNumber: _codeBool(map[XLSX_CODE_TYPE_SKIP_FORMULA] ?? '', d.skipFormulaNumber),
+    maskRuleSource: (map[XLSX_CODE_TYPE_MASK_RULE_SRC] as XlsxSegmentSettings['maskRuleSource'] | undefined) ?? d.maskRuleSource,
+    formulaCell: (map[XLSX_CODE_TYPE_FORMULA_CELL] as XlsxSegmentSettings['formulaCell'] | undefined) ?? d.formulaCell,
+    multilevelHeader: (map[XLSX_CODE_TYPE_MULTI_HEAD] as XlsxSegmentSettings['multilevelHeader'] | undefined) ?? d.multilevelHeader,
+    colNamePlaceholder: _codeBool(map[XLSX_CODE_TYPE_COL_PLACEHOLDER] ?? '', d.colNamePlaceholder),
+    batchSplit: _codeBool(map[XLSX_CODE_TYPE_BATCH_SPLIT] ?? '', d.batchSplit),
+    batchMaxChars: _codeInt(map[XLSX_CODE_TYPE_BATCH_MAX_CHARS] ?? '', d.batchMaxChars, 100, 200000),
+  }
+}
+
+/** Upsert multiple xlsx setting rows; each call only writes the fields that changed. */
+export async function saveXlsxSegmentSettings(
+  payload: Partial<XlsxSegmentSettings>,
+  original: XlsxSegmentSettings,
+): Promise<number> {
+  const tasks: Promise<unknown>[] = []
+  const push = (codeType: string, value: string) => {
+    tasks.push(savePiIDetectionMode({ code_type: codeType, code_name: value }))
+  }
+  if (payload.rowRenderLimit !== undefined && payload.rowRenderLimit !== original.rowRenderLimit)
+    push(XLSX_CODE_TYPE_ROW_LIMIT, String(normalizeXlsxRowRenderLimit(payload.rowRenderLimit)))
+  if (payload.globalEnable !== undefined && payload.globalEnable !== original.globalEnable)
+    push(XLSX_CODE_TYPE_ENABLE, String(payload.globalEnable))
+  if (payload.mainStrategy !== undefined && payload.mainStrategy !== original.mainStrategy)
+    push(XLSX_CODE_TYPE_STRATEGY, payload.mainStrategy)
+  if (payload.headerRows !== undefined && payload.headerRows !== original.headerRows)
+    push(XLSX_CODE_TYPE_HEADER_ROWS, String(Math.max(0, Math.min(20, Math.floor(payload.headerRows)))))
+  if (payload.mergedCell !== undefined && payload.mergedCell !== original.mergedCell)
+    push(XLSX_CODE_TYPE_MERGED_CELL, payload.mergedCell)
+  if (payload.delimiter !== undefined && payload.delimiter !== original.delimiter) {
+    // UI: escape backslashes so the two-char `\n` sent over the wire lands
+    // as a literal newline on the DB (backend stores "\\n", reads it back
+    // and calls str.replace("\\n", "\n") before feeding the masker).
+    const escaped = payload.delimiter.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\t/g, '\\t')
+    push(XLSX_CODE_TYPE_DELIMITER, escaped)
+  }
+  if (payload.cellFallbackEnable !== undefined && payload.cellFallbackEnable !== original.cellFallbackEnable)
+    push(XLSX_CODE_TYPE_CELL_FALLBACK, String(payload.cellFallbackEnable))
+  if (payload.rowThreshold !== undefined && payload.rowThreshold !== original.rowThreshold)
+    push(XLSX_CODE_TYPE_ROW_THRESHOLD, String(Math.max(1, Math.min(100, Math.floor(payload.rowThreshold)))))
+  if (payload.textOnly !== undefined && payload.textOnly !== original.textOnly)
+    push(XLSX_CODE_TYPE_TEXT_ONLY, String(payload.textOnly))
+  if (payload.skipBlank !== undefined && payload.skipBlank !== original.skipBlank)
+    push(XLSX_CODE_TYPE_SKIP_BLANK, String(payload.skipBlank))
+  if (payload.skipFormulaNumber !== undefined && payload.skipFormulaNumber !== original.skipFormulaNumber)
+    push(XLSX_CODE_TYPE_SKIP_FORMULA, String(payload.skipFormulaNumber))
+  if (payload.maskRuleSource !== undefined && payload.maskRuleSource !== original.maskRuleSource)
+    push(XLSX_CODE_TYPE_MASK_RULE_SRC, payload.maskRuleSource)
+  if (payload.formulaCell !== undefined && payload.formulaCell !== original.formulaCell)
+    push(XLSX_CODE_TYPE_FORMULA_CELL, payload.formulaCell)
+  if (payload.multilevelHeader !== undefined && payload.multilevelHeader !== original.multilevelHeader)
+    push(XLSX_CODE_TYPE_MULTI_HEAD, payload.multilevelHeader)
+  if (payload.colNamePlaceholder !== undefined && payload.colNamePlaceholder !== original.colNamePlaceholder)
+    push(XLSX_CODE_TYPE_COL_PLACEHOLDER, String(payload.colNamePlaceholder))
+  if (payload.batchSplit !== undefined && payload.batchSplit !== original.batchSplit)
+    push(XLSX_CODE_TYPE_BATCH_SPLIT, String(payload.batchSplit))
+  if (payload.batchMaxChars !== undefined && payload.batchMaxChars !== original.batchMaxChars)
+    push(XLSX_CODE_TYPE_BATCH_MAX_CHARS, String(Math.max(100, Math.min(200000, Math.floor(payload.batchMaxChars)))))
+  await Promise.all(tasks)
+  return tasks.length
+}
+
 export type VlPromptResponse = {
   content: string
   default_content: string

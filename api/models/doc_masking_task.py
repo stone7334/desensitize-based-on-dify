@@ -171,15 +171,11 @@ class DocMaskingTaskFile(TypeBase):
     output_file_name: Mapped[str | None] = mapped_column(sa.String(500), nullable=True, default=None)
     # Statistics: detected text entities replaced with an equal-length
     # star mask and embedded images burned with the configured mask mode.
-    text_entities_count: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
+    text_entities_count: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     image_entities_count: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
     )
-    images_masked_count: Mapped[int] = mapped_column(
-        sa.Integer, nullable=False, server_default=sa.text("0"), default=0
-    )
+    images_masked_count: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     # Detected sensitive-entity detail captured while masking, kept for the
     # future type sidebar. Same entity field names as the detection pipeline
     # (``document_segments.sensitive_entities*``) plus a docx ``location``.

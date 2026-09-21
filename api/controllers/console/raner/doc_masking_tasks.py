@@ -40,8 +40,8 @@ from .ner import (
 
 logger = logging.getLogger(__name__)
 
-# Masking currently supports Word documents only.
-DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {"docx"}
+# Masking supports Word (.docx) and Excel (.xlsx) documents.
+DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {"docx", "xlsx"}
 
 
 # ---------------------------------------------------------------------------
@@ -106,9 +106,7 @@ def _serialize_task(task: DocMaskingTask, include_files: bool = False, files: li
             "current_paragraph_total": task.current_paragraph_total,
             "started_at": task.started_at.isoformat() if task.started_at else None,
             "completed_at": task.completed_at.isoformat() if task.completed_at else None,
-            "processing_started_at": (
-                task.processing_started_at.isoformat() if task.processing_started_at else None
-            ),
+            "processing_started_at": (task.processing_started_at.isoformat() if task.processing_started_at else None),
             "created_by": task.created_by,
             "created_at": task.created_at.isoformat() if task.created_at else None,
             "updated_at": task.updated_at.isoformat() if task.updated_at else None,
@@ -120,14 +118,11 @@ def _serialize_task(task: DocMaskingTask, include_files: bool = False, files: li
     if include_files:
         try:
             if files is None:
-                rows = (
-                    db.session.scalars(
-                        select(DocMaskingTaskFile)
-                        .where(DocMaskingTaskFile.task_id == task.id)
-                        .order_by(DocMaskingTaskFile.created_at.asc(), DocMaskingTaskFile.id.asc())
-                    )
-                    .all()
-                )
+                rows = db.session.scalars(
+                    select(DocMaskingTaskFile)
+                    .where(DocMaskingTaskFile.task_id == task.id)
+                    .order_by(DocMaskingTaskFile.created_at.asc(), DocMaskingTaskFile.id.asc())
+                ).all()
                 result["files"] = [_serialize_task_file(f) for f in rows]
             else:
                 result["files"] = [_serialize_task_file(f) for f in files]
@@ -498,9 +493,7 @@ class DocMaskingTaskRunApi(Resource):
             DocMaskingTaskFile.__table__.update()
             .where(
                 DocMaskingTaskFile.task_id == task_id_str,
-                DocMaskingTaskFile.status.in_(
-                    [DocMaskingTaskFileStatus.MASKING, DocMaskingTaskFileStatus.FAILED]
-                ),
+                DocMaskingTaskFile.status.in_([DocMaskingTaskFileStatus.MASKING, DocMaskingTaskFileStatus.FAILED]),
             )
             .values(status=DocMaskingTaskFileStatus.PENDING)
         )
@@ -608,22 +601,19 @@ class DocMaskingTaskByFileApi(Resource):
         # Validates whitelist / traversal and confirms the original exists.
         normalized = _validate_local_file_path(file_path, DOC_MASKING_ALLOWED_EXTENSIONS)
 
-        row = (
-            db.session.execute(
-                select(DocMaskingTaskFile)
-                .where(
-                    DocMaskingTaskFile.tenant_id == current_tenant_id,
-                    DocMaskingTaskFile.dataset_id == dataset_id_str,
-                    # Case-insensitive path match (Windows drive-letter casing)
-                    func.lower(DocMaskingTaskFile.file_path) == normalized.lower(),
-                    DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
-                    DocMaskingTaskFile.output_path.is_not(None),
-                )
-                .order_by(DocMaskingTaskFile.completed_at.desc().nullslast(), DocMaskingTaskFile.id.desc())
-                .limit(1)
+        row = db.session.execute(
+            select(DocMaskingTaskFile)
+            .where(
+                DocMaskingTaskFile.tenant_id == current_tenant_id,
+                DocMaskingTaskFile.dataset_id == dataset_id_str,
+                # Case-insensitive path match (Windows drive-letter casing)
+                func.lower(DocMaskingTaskFile.file_path) == normalized.lower(),
+                DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+                DocMaskingTaskFile.output_path.is_not(None),
             )
-            .scalar_one_or_none()
-        )
+            .order_by(DocMaskingTaskFile.completed_at.desc().nullslast(), DocMaskingTaskFile.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
 
         if not row:
             return {"file": None}, 200
@@ -636,9 +626,7 @@ def _entity_list(value: Any) -> list[dict]:
     return value if isinstance(value, list) else []
 
 
-@console_ns.route(
-    "/datasets/<uuid:dataset_id>/doc-masking-task-files/<uuid:file_id>/entities"
-)
+@console_ns.route("/datasets/<uuid:dataset_id>/doc-masking-task-files/<uuid:file_id>/entities")
 class DocMaskingTaskFileEntitiesApi(Resource):
     """Return the detected-entity detail stored for one masked task file.
 
@@ -735,9 +723,15 @@ class LocalFileDownloadApi(Resource):
         normalized = _validate_local_file_path(raw_path, DOC_MASKING_ALLOWED_EXTENSIONS)
 
         file_name = os.path.basename(normalized)
+        ext = os.path.splitext(normalized)[1].lower().lstrip(".")
+        mimetype = (
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            if ext == "xlsx"
+            else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
         return send_file(
             normalized,
-            mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            mimetype=mimetype,
             as_attachment=False,
             download_name=file_name,
         )

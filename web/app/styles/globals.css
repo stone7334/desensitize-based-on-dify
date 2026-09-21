@@ -130,6 +130,39 @@
   animation: masking-image-jump-pulse 1.2s ease-in-out 2;
 }
 
+/* Xlsx compare page (Univer canvas): cell jump pulse — same 1.2s × 2
+   rhythm as the docx pulse, but the ring overlays a whole grid cell so the
+   fill stays translucent enough to keep the cell value readable. */
+@keyframes xlsx-masking-jump-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(41, 94, 255, 0.85);
+    background-color: rgba(41, 94, 255, 0.06);
+    border-color: rgba(41, 94, 255, 0.9);
+  }
+  25% {
+    box-shadow: 0 0 0 5px rgba(41, 94, 255, 0.55);
+    background-color: rgba(41, 94, 255, 0.2);
+    border-color: rgba(41, 94, 255, 1);
+  }
+  50% {
+    box-shadow: 0 0 0 9px rgba(41, 94, 255, 0.4);
+    background-color: rgba(41, 94, 255, 0.28);
+    border-color: rgba(41, 94, 255, 1);
+  }
+  75% {
+    box-shadow: 0 0 0 5px rgba(41, 94, 255, 0.55);
+    background-color: rgba(41, 94, 255, 0.2);
+    border-color: rgba(41, 94, 255, 1);
+  }
+}
+
+.xlsx-masking-jump-highlight {
+  border: 2px solid rgba(41, 94, 255, 0.9);
+  border-radius: 4px;
+  animation: xlsx-masking-jump-pulse 1.2s ease-in-out 2;
+}
+
 /* Thin scrollbar for detection tasks page tables */
 .dt-scroll {
   scrollbar-width: thin;

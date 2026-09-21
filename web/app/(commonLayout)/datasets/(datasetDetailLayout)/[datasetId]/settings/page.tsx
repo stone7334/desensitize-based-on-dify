@@ -7,6 +7,7 @@ import Form from '@/app/components/datasets/settings/form'
 import ImageDetectionSection from '@/app/components/datasets/settings/form/components/image-detection-section'
 import MemprivacyScopeSection from '@/app/components/datasets/settings/form/components/memprivacy-scope-section'
 import SensitiveModelSection from '@/app/components/datasets/settings/form/components/sensitive-model-section'
+import XlsxSegmentSection from '@/app/components/datasets/settings/form/components/xlsx-segment-section'
 
 const Settings = () => {
   const { t } = useTranslation('datasetSettings')
@@ -17,6 +18,7 @@ const Settings = () => {
     { key: 'settings2', label: '文本检测模型设置' },
     { key: 'settings4', label: '模型敏感信息范围' },
     { key: 'settings3', label: '图像检测模型设置' },
+    { key: 'settings5', label: t('form.xlsxSegment.tabLabel') },
   ]
 
   return (
@@ -64,6 +66,11 @@ const Settings = () => {
         {activeTab === 'settings3' && (
           <div className="px-20 pt-4 pb-8">
             <ImageDetectionSection />
+          </div>
+        )}
+        {activeTab === 'settings5' && (
+          <div className="px-20 pt-4 pb-8">
+            <XlsxSegmentSection />
           </div>
         )}
       </div>

@@ -171,6 +171,8 @@
   "docMasking.taskStopped": "Task stopped",
   "docMasking.toggleEntitySidebar": "Show/hide sensitive-type sidebar",
   "docMasking.toggleScrollSync": "Link/unlink synchronized scrolling of the two previews",
+  "docMasking.xlsxEntitySheetCell": "Sheet {{sheet}} · R{{row}}C{{col}}",
+  "docMasking.xlsxEntitySheetImage": "Sheet {{sheet}} · Img {{index}}",
   "embedding.automatic": "Automatic",
   "embedding.childMaxTokens": "Child",
   "embedding.completed": "Embedding completed",

@@ -1,0 +1,904 @@
+'use client'
+import type { FC, RefObject } from 'react'
+import type { UnifiedEntity } from './masking-entity-sidebar'
+import type { XlsxCellLocation, XlsxOverlayEntity, XlsxWorkbookLike } from './xlsx-highlight'
+import type { MaskedImageEntity, MaskedTextEntity } from '@/service/knowledge/doc-masking-tasks'
+import { useQuery } from '@tanstack/react-query'
+import { LocaleType, mergeLocales } from '@univerjs/core'
+import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core'
+import UniverPresetSheetsCoreEnUS from '@univerjs/preset-sheets-core/locales/en-US'
+import UniverPresetSheetsCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN'
+import { UniverSheetsDrawingPreset } from '@univerjs/preset-sheets-drawing'
+import UniverPresetSheetsDrawingEnUS from '@univerjs/preset-sheets-drawing/locales/en-US'
+import UniverPresetSheetsDrawingZhCN from '@univerjs/preset-sheets-drawing/locales/zh-CN'
+import { createUniver } from '@univerjs/presets'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { importFile } from 'univer-file-import'
+import Loading from '@/app/components/base/loading'
+import { resolveEntityConfig } from '@/app/components/datasets/documents/detail/utils/sensitive-entity-configs'
+import { getMaskedFileByOriginalPath, getMaskedTaskFileEntities } from '@/service/knowledge/doc-masking-tasks'
+import { fetchXlsxRowRenderLimit } from '@/service/knowledge/ner'
+import { fetchLocalDocxArrayBuffer } from '@/service/knowledge/sensitive-detection'
+import MaskingEntitySidebar from './masking-entity-sidebar'
+import {
+  clampWorkbookRows,
+  getCellRectInHost,
+  getSheetIndex,
+  hexToRgba,
+  pulseXlsxCell,
+  XlsxHighlightLayer,
+} from './xlsx-highlight'
+import '@univerjs/preset-sheets-core/lib/index.css'
+import '@univerjs/preset-sheets-drawing/lib/index.css'
+
+// ---------------------------------------------------------------------------
+// Wire types (backend xlsx entity payload, step 1)
+// ---------------------------------------------------------------------------
+
+type XlsxTextLocation = {
+  sheet_index: number
+  row: number
+  col: number
+  in_cell_start?: number
+  in_cell_end?: number
+  mask_start?: number
+  mask_end?: number
+}
+
+type XlsxTextEntityWire = Omit<MaskedTextEntity, 'location'> & {
+  location: XlsxTextLocation
+}
+
+type XlsxImageEntityWire = MaskedImageEntity & {
+  sheet_index?: number
+}
+
+// ---------------------------------------------------------------------------
+// openpyxl drawing-XML normalisation (import-compatibility shim)
+// ---------------------------------------------------------------------------
+//
+// openpyxl writes ``xl/drawings/*.xml`` with the spreadsheetDrawing namespace
+// as the DEFAULT namespace (unprefixed ``<oneCellAnchor>``), while the exceljs
+// build bundled in univer-file-import only recognises Excel's ``xdr:``-prefixed
+// tags and crashes ("Cannot read properties of undefined (reading 'anchors')")
+// while reconciling drawings.  Masked outputs are re-saved by openpyxl, so
+// every masked workbook embedding pictures would otherwise fail to load here.
+// The shim rewrites those entries to ``xdr:``-prefixed form; native
+// Excel/WPS files already carry the prefix and pass through byte-unchanged.
+
+const SPREADSHEET_DRAWING_NS = 'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing'
+const DRAWING_ENTRY_RE = /^xl\/drawings\/drawing\d+\.xml$/
+
+function addXdrPrefix(xml: string): string {
+  // Rewrite the root element, then prefix every tag name without an existing
+  // prefix (``a:``/``r:`` and the freshly rewritten ``xdr:`` tags are skipped).
+  let out = xml
+    .replace('<wsDr', '<xdr:wsDr')
+    .replace(`xmlns="${SPREADSHEET_DRAWING_NS}"`, `xmlns:xdr="${SPREADSHEET_DRAWING_NS}"`)
+  out = out.replace(/<(\/)?([a-z]\w*)(?![\w:])/gi, '<$1xdr:$2')
+  return out
+}
+
+/** Rewrite openpyxl default-namespace drawing parts; identity for other files. */
+function normalizeOpenpyxlDrawings(buffer: ArrayBuffer): Uint8Array {
+  const entries = unzipSync(new Uint8Array(buffer))
+  let changed = false
+  for (const entryPath of Object.keys(entries)) {
+    const entry = entries[entryPath]
+    if (entry instanceof Uint8Array && DRAWING_ENTRY_RE.test(entryPath)) {
+      const xml = strFromU8(entry)
+      if (xml.includes(`xmlns="${SPREADSHEET_DRAWING_NS}"`)) {
+        entries[entryPath] = strToU8(addXdrPrefix(xml))
+        changed = true
+      }
+    }
+  }
+  return changed ? zipSync(entries) : new Uint8Array(buffer)
+}
+
+// ---------------------------------------------------------------------------
+// Floating-image anchors extracted from the imported SHEET_DRAWING_PLUGIN
+// resource (univer-file-import turns xlsx drawings into workbook resources
+// keyed per worksheet).  The backend ``image_index`` is per-sheet, following
+// openpyxl's ``_images`` order, which matches the importer's drawing order.
+// ---------------------------------------------------------------------------
+
+type XlsxImageAnchor = { row: number, col: number }
+type XlsxImageAnchorMap = Map<number, XlsxImageAnchor[]>
+
+type ImportedDrawingResource = { name?: string, data?: string }
+type ImportedDrawing = {
+  subUnitId?: string
+  drawingType?: number
+  sheetTransform?: { from?: { row?: number, column?: number } }
+}
+type ImportedWorkbookWithResources = {
+  resources?: ImportedDrawingResource[]
+}
+
+function extractImageAnchors(
+  workbookData: ImportedWorkbookWithResources,
+  workbook: XlsxWorkbookLike,
+): XlsxImageAnchorMap {
+  const map: XlsxImageAnchorMap = new Map()
+  for (const resource of workbookData.resources ?? []) {
+    if (resource.name !== 'SHEET_DRAWING_PLUGIN' || !resource.data)
+      continue
+    let parsed: {
+      drawings?: Record<string, ImportedDrawing>
+      drawingsOrder?: string[]
+    }
+    try {
+      parsed = JSON.parse(resource.data)
+    }
+    catch {
+      continue
+    }
+    for (const drawingId of parsed.drawingsOrder ?? []) {
+      const drawing = parsed.drawings?.[drawingId]
+      const from = drawing?.sheetTransform?.from
+      if (drawing?.drawingType !== 1 || !drawing.subUnitId
+        || typeof from?.row !== 'number' || typeof from.column !== 'number') {
+        continue
+      }
+      const sheetIndex = getSheetIndex(workbook, drawing.subUnitId)
+      if (sheetIndex < 0)
+        continue
+      const list = map.get(sheetIndex) ?? []
+      list.push({ row: from.row, col: from.column })
+      map.set(sheetIndex, list)
+    }
+  }
+  return map
+}
+
+// ---------------------------------------------------------------------------
+// Imperative handle exposed by each Univer preview panel
+// ---------------------------------------------------------------------------
+
+export type XlsxPreviewHandle = {
+  getActiveSheetIndex: () => number
+  activateSheet: (index: number) => void
+  jumpTo: (loc: XlsxCellLocation) => void
+  /** Activate / scroll / pulse at a floating picture's anchor cell. */
+  jumpToImage: (sheetIndex: number, imageIndex: number) => XlsxCellLocation | null
+  getEntityRect: (loc: XlsxCellLocation) => DOMRect | null
+}
+
+type XlsxUniverPreviewProps = {
+  datasetId: string
+  path: string
+  rowLimit: number
+  errorText: string
+  entities: XlsxOverlayEntity[]
+  onActiveSheetChange: (sheetIndex: number) => void
+  onReadyChange: (ready: boolean) => void
+  /** React 19 style callback ref: receives the imperative handle on mount, null on unmount. */
+  handleRef: (handle: XlsxPreviewHandle | null) => void
+}
+
+const fileNameOf = (path: string) => path.split(/[\\/]/).pop() || path
+
+/**
+ * One side of the xlsx compare view: a chrome-less Univer workbook with the
+ * entity highlight layer stacked above its canvas.  Two instances run
+ * independently (original / masked); sheet switching and cell jumps are
+ * coordinated by the parent through the imperative handle.
+ */
+const XlsxUniverPreview = ({
+  datasetId,
+  path,
+  rowLimit,
+  errorText,
+  entities,
+  onActiveSheetChange,
+  onReadyChange,
+  handleRef,
+}: XlsxUniverPreviewProps) => {
+  const hostRef = useRef<HTMLDivElement>(null)
+  const [containerId] = useState(() => `univer-xlsx-${Math.random().toString(36).slice(2)}`)
+  const [failed, setFailed] = useState(false)
+  const workbookRef = useRef<XlsxWorkbookLike | null>(null)
+  const layerRef = useRef<XlsxHighlightLayer | null>(null)
+  // Per-sheet floating-image anchor cells, indexed by backend image_index.
+  const imageAnchorsRef = useRef<XlsxImageAnchorMap>(new Map())
+  // Latest-prop refs so the one-time init effect always reads current values.
+  const entitiesRef = useRef(entities)
+  entitiesRef.current = entities
+  const sheetChangeCbRef = useRef(onActiveSheetChange)
+  sheetChangeCbRef.current = onActiveSheetChange
+  const readyCbRef = useRef(onReadyChange)
+  readyCbRef.current = onReadyChange
+  const { i18n } = useTranslation()
+
+  useEffect(() => {
+    let disposed = false
+    let disposeUniver: (() => void) | null = null
+    let controller: AbortController | null = null
+    readyCbRef.current(false)
+    const name = fileNameOf(path)
+
+    fetchLocalDocxArrayBuffer(datasetId, path, (c) => {
+      controller = c
+    })
+      .then(async (buffer) => {
+        // openpyxl-style drawing parts must be rewritten before import or
+        // univer-file-import's exceljs layer crashes on picture-bearing files.
+        let bytes: Uint8Array
+        try {
+          bytes = normalizeOpenpyxlDrawings(buffer)
+        }
+        catch {
+          bytes = new Uint8Array(buffer)
+        }
+        const { workbookData } = await importFile(new File([new Uint8Array(bytes)], name))
+        if (disposed)
+          return
+        clampWorkbookRows(workbookData, rowLimit)
+        const language = i18n.language
+        const isZh = language?.toLowerCase().startsWith('zh')
+        const { univerAPI } = createUniver({
+          locale: isZh ? LocaleType.ZH_CN : LocaleType.EN_US,
+          locales: {
+            [LocaleType.ZH_CN]: mergeLocales(UniverPresetSheetsCoreZhCN, UniverPresetSheetsDrawingZhCN),
+            [LocaleType.EN_US]: mergeLocales(UniverPresetSheetsCoreEnUS, UniverPresetSheetsDrawingEnUS),
+          },
+          presets: [
+            // Same chrome-less configuration as the document Excel preview;
+            // footer stays on so the multi-sheet tab bar is available.
+            UniverSheetsCorePreset({
+              container: containerId,
+              header: false,
+              toolbar: false,
+              contextMenu: false,
+              formulaBar: false,
+              statusBarStatistic: false,
+            }),
+            // Floating-image render layer for embedded xlsx pictures.  It
+            // adds no chrome here (toolbar / context menu remain disabled).
+            UniverSheetsDrawingPreset(),
+          ],
+        })
+        univerAPI.createWorkbook(workbookData)
+        if (disposed) {
+          if (workbookData.id)
+            univerAPI.disposeUnit(workbookData.id)
+          return
+        }
+        const workbook = univerAPI.getActiveWorkbook() as unknown as XlsxWorkbookLike
+        workbookRef.current = workbook
+        imageAnchorsRef.current = extractImageAnchors(
+          workbookData as ImportedWorkbookWithResources,
+          workbook,
+        )
+
+        // Report user-driven (and programmatic) sheet tab changes so the
+        // parent can force the other panel onto the same sheet.
+        const disposable = univerAPI.addEvent(
+          univerAPI.Event.ActiveSheetChanged,
+          (params: { activeSheet?: { getSheetId?: () => string } }) => {
+            const id = params.activeSheet?.getSheetId?.()
+            if (id != null)
+              sheetChangeCbRef.current(getSheetIndex(workbook, id))
+          },
+        )
+
+        const host = hostRef.current
+        if (host) {
+          const layer = new XlsxHighlightLayer(host)
+          layer.attach(workbook)
+          layer.setEntities(entitiesRef.current)
+          layerRef.current = layer
+        }
+
+        const unitId = workbookData.id
+        disposeUniver = () => {
+          disposable.dispose()
+          layerRef.current?.destroy()
+          layerRef.current = null
+          if (unitId != null)
+            univerAPI.disposeUnit(unitId)
+        }
+        readyCbRef.current(true)
+      })
+      .catch(() => {
+        if (!disposed && !(controller?.signal.aborted ?? false))
+          setFailed(true)
+      })
+
+    return () => {
+      disposed = true
+      controller?.abort()
+      readyCbRef.current(false)
+      workbookRef.current = null
+      imageAnchorsRef.current = new Map()
+      disposeUniver?.()
+      document.getElementById(containerId)?.replaceChildren()
+    }
+    // rowLimit intentionally included: a changed setting rebuilds the
+    // workbook with the new truncation; locale switches rebuild too.
+  }, [datasetId, path, rowLimit, i18n.language, containerId])
+
+  // Persistent highlight set changes (entities arrive after the workbook).
+  useEffect(() => {
+    layerRef.current?.setEntities(entities)
+  }, [entities])
+
+  // Stable imperative handle (refs always read the live workbook).
+  const handle = useMemo<XlsxPreviewHandle>(() => ({
+    getActiveSheetIndex: () => {
+      const workbook = workbookRef.current
+      if (!workbook)
+        return 0
+      return getSheetIndex(workbook, workbook.getActiveSheet().getSheetId())
+    },
+    activateSheet: (index) => {
+      const workbook = workbookRef.current
+      const sheet = workbook?.getSheets()[index]
+      if (workbook && sheet && workbook.getActiveSheet().getSheetId() !== sheet.getSheetId())
+        workbook.setActiveSheet(sheet)
+    },
+    jumpTo: (loc) => {
+      const host = hostRef.current
+      const workbook = workbookRef.current
+      if (host && workbook)
+        pulseXlsxCell(host, workbook, loc)
+    },
+    jumpToImage: (sheetIndex, imageIndex) => {
+      const host = hostRef.current
+      const workbook = workbookRef.current
+      const anchor = imageAnchorsRef.current.get(sheetIndex)?.[imageIndex]
+      if (!host || !workbook || !anchor)
+        return null
+      const loc: XlsxCellLocation = {
+        sheet_index: sheetIndex,
+        row: anchor.row,
+        col: anchor.col,
+      }
+      pulseXlsxCell(host, workbook, loc)
+      return loc
+    },
+    getEntityRect: (loc) => {
+      const host = hostRef.current
+      const workbook = workbookRef.current
+      return host && workbook ? getCellRectInHost(host, workbook, loc) : null
+    },
+  }), [])
+
+  useEffect(() => {
+    handleRef(handle)
+    return () => handleRef(null)
+  }, [handle, handleRef])
+
+  if (failed)
+    return <div className="p-4 system-sm-regular text-text-tertiary">{errorText}</div>
+  return (
+    <div ref={hostRef} className="relative h-full w-full overflow-hidden">
+      <div id={containerId} className="absolute inset-0" />
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Connecting line between the two panels (rAF-driven: Univer scrolls its
+// canvas internally, there is no DOM scroll event to subscribe to)
+// ---------------------------------------------------------------------------
+
+type XlsxJumpTarget = XlsxCellLocation & { uid: string }
+
+const XlsxConnectionOverlay: FC<{
+  wrapperRef: RefObject<HTMLDivElement | null>
+  leftPanelRef: RefObject<HTMLDivElement | null>
+  rightPanelRef: RefObject<HTMLDivElement | null>
+  leftHandle: RefObject<XlsxPreviewHandle | null>
+  rightHandle: RefObject<XlsxPreviewHandle | null>
+  jumpTarget: XlsxJumpTarget | null
+  jumpNonce: number
+  colorMap: Map<string, string>
+}> = ({ wrapperRef, leftPanelRef, rightPanelRef, leftHandle, rightHandle, jumpTarget, jumpNonce, colorMap }) => {
+  const svgRef = useRef<SVGSVGElement>(null)
+  const lineRef = useRef<SVGPathElement>(null)
+  const visibleRef = useRef(false)
+
+  // Show for the same 2.5s window as the jump pulse.
+  useEffect(() => {
+    if (jumpNonce === 0)
+      return
+    visibleRef.current = true
+    const line = lineRef.current
+    line?.setAttribute('visibility', 'visible')
+    const timer = window.setTimeout(() => {
+      visibleRef.current = false
+      line?.setAttribute('visibility', 'hidden')
+    }, 2500)
+    return () => window.clearTimeout(timer)
+  }, [jumpNonce])
+
+  useEffect(() => {
+    let raf = 0
+    const draw = () => {
+      const wrapper = wrapperRef.current
+      const svg = svgRef.current
+      const line = lineRef.current
+      raf = 0
+      if (!wrapper || !svg || !line || !jumpTarget || !visibleRef.current) {
+        line?.setAttribute('visibility', 'hidden')
+        return
+      }
+      // Resolve the entity cell in one panel.  Univer only renders the
+      // active sheet's skeleton, so a null rect (different sheet / row
+      // past the render limit) hides the line.
+      const resolve = (
+        panel: RefObject<HTMLDivElement | null>,
+        handle: RefObject<XlsxPreviewHandle | null>,
+      ): { x: number, y: number } | null => {
+        const panelEl = panel.current
+        const rect = handle.current?.getEntityRect(jumpTarget)
+        if (!panelEl || !rect)
+          return null
+        const wrapRect = wrapper.getBoundingClientRect()
+        const view = panelEl.getBoundingClientRect()
+        const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+        const localCenterX = rect.left + rect.width / 2
+        const localCenterY = rect.top + rect.height / 2
+        return {
+          x: clamp(view.left + localCenterX, view.left, view.right) - wrapRect.left,
+          y: clamp(view.top + localCenterY, view.top, view.bottom) - wrapRect.top,
+        }
+      }
+      const p1 = resolve(leftPanelRef, leftHandle)
+      const p2 = resolve(rightPanelRef, rightHandle)
+      if (!p1 || !p2) {
+        line.setAttribute('visibility', 'hidden')
+        return
+      }
+      const wrapRect = wrapper.getBoundingClientRect()
+      svg.setAttribute('width', String(wrapRect.width))
+      svg.setAttribute('height', String(wrapRect.height))
+      // Same horizontal S-curve as the docx overlay.
+      const dx = Math.max(60, Math.abs(p2.x - p1.x) * 0.65)
+      const level = Math.abs(p2.y - p1.y) < 8
+      const bow = level ? Math.min(32, Math.abs(p2.x - p1.x) * 0.07) : 0
+      const d = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y - bow}, ${p2.x - dx} ${p2.y - bow}, ${p2.x} ${p2.y}`
+      line.setAttribute('d', d)
+      line.setAttribute('stroke', colorMap.get(jumpTarget.uid) ?? '#295eff')
+      line.setAttribute('visibility', 'visible')
+    }
+    const schedule = () => {
+      if (!raf) {
+        raf = requestAnimationFrame(function loop() {
+          draw()
+          if (visibleRef.current)
+            raf = requestAnimationFrame(loop)
+          else
+            raf = 0
+        })
+      }
+    }
+    schedule()
+    return () => cancelAnimationFrame(raf)
+  }, [wrapperRef, leftPanelRef, rightPanelRef, leftHandle, rightHandle, jumpTarget, jumpNonce, colorMap])
+
+  return (
+    <svg
+      ref={svgRef}
+      className="pointer-events-none absolute top-0 left-0 z-20 overflow-visible"
+      aria-hidden="true"
+    >
+      <path
+        ref={lineRef}
+        fill="none"
+        strokeWidth={1.5}
+        strokeLinecap="round"
+        opacity={0.8}
+      />
+    </svg>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
+
+type XlsxFileCompareProps = {
+  datasetId: string
+  filePath: string
+  onBack: () => void
+}
+
+const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack }) => {
+  const { t } = useTranslation()
+  const [maskedPath, setMaskedPath] = useState<string | null>(null)
+  const [loadingMasked, setLoadingMasked] = useState(true)
+  const [maskedNotFound, setMaskedNotFound] = useState(false)
+  const [taskFileId, setTaskFileId] = useState<string | null>(null)
+  const [showSidebar, setShowSidebar] = useState(true)
+  const [jumpTarget, setJumpTarget] = useState<XlsxJumpTarget | null>(null)
+  const [jumpNonce, setJumpNonce] = useState(0)
+  const [leftReady, setLeftReady] = useState(false)
+  const [rightReady, setRightReady] = useState(false)
+  // Per-sheet browser render limit (settings → Excel 分段策略).
+  const [rowLimit, setRowLimit] = useState<number | null>(null)
+
+  const leftHandleRef = useRef<XlsxPreviewHandle | null>(null)
+  const rightHandleRef = useRef<XlsxPreviewHandle | null>(null)
+  const leftPanelRef = useRef<HTMLDivElement | null>(null)
+  const rightPanelRef = useRef<HTMLDivElement | null>(null)
+  // Re-entrancy guard for forced left/right sheet-tab synchronisation.
+  const syncingSheetRef = useRef(false)
+
+  useEffect(() => {
+    fetchXlsxRowRenderLimit().then(setRowLimit).catch(() => setRowLimit(5000))
+  }, [])
+
+  const { data: entitiesData, isLoading: entitiesLoading } = useQuery({
+    queryKey: ['doc-masking-file-entities-xlsx', datasetId, taskFileId],
+    queryFn: () => getMaskedTaskFileEntities(datasetId, taskFileId as string),
+    enabled: !!taskFileId,
+  })
+
+  const entities = useMemo<UnifiedEntity[]>(() => {
+    if (!entitiesData)
+      return []
+    const text: UnifiedEntity[] = (entitiesData.text_entities ?? [])
+      .map((raw, i) => {
+        const e = raw as unknown as XlsxTextEntityWire
+        const loc = e.location
+        return {
+          key: `t-${i}`,
+          entity_text: e.entity_text,
+          entity_type: e.entity_type,
+          code: e.code,
+          start: e.start,
+          end: e.end,
+          mask_start: e.mask_start,
+          mask_end: e.mask_end,
+          prob: e.prob,
+          source: e.source,
+          privacy_level: e.privacy_level,
+          kind: 'text' as const,
+          sheetIndex: loc?.sheet_index,
+          sheetRow: loc?.row,
+          sheetCol: loc?.col,
+        }
+      })
+      .filter(e => e.sheetIndex != null && e.sheetRow != null && e.sheetCol != null)
+    const image: UnifiedEntity[] = (entitiesData.image_entities ?? [])
+      .map((raw, i) => {
+        const e = raw as unknown as XlsxImageEntityWire
+        return {
+          key: `i-${i}`,
+          entity_text: e.entity_text,
+          entity_type: e.entity_type,
+          code: e.code,
+          prob: e.prob,
+          source: e.source,
+          kind: 'image' as const,
+          image_index: e.image_index,
+          image_bbox: e.image_bbox,
+          sheetIndex: e.sheet_index,
+        }
+      })
+    return [...text, ...image]
+  }, [entitiesData])
+
+  // Persistent cell overlays — identical on both panels: masking rewrites
+  // cell values in place, so every entity keeps the same sheet/row/col.
+  const overlayEntities = useMemo<XlsxOverlayEntity[]>(() => entities
+    .filter(e => e.kind === 'text' && e.sheetIndex != null)
+    .map((e) => {
+      const config = resolveEntityConfig(e.code, e.entity_type)
+      const color = typeof config.style.color === 'string' ? config.style.color : '#295eff'
+      return {
+        uid: e.key,
+        sheetIndex: e.sheetIndex!,
+        row: e.sheetRow!,
+        col: e.sheetCol!,
+        color,
+        fill: hexToRgba(color, 0.16) ?? 'rgba(41, 94, 255, 0.16)',
+      }
+    }), [entities])
+
+  const entityColorMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const ent of overlayEntities)
+      map.set(ent.uid, ent.color)
+    return map
+  }, [overlayEntities])
+
+  // Force the other panel onto the same sheet tab (multisheet workbooks).
+  const handleSheetChange = useCallback((panel: 'left' | 'right', index: number) => {
+    if (syncingSheetRef.current)
+      return
+    const other = panel === 'left' ? rightHandleRef.current : leftHandleRef.current
+    if (!other || other.getActiveSheetIndex() === index)
+      return
+    syncingSheetRef.current = true
+    other.activateSheet(index)
+    // Both Univer instances emit their ActiveSheetChanged asynchronously;
+    // a short window swallows the echo regardless of which arrives first.
+    window.setTimeout(() => {
+      syncingSheetRef.current = false
+    }, 120)
+  }, [])
+
+  const handleEntityClick = useCallback((ent: UnifiedEntity) => {
+    if (ent.kind === 'text' && ent.sheetIndex != null && ent.sheetRow != null && ent.sheetCol != null) {
+      const loc: XlsxCellLocation = {
+        sheet_index: ent.sheetIndex,
+        row: ent.sheetRow,
+        col: ent.sheetCol,
+      }
+      leftHandleRef.current?.jumpTo(loc)
+      rightHandleRef.current?.jumpTo(loc)
+      setJumpTarget({ uid: ent.key, ...loc })
+      setJumpNonce(n => n + 1)
+    }
+    else if (ent.kind === 'image' && ent.sheetIndex != null && ent.image_index != null) {
+      // Floating pictures keep identical anchors on both sides (masking
+      // edits the image in place), so jump to the same anchor cell and
+      // show the pulse / connecting line just like text entities.
+      const sheetIndex = ent.sheetIndex
+      const imageIndex = ent.image_index
+      let anchor: XlsxCellLocation | null | undefined
+      anchor = leftHandleRef.current?.jumpToImage(sheetIndex, imageIndex)
+      if (anchor)
+        rightHandleRef.current?.jumpToImage(sheetIndex, imageIndex)
+      else
+        anchor = rightHandleRef.current?.jumpToImage(sheetIndex, imageIndex)
+      if (anchor) {
+        setJumpTarget({ uid: ent.key, ...anchor })
+        setJumpNonce(n => n + 1)
+      }
+      else {
+        // Drawings unavailable (unsupported image source / not imported):
+        // fall back to simply switching to the owning worksheet.
+        leftHandleRef.current?.activateSheet(sheetIndex)
+        rightHandleRef.current?.activateSheet(sheetIndex)
+      }
+    }
+  }, [])
+
+  // Look up the latest masked output for this original file (same endpoint
+  // as the docx compare page).
+  useEffect(() => {
+    let cancelled = false
+    getMaskedFileByOriginalPath(datasetId, filePath)
+      .then((res) => {
+        if (cancelled)
+          return
+        setTaskFileId(res.file?.id ?? null)
+        const output = res.file?.output_path
+        if (output)
+          setMaskedPath(output)
+        else
+          setMaskedNotFound(true)
+      })
+      .catch(() => {
+        if (!cancelled)
+          setMaskedNotFound(true)
+      })
+      .finally(() => {
+        if (!cancelled)
+          setLoadingMasked(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [datasetId, filePath])
+
+  // ---- Resizable divider (copied from the docx compare page, same key so
+  // the user's preferred split carries across both file kinds) ----
+  const RESIZE_STORAGE_KEY = 'doc-masking-compare-left-width'
+  const DEFAULT_LEFT_WIDTH = 50
+  const MIN_WIDTH = 20
+
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [leftPercent, setLeftPercent] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem(RESIZE_STORAGE_KEY)
+      if (saved) {
+        const parsed = Number.parseFloat(saved)
+        if (Number.isFinite(parsed) && parsed >= MIN_WIDTH && parsed <= 100 - MIN_WIDTH)
+          return parsed
+      }
+    }
+    return DEFAULT_LEFT_WIDTH
+  })
+  const isDraggingRef = useRef(false)
+  const startXRef = useRef(0)
+  const startPercentRef = useRef(0)
+
+  const handleResizeStart = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    isDraggingRef.current = true
+    startXRef.current = e.clientX
+    startPercentRef.current = leftPercent
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+  }, [leftPercent])
+
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!isDraggingRef.current || !containerRef.current)
+        return
+      const delta = e.clientX - startXRef.current
+      const deltaPercent = delta / containerRef.current.offsetWidth * 100
+      let next = startPercentRef.current + deltaPercent
+      next = Math.max(MIN_WIDTH, Math.min(next, 100 - MIN_WIDTH))
+      setLeftPercent(next)
+    }
+    const handleMouseUp = () => {
+      if (!isDraggingRef.current)
+        return
+      isDraggingRef.current = false
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      localStorage.setItem(RESIZE_STORAGE_KEY, String(leftPercent))
+    }
+    document.addEventListener('mousemove', handleMouseMove)
+    document.addEventListener('mouseup', handleMouseUp)
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove)
+      document.removeEventListener('mouseup', handleMouseUp)
+    }
+  }, [leftPercent])
+
+  const loadErrorText = t('docMasking.previewLoadError', { ns: 'datasetDocuments' })
+  const notFoundText = t('docMasking.noMaskedVersion', { ns: 'datasetDocuments' })
+  const originalName = fileNameOf(filePath)
+  const maskedName = maskedPath ? fileNameOf(maskedPath) : ''
+
+  const setLeftRef = useCallback((node: XlsxPreviewHandle | null) => {
+    leftHandleRef.current = node
+  }, [])
+  const setRightRef = useCallback((node: XlsxPreviewHandle | null) => {
+    rightHandleRef.current = node
+  }, [])
+
+  return (
+    <div className="flex h-full flex-col">
+      {/* Top bar */}
+      <div className="flex shrink-0 items-center gap-3 border-b border-divider-subtle py-2 pr-3 pl-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border-none bg-transparent px-2 text-sm text-text-secondary hover:bg-state-base-hover"
+        >
+          <span className="i-ri-arrow-left-line size-4" />
+          {t('docMasking.back', { ns: 'datasetDocuments' })}
+        </button>
+        <div className="flex grow items-center justify-between gap-4">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="i-ri-file-excel-line size-4 shrink-0 text-text-tertiary" />
+            <span className="truncate system-sm-semibold text-text-secondary" title={originalName}>{originalName}</span>
+          </div>
+          {taskFileId && (
+            <button
+              type="button"
+              aria-label={t('docMasking.toggleEntitySidebar', { ns: 'datasetDocuments' })}
+              aria-pressed={showSidebar}
+              title={t('docMasking.toggleEntitySidebar', { ns: 'datasetDocuments' })}
+              onClick={() => setShowSidebar(v => !v)}
+              className="flex h-8 shrink-0 cursor-pointer items-center rounded-lg border-[0.5px] border-components-button-secondary-border bg-components-button-secondary-bg p-2 shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px] hover:border-components-button-secondary-border-hover hover:bg-components-button-secondary-bg-hover"
+            >
+              {showSidebar
+                ? <span className="i-ri-layout-left-2-line size-4 text-components-button-secondary-text" />
+                : <span className="i-ri-layout-right-2-line size-4 text-components-button-secondary-text" />}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Previews + entity sidebar */}
+      <div className="flex min-h-0 grow gap-2 p-3 pt-2">
+        <div
+          ref={containerRef}
+          className={`relative flex min-h-0 min-w-0 grow gap-1 ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
+        >
+          {/* Left: original */}
+          <div
+            className="flex min-w-0 shrink-0 flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg"
+            style={{ width: `${leftPercent}%` }}
+          >
+            <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
+              <span className="i-ri-file-excel-line size-4 shrink-0 text-text-tertiary" />
+              <span className="truncate system-sm-semibold text-text-secondary" title={originalName}>
+                {t('docMasking.originalFileLabel', { ns: 'datasetDocuments', name: originalName })}
+              </span>
+            </div>
+            <div className="relative min-h-0 grow">
+              {!rowLimit && <Loading type="area" />}
+              {rowLimit && (
+                <div ref={leftPanelRef} className="absolute inset-0">
+                  {!leftReady && <Loading type="area" />}
+                  <XlsxUniverPreview
+                    handleRef={setLeftRef}
+                    datasetId={datasetId}
+                    path={filePath}
+                    rowLimit={rowLimit}
+                    errorText={loadErrorText}
+                    entities={overlayEntities}
+                    onActiveSheetChange={idx => handleSheetChange('left', idx)}
+                    onReadyChange={setLeftReady}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Resizable divider */}
+          <div
+            onMouseDown={handleResizeStart}
+            className={`group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center ${
+              isDraggingRef.current ? 'bg-text-accent/30' : 'hover:bg-text-accent/20'
+            }`}
+          >
+            <div className={`h-8 w-0.5 rounded-full transition-colors ${
+              isDraggingRef.current ? 'bg-text-accent' : 'bg-text-tertiary/50 group-hover:bg-text-accent'
+            }`}
+            />
+          </div>
+
+          {/* Right: masked */}
+          <div className="flex min-w-0 grow flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg">
+            <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
+              <span className="i-ri-file-excel-line size-4 shrink-0 text-text-tertiary" />
+              <span className="truncate system-sm-semibold text-text-secondary" title={maskedName}>
+                {t('docMasking.maskedFileLabel', { ns: 'datasetDocuments', name: maskedName || '-' })}
+              </span>
+            </div>
+            <div className="relative min-h-0 grow">
+              {(loadingMasked || !rowLimit) && <Loading type="area" />}
+              {!loadingMasked && maskedNotFound && (
+                <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
+                  {notFoundText}
+                </div>
+              )}
+              {!loadingMasked && !maskedNotFound && maskedPath && rowLimit && (
+                <div ref={rightPanelRef} className="absolute inset-0">
+                  {!rightReady && <Loading type="area" />}
+                  <XlsxUniverPreview
+                    handleRef={setRightRef}
+                    datasetId={datasetId}
+                    path={maskedPath}
+                    rowLimit={rowLimit}
+                    errorText={loadErrorText}
+                    entities={overlayEntities}
+                    onActiveSheetChange={idx => handleSheetChange('right', idx)}
+                    onReadyChange={setRightReady}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Connecting line between the selected entity's cells */}
+          <XlsxConnectionOverlay
+            wrapperRef={containerRef}
+            leftPanelRef={leftPanelRef}
+            rightPanelRef={rightPanelRef}
+            leftHandle={leftHandleRef}
+            rightHandle={rightHandleRef}
+            jumpTarget={jumpTarget}
+            jumpNonce={jumpNonce}
+            colorMap={entityColorMap}
+          />
+        </div>
+
+        {/* Right: detected sensitive-type sidebar (shared with docx compare) */}
+        {showSidebar && taskFileId && (
+          <MaskingEntitySidebar
+            entities={entities}
+            loading={entitiesLoading}
+            onEntityClick={handleEntityClick}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+export default XlsxFileCompare
