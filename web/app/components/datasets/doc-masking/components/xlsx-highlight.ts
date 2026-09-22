@@ -778,3 +778,80 @@ export function buildSheetIndexMap(workbook: XlsxWorkbookLike): Map<string, numb
   }
   return map
 }
+
+// ---------------------------------------------------------------------------
+// SHEET_DRAWING_PLUGIN resource 形状 shim
+// ---------------------------------------------------------------------------
+//
+// univer-file-import@1.2.3 把 SHEET_DRAWING_PLUGIN resource 写成 flat
+// ``{ drawings, drawingsOrder }`` 形状(顶层 drawings map,drawing id 为键)。
+// Univer 的 drawing plugin onLoad 处理器期望 resource 是 subUnits map:
+// ``{ [subUnitId]: { unitId, subUnitId, data, order } }``
+// (见 @univerjs/sheets-drawing/lib/es/index.js onLoad + @univerjs/drawing
+// initializeNotification)。形状不匹配会让 initializeNotification 调
+// ``Object.keys(subUnitData.data)`` 时 subUnitData.data === undefined,抛
+// ``Cannot convert undefined or null to object at Object.keys``。
+//
+// 本 shim 把 resource 重写成期望的 subUnits map 形状,让 drawing preset
+// 能注册 drawing 数据。浮动图片的实际渲染由 addImagesToWorkbook 通过
+// facade API 插入完成(见调用处注释),本 shim 仅防止 onLoad 报错。
+//
+// 形状是从 univer-file-import 1.2.3 的 minified bundle 推断的;drawing
+// 对象的 ``subUnitId`` 字段用于按 sheet 分桶(与 extractImageAnchors 一致)。
+
+type FlatDrawing = { subUnitId?: string, [key: string]: unknown }
+
+type FlatDrawingResource = {
+  drawings?: Record<string, FlatDrawing>
+  drawingsOrder?: string[]
+}
+
+type SubUnitDrawingBucket = {
+  unitId: string
+  subUnitId: string
+  data: Record<string, FlatDrawing>
+  order: string[]
+}
+
+/**
+ * 把 univer-file-import 的 SHEET_DRAWING_PLUGIN resource 从 flat
+ * ``{ drawings, drawingsOrder }`` 形状重写成 Univer drawing plugin 期望的
+ * subUnits map 形状。resource 缺失或已是 subUnits 形状时为 no-op
+ * (跨 univer-file-import 升级仍安全)。
+ */
+export function reshapeSheetDrawingResource(
+  resources: { name?: string, data?: string }[] | undefined,
+  unitId: string,
+): void {
+  const res = resources?.find(r => r.name === 'SHEET_DRAWING_PLUGIN')
+  if (!res?.data)
+    return
+  let parsed: FlatDrawingResource
+  try {
+    parsed = JSON.parse(res.data)
+  }
+  catch {
+    return
+  }
+  // 只重写 flat (univer-file-import) 形状。如果 resource 已是 subUnits map
+  // (比如新版 importer 改了形状),保持不动 —— flat 形状的 drawing 对象在
+  // .drawings 下,而 subUnits map 的值是 { unitId, subUnitId, data, order }。
+  if (!parsed || typeof parsed !== 'object' || !parsed.drawings)
+    return
+
+  const reshaped: Record<string, SubUnitDrawingBucket> = {}
+  const order = parsed.drawingsOrder ?? Object.keys(parsed.drawings)
+  for (const drawingId of order) {
+    const d = parsed.drawings[drawingId]
+    if (!d || !d.subUnitId)
+      continue
+    let bucket = reshaped[d.subUnitId]
+    if (!bucket) {
+      bucket = { unitId, subUnitId: d.subUnitId, data: {}, order: [] }
+      reshaped[d.subUnitId] = bucket
+    }
+    bucket.data[drawingId] = d
+    bucket.order.push(drawingId)
+  }
+  res.data = JSON.stringify(reshaped)
+}

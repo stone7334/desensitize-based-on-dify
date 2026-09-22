@@ -1,26 +1,30 @@
 'use client'
 import type { FC, RefObject } from 'react'
 import type { UnifiedEntity } from './masking-entity-sidebar'
-import type { RawImportedImage, XlsxCellLocation, XlsxOverlayEntity, XlsxWorkbookLike } from './xlsx-highlight'
+import type { XlsxCellLocation, XlsxOverlayEntity, XlsxWorkbookLike } from './xlsx-highlight'
 import type { MaskedImageEntity, MaskedTextEntity } from '@/service/knowledge/doc-masking-tasks'
 import { useQuery } from '@tanstack/react-query'
 import { LocaleType } from '@univerjs/core'
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core'
 import UniverPresetSheetsCoreEnUS from '@univerjs/preset-sheets-core/locales/en-US'
 import UniverPresetSheetsCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN'
+import { UniverSheetsDrawingPreset } from '@univerjs/preset-sheets-drawing'
+import UniverPresetSheetsDrawingEnUS from '@univerjs/preset-sheets-drawing/locales/en-US'
+import UniverPresetSheetsDrawingZhCN from '@univerjs/preset-sheets-drawing/locales/zh-CN'
 import { createUniver } from '@univerjs/presets'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { importFile } from 'univer-file-import'
+import { addImagesToWorkbook, importFile } from 'univer-file-import'
 import Loading from '@/app/components/base/loading'
 import { resolveEntityConfig } from '@/app/components/datasets/documents/detail/utils/sensitive-entity-configs'
 import { getMaskedFileByOriginalPath, getMaskedTaskFileEntities } from '@/service/knowledge/doc-masking-tasks'
 import { fetchXlsxRowRenderLimit } from '@/service/knowledge/ner'
 import { fetchLocalDocxArrayBuffer } from '@/service/knowledge/sensitive-detection'
 import MaskingEntitySidebar from './masking-entity-sidebar'
-import { buildSheetIndexMap, clampWorkbookRows, createImageOverlay, fixRowHeightUnits, getCellRectInHost, getSheetIndex, hexToRgba, pulseXlsxCell, XlsxHighlightLayer } from './xlsx-highlight'
+import { clampWorkbookRows, fixRowHeightUnits, getCellRectInHost, getSheetIndex, hexToRgba, pulseXlsxCell, reshapeSheetDrawingResource, XlsxHighlightLayer } from './xlsx-highlight'
 import '@univerjs/preset-sheets-core/lib/index.css'
+import '@univerjs/preset-sheets-drawing/lib/index.css'
 
 // ---------------------------------------------------------------------------
 // Wire types (backend xlsx entity payload, step 1)
@@ -230,11 +234,17 @@ const XlsxUniverPreview = ({
         clampWorkbookRows(workbookData, rowLimit)
         const language = i18n.language
         const isZh = language?.toLowerCase().startsWith('zh')
+        // 把 univer-file-import 的 SHEET_DRAWING_PLUGIN resource 从 flat
+        // { drawings, drawingsOrder } 形状重写成 drawing preset 的 onLoad
+        // 期望的 subUnits map 形状,否则 preset 加载时 initializeNotification
+        // 会抛 Object.keys(undefined) 错误。
+        if (workbookData.id)
+          reshapeSheetDrawingResource(workbookData.resources, workbookData.id)
         const { univerAPI } = createUniver({
           locale: isZh ? LocaleType.ZH_CN : LocaleType.EN_US,
           locales: {
-            [LocaleType.ZH_CN]: UniverPresetSheetsCoreZhCN,
-            [LocaleType.EN_US]: UniverPresetSheetsCoreEnUS,
+            [LocaleType.ZH_CN]: { ...UniverPresetSheetsCoreZhCN, ...UniverPresetSheetsDrawingZhCN },
+            [LocaleType.EN_US]: { ...UniverPresetSheetsCoreEnUS, ...UniverPresetSheetsDrawingEnUS },
           },
           presets: [
             UniverSheetsCorePreset({
@@ -244,9 +254,15 @@ const XlsxUniverPreview = ({
               contextMenu: false,
               formulaBar: false,
             }),
+            UniverSheetsDrawingPreset({}),
           ],
         })
         univerAPI.createWorkbook(workbookData)
+        // univer-file-import 把浮动图片放进 SHEET_DRAWING_PLUGIN resource,但该
+        // resource 的 onLoad 只把数据注册到 SheetDrawingService,渲染层不会据此
+        // 画图。必须通过 facade API (newOverGridImage + insertImages) 重新插入,
+        // 才会走 skeleton→transform→DrawingManagerService 的完整渲染流程,图片才显示。
+        await addImagesToWorkbook(univerAPI, images ?? [])
         if (disposed) {
           if (workbookData.id)
             univerAPI.disposeUnit(workbookData.id)
@@ -259,22 +275,10 @@ const XlsxUniverPreview = ({
           workbook,
         )
 
-        // HTML overlay image renderer (native Univer drawing preset 1.0
-        // does not consume univer-file-import 1.2.3's resource format yet).
         const host = hostRef.current
-        const imgSheetMap = buildSheetIndexMap(workbook)
-        const rawImages = (images ?? []) as RawImportedImage[]
-        let overlayCtl: { stop: () => void, setSheet: (i: number) => void } | null = null
-        if (host && rawImages.length > 0) {
-          const sheets = workbook.getSheets() ?? []
-          const activeId = workbook.getActiveSheet()?.getSheetId?.()
-          const initialIdx = sheets.findIndex(s => s.getSheetId?.() === activeId) ?? 0
-          overlayCtl = createImageOverlay(host, workbook, rawImages, imgSheetMap, initialIdx)
-        }
 
         // Report user-driven (and programmatic) sheet tab changes so the
-        // parent can force the other panel onto the same sheet.  Also
-        // tell the image overlay which sheet is now active.
+        // parent can force the other panel onto the same sheet.
         const disposable = univerAPI.addEvent(
           univerAPI.Event.ActiveSheetChanged,
           (params: { activeSheet?: { getSheetId?: () => string } }) => {
@@ -282,7 +286,6 @@ const XlsxUniverPreview = ({
             if (id != null) {
               const idx = getSheetIndex(workbook, id)
               sheetChangeCbRef.current(idx)
-              overlayCtl?.setSheet(idx)
             }
           },
         )
@@ -297,7 +300,6 @@ const XlsxUniverPreview = ({
         const unitId = workbookData.id
         disposeUniver = () => {
           disposable.dispose()
-          overlayCtl?.stop()
           layerRef.current?.destroy()
           layerRef.current = null
           if (unitId != null)

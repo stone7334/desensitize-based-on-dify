@@ -1,22 +1,25 @@
 'use client'
 import type { FC } from 'react'
-import type { RawImportedImage, XlsxWorkbookLike } from '@/app/components/datasets/doc-masking/components/xlsx-highlight'
 import { LocaleType } from '@univerjs/core'
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core'
 import UniverPresetSheetsCoreEnUS from '@univerjs/preset-sheets-core/locales/en-US'
 import UniverPresetSheetsCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN'
+import { UniverSheetsDrawingPreset } from '@univerjs/preset-sheets-drawing'
+import UniverPresetSheetsDrawingEnUS from '@univerjs/preset-sheets-drawing/locales/en-US'
+import UniverPresetSheetsDrawingZhCN from '@univerjs/preset-sheets-drawing/locales/zh-CN'
 import { createUniver } from '@univerjs/presets'
 import { renderAsync } from 'docx-preview'
 import { noop } from 'es-toolkit/function'
 import * as React from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { importFile } from 'univer-file-import'
+import { addImagesToWorkbook, importFile } from 'univer-file-import'
 import { PdfHighlighter, PdfLoader } from '@/app/components/base/file-uploader/pdf-highlighter-adapter'
 import Loading from '@/app/components/base/loading'
-import { buildSheetIndexMap, createImageOverlay, fixRowHeightUnits, getSheetIndex } from '@/app/components/datasets/doc-masking/components/xlsx-highlight'
+import { fixRowHeightUnits, reshapeSheetDrawingResource } from '@/app/components/datasets/doc-masking/components/xlsx-highlight'
 import { fetchDocumentDownloadUrl } from '@/service/datasets'
 import '@univerjs/preset-sheets-core/lib/index.css'
+import '@univerjs/preset-sheets-drawing/lib/index.css'
 
 type OriginalFilePreviewPanelProps = {
   datasetId: string
@@ -144,12 +147,18 @@ const ExcelPreview: FC<{ url: string, fileName: string, errorText: string }> = (
           return
         // exceljs bugs: overwrites defaultRowHeight AND leaves row heights in pt.
         fixRowHeightUnits(workbookData, new Uint8Array(buffer))
+        // 把 univer-file-import 的 SHEET_DRAWING_PLUGIN resource 从 flat
+        // { drawings, drawingsOrder } 形状重写成 drawing preset 的 onLoad
+        // 期望的 subUnits map 形状,否则 preset 加载时 initializeNotification
+        // 会抛 Object.keys(undefined) 错误。
+        if (workbookData.id)
+          reshapeSheetDrawingResource(workbookData.resources, workbookData.id)
         const isZh = language?.toLowerCase().startsWith('zh')
         const { univerAPI } = createUniver({
           locale: isZh ? LocaleType.ZH_CN : LocaleType.EN_US,
           locales: {
-            [LocaleType.ZH_CN]: UniverPresetSheetsCoreZhCN,
-            [LocaleType.EN_US]: UniverPresetSheetsCoreEnUS,
+            [LocaleType.ZH_CN]: { ...UniverPresetSheetsCoreZhCN, ...UniverPresetSheetsDrawingZhCN },
+            [LocaleType.EN_US]: { ...UniverPresetSheetsCoreEnUS, ...UniverPresetSheetsDrawingEnUS },
           },
           presets: [
             UniverSheetsCorePreset({
@@ -159,31 +168,15 @@ const ExcelPreview: FC<{ url: string, fileName: string, errorText: string }> = (
               contextMenu: false,
               formulaBar: false,
             }),
+            UniverSheetsDrawingPreset({}),
           ],
         })
         univerAPI.createWorkbook(workbookData)
-        const workbook = univerAPI.getActiveWorkbook() as unknown as XlsxWorkbookLike
-        const host = document.getElementById(containerId)
-        const rawImages = (images ?? []) as RawImportedImage[]
-        let overlayCtl: { stop: () => void, setSheet: (i: number) => void } | null = null
-        let disposable: { dispose: () => void } | null = null
-        if (host && rawImages.length > 0 && workbook?.getSheets) {
-          const imgSheetMap = buildSheetIndexMap(workbook)
-          // FWorkbook has no getActiveSheetIndex() in Univer 0.25.1 — resolve
-          // the active sheet's ordinal via the shared getSheetIndex helper.
-          const initialIdx = Math.max(0, getSheetIndex(workbook, workbook.getActiveSheet()?.getSheetId?.() ?? ''))
-          overlayCtl = createImageOverlay(host, workbook, rawImages, imgSheetMap, initialIdx)
-          disposable = univerAPI.addEvent(
-            univerAPI.Event.ActiveSheetChanged,
-            () => {
-              const idx = Math.max(0, getSheetIndex(workbook, workbook.getActiveSheet()?.getSheetId?.() ?? ''))
-              overlayCtl?.setSheet(idx)
-            },
-          )
-        }
+        // univer-file-import 的 SHEET_DRAWING_PLUGIN resource onLoad 只注册数据到
+        // SheetDrawingService,渲染层不据此画图;必须通过 facade API 重新插入
+        // (newOverGridImage + insertImages) 才会走完整渲染流程,浮动图片才显示。
+        await addImagesToWorkbook(univerAPI, images ?? [])
         disposeUniver = () => {
-          disposable?.dispose()
-          overlayCtl?.stop()
           univerAPI.disposeUnit(workbookData.id)
         }
       })
