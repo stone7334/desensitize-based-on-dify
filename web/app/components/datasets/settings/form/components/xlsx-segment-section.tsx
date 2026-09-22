@@ -150,20 +150,20 @@ const XlsxSegmentSection = () => {
             <RadioGroup
               value={values.mainStrategy}
               onValueChange={v => merge('mainStrategy', v as XlsxSegmentSettings['mainStrategy'])}
-              className="flex flex-col gap-y-2"
+              className="flex flex-col items-start gap-y-2"
               disabled={!values.globalEnable}
             >
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="auto_fallback" />
-                <span className="text-sm">{t('form.xlsxSegment.mainStrategy.options.auto', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.mainStrategy.options.auto', { ns: 'datasetSettings' })}</span>
               </label>
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="row_level" />
-                <span className="text-sm">{t('form.xlsxSegment.mainStrategy.options.row', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.mainStrategy.options.row', { ns: 'datasetSettings' })}</span>
               </label>
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="cell_only" />
-                <span className="text-sm">{t('form.xlsxSegment.mainStrategy.options.cell', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.mainStrategy.options.cell', { ns: 'datasetSettings' })}</span>
               </label>
             </RadioGroup>
             <p className="mt-2 text-xs leading-5 text-text-tertiary">
@@ -200,20 +200,20 @@ const XlsxSegmentSection = () => {
             <RadioGroup
               value={values.multilevelHeader}
               onValueChange={v => merge('multilevelHeader', v as XlsxSegmentSettings['multilevelHeader'])}
-              className="flex flex-col gap-y-2"
+              className="flex flex-col items-start gap-y-2"
               disabled={!values.globalEnable}
             >
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="join" />
-                <span className="text-sm">{t('form.xlsxSegment.multilevelHeader.options.join', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.multilevelHeader.options.join', { ns: 'datasetSettings' })}</span>
               </label>
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="last" />
-                <span className="text-sm">{t('form.xlsxSegment.multilevelHeader.options.last', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.multilevelHeader.options.last', { ns: 'datasetSettings' })}</span>
               </label>
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="first" />
-                <span className="text-sm">{t('form.xlsxSegment.multilevelHeader.options.first', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.multilevelHeader.options.first', { ns: 'datasetSettings' })}</span>
               </label>
             </RadioGroup>
             <p className="mt-2 text-xs leading-5 text-text-tertiary">
@@ -238,15 +238,15 @@ const XlsxSegmentSection = () => {
             <RadioGroup
               value={values.mergedCell}
               onValueChange={v => merge('mergedCell', v as XlsxSegmentSettings['mergedCell'])}
-              className="flex flex-col gap-y-2"
+              className="flex flex-col items-start gap-y-2"
             >
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="top_left" />
-                <span className="text-sm">{t('form.xlsxSegment.mergedCell.options.topLeft', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.mergedCell.options.topLeft', { ns: 'datasetSettings' })}</span>
               </label>
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="all" />
-                <span className="text-sm">{t('form.xlsxSegment.mergedCell.options.all', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.mergedCell.options.all', { ns: 'datasetSettings' })}</span>
               </label>
             </RadioGroup>
           </div>
@@ -338,15 +338,15 @@ const XlsxSegmentSection = () => {
             <RadioGroup
               value={values.maskRuleSource}
               onValueChange={v => merge('maskRuleSource', v as XlsxSegmentSettings['maskRuleSource'])}
-              className="flex flex-col gap-y-2"
+              className="flex flex-col items-start gap-y-2"
             >
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="reuse" />
-                <span className="text-sm">{t('form.xlsxSegment.maskRuleSource.options.reuse', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.maskRuleSource.options.reuse', { ns: 'datasetSettings' })}</span>
               </label>
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="full_stellar" />
-                <span className="text-sm">{t('form.xlsxSegment.maskRuleSource.options.fullStellar', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.maskRuleSource.options.fullStellar', { ns: 'datasetSettings' })}</span>
               </label>
             </RadioGroup>
           </div>
@@ -358,19 +358,19 @@ const XlsxSegmentSection = () => {
             <RadioGroup
               value={values.formulaCell}
               onValueChange={v => merge('formulaCell', v as XlsxSegmentSettings['formulaCell'])}
-              className="flex flex-col gap-y-2"
+              className="flex flex-col items-start gap-y-2"
             >
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="to_stellar" />
-                <span className="text-sm">{t('form.xlsxSegment.formulaCell.options.toStellar', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.formulaCell.options.toStellar', { ns: 'datasetSettings' })}</span>
               </label>
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="keep_formula" />
-                <span className="text-sm">{t('form.xlsxSegment.formulaCell.options.keepFormula', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.formulaCell.options.keepFormula', { ns: 'datasetSettings' })}</span>
               </label>
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="skip" />
-                <span className="text-sm">{t('form.xlsxSegment.formulaCell.options.skip', { ns: 'datasetSettings' })}</span>
+                <span className="system-sm-regular">{t('form.xlsxSegment.formulaCell.options.skip', { ns: 'datasetSettings' })}</span>
               </label>
             </RadioGroup>
           </div>

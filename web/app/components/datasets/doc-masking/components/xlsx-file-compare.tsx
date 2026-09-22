@@ -1,16 +1,13 @@
 'use client'
 import type { FC, RefObject } from 'react'
 import type { UnifiedEntity } from './masking-entity-sidebar'
-import type { XlsxCellLocation, XlsxOverlayEntity, XlsxWorkbookLike } from './xlsx-highlight'
+import type { RawImportedImage, XlsxCellLocation, XlsxOverlayEntity, XlsxWorkbookLike } from './xlsx-highlight'
 import type { MaskedImageEntity, MaskedTextEntity } from '@/service/knowledge/doc-masking-tasks'
 import { useQuery } from '@tanstack/react-query'
-import { LocaleType, mergeLocales } from '@univerjs/core'
+import { LocaleType } from '@univerjs/core'
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core'
 import UniverPresetSheetsCoreEnUS from '@univerjs/preset-sheets-core/locales/en-US'
 import UniverPresetSheetsCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN'
-import { UniverSheetsDrawingPreset } from '@univerjs/preset-sheets-drawing'
-import UniverPresetSheetsDrawingEnUS from '@univerjs/preset-sheets-drawing/locales/en-US'
-import UniverPresetSheetsDrawingZhCN from '@univerjs/preset-sheets-drawing/locales/zh-CN'
 import { createUniver } from '@univerjs/presets'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -22,16 +19,8 @@ import { getMaskedFileByOriginalPath, getMaskedTaskFileEntities } from '@/servic
 import { fetchXlsxRowRenderLimit } from '@/service/knowledge/ner'
 import { fetchLocalDocxArrayBuffer } from '@/service/knowledge/sensitive-detection'
 import MaskingEntitySidebar from './masking-entity-sidebar'
-import {
-  clampWorkbookRows,
-  getCellRectInHost,
-  getSheetIndex,
-  hexToRgba,
-  pulseXlsxCell,
-  XlsxHighlightLayer,
-} from './xlsx-highlight'
+import { buildSheetIndexMap, clampWorkbookRows, createImageOverlay, fixRowHeightUnits, getCellRectInHost, getSheetIndex, hexToRgba, pulseXlsxCell, XlsxHighlightLayer } from './xlsx-highlight'
 import '@univerjs/preset-sheets-core/lib/index.css'
-import '@univerjs/preset-sheets-drawing/lib/index.css'
 
 // ---------------------------------------------------------------------------
 // Wire types (backend xlsx entity payload, step 1)
@@ -233,32 +222,28 @@ const XlsxUniverPreview = ({
         catch {
           bytes = new Uint8Array(buffer)
         }
-        const { workbookData } = await importFile(new File([new Uint8Array(bytes)], name))
+        const { workbookData, images } = await importFile(new File([new Uint8Array(bytes)], name))
         if (disposed)
           return
+        // exceljs bugs: overwrites defaultRowHeight AND leaves row heights in pt.
+        fixRowHeightUnits(workbookData, bytes)
         clampWorkbookRows(workbookData, rowLimit)
         const language = i18n.language
         const isZh = language?.toLowerCase().startsWith('zh')
         const { univerAPI } = createUniver({
           locale: isZh ? LocaleType.ZH_CN : LocaleType.EN_US,
           locales: {
-            [LocaleType.ZH_CN]: mergeLocales(UniverPresetSheetsCoreZhCN, UniverPresetSheetsDrawingZhCN),
-            [LocaleType.EN_US]: mergeLocales(UniverPresetSheetsCoreEnUS, UniverPresetSheetsDrawingEnUS),
+            [LocaleType.ZH_CN]: UniverPresetSheetsCoreZhCN,
+            [LocaleType.EN_US]: UniverPresetSheetsCoreEnUS,
           },
           presets: [
-            // Same chrome-less configuration as the document Excel preview;
-            // footer stays on so the multi-sheet tab bar is available.
             UniverSheetsCorePreset({
               container: containerId,
               header: false,
               toolbar: false,
               contextMenu: false,
               formulaBar: false,
-              statusBarStatistic: false,
             }),
-            // Floating-image render layer for embedded xlsx pictures.  It
-            // adds no chrome here (toolbar / context menu remain disabled).
-            UniverSheetsDrawingPreset(),
           ],
         })
         univerAPI.createWorkbook(workbookData)
@@ -274,18 +259,34 @@ const XlsxUniverPreview = ({
           workbook,
         )
 
+        // HTML overlay image renderer (native Univer drawing preset 1.0
+        // does not consume univer-file-import 1.2.3's resource format yet).
+        const host = hostRef.current
+        const imgSheetMap = buildSheetIndexMap(workbook)
+        const rawImages = (images ?? []) as RawImportedImage[]
+        let overlayCtl: { stop: () => void, setSheet: (i: number) => void } | null = null
+        if (host && rawImages.length > 0) {
+          const sheets = workbook.getSheets() ?? []
+          const activeId = workbook.getActiveSheet()?.getSheetId?.()
+          const initialIdx = sheets.findIndex(s => s.getSheetId?.() === activeId) ?? 0
+          overlayCtl = createImageOverlay(host, workbook, rawImages, imgSheetMap, initialIdx)
+        }
+
         // Report user-driven (and programmatic) sheet tab changes so the
-        // parent can force the other panel onto the same sheet.
+        // parent can force the other panel onto the same sheet.  Also
+        // tell the image overlay which sheet is now active.
         const disposable = univerAPI.addEvent(
           univerAPI.Event.ActiveSheetChanged,
           (params: { activeSheet?: { getSheetId?: () => string } }) => {
             const id = params.activeSheet?.getSheetId?.()
-            if (id != null)
-              sheetChangeCbRef.current(getSheetIndex(workbook, id))
+            if (id != null) {
+              const idx = getSheetIndex(workbook, id)
+              sheetChangeCbRef.current(idx)
+              overlayCtl?.setSheet(idx)
+            }
           },
         )
 
-        const host = hostRef.current
         if (host) {
           const layer = new XlsxHighlightLayer(host)
           layer.attach(workbook)
@@ -296,6 +297,7 @@ const XlsxUniverPreview = ({
         const unitId = workbookData.id
         disposeUniver = () => {
           disposable.dispose()
+          overlayCtl?.stop()
           layerRef.current?.destroy()
           layerRef.current = null
           if (unitId != null)

@@ -99,7 +99,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   // Univer-based xlsx compare page).
   const isPreviewable = (file: LocalFileInfo) => {
     const ext = file.extension?.toLowerCase()
-    return ext === 'docx' || ext === 'xlsx'
+    return ext === 'docx' || ext === 'xlsx' || ext === 'xls'
   }
 
   const renderStatus = (file: LocalFileInfo) => {

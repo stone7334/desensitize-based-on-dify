@@ -1,3 +1,5 @@
+import { strFromU8, unzipSync } from 'fflate'
+
 /**
  * Univer-canvas geometry / highlight helpers for the xlsx masking compare
  * view.
@@ -115,11 +117,12 @@ type ImportedSheetData = {
   cellData?: PrimitiveMatrix<unknown>
   rowData?: PrimitiveArray<unknown>
   mergeData?: Array<{ startRow: number, endRow: number, startColumn: number, endColumn: number }>
+  defaultRowHeight?: number
 }
 
 type ImportedWorkbookData = {
   id?: string
-  sheets?: Record<string, ImportedSheetData>
+  sheets?: ImportedSheetData[] | Record<string, ImportedSheetData>
 }
 
 /**
@@ -154,6 +157,93 @@ export function clampWorkbookRows<T extends ImportedWorkbookData>(workbookData: 
     }
   }
   return workbookData
+}
+
+// ---------------------------------------------------------------------------
+// exceljs post-import fixups.
+//
+// Bug A — exceljs changes defaultRowHeight:
+//   The xlsx XML carries the real default row height in
+//   `<sheetFormatPr defaultRowHeight="15"/>` (unit: pt).  exceljs sometimes
+//   overwrites this with its own default (e.g. 24), so rows that should share
+//   the same height end up different when one of them has a custom ht.
+//   Fix: re-read the real defaultRowHeight from each sheet's XML.
+//
+// Bug B — exceljs doesn't convert row-height units:
+//   Column widths are converted from Excel character units → Univer pixels,
+//   but row heights are left in Excel points (pt) while Univer expects px.
+//   Fix: multiply every row height (pt) by `96/72` (pt→px).
+//
+// We do NOT touch custom row heights (exceljs reads those correctly), nor
+// column widths (exceljs converts them correctly).
+// ---------------------------------------------------------------------------
+
+const PT_TO_PX = 96 / 72
+
+export function fixRowHeightUnits(workbookData: ImportedWorkbookData, xlsxBytes: Uint8Array): void {
+  const sheets = workbookData?.sheets
+  if (!sheets)
+    return
+  const sheetList = Array.isArray(sheets) ? sheets : Object.values(sheets)
+
+  // Pre-extract real defaultRowHeight per sheet from xlsx XML (exceljs sometimes
+  // overwrites this with its own default like 24 instead of the real value).
+
+  // Pre-extract real defaultRowHeight per sheet from xlsx XML (exceljs sometimes
+  // overwrites this with its own default like 24 instead of the real value).
+  const realDefaultHeights: (number | undefined)[] = []
+  try {
+    const entries = unzipSync(xlsxBytes)
+    const sheetFiles = Object.keys(entries)
+      .filter(p => /^xl\/worksheets\/sheet\d+\.xml$/.test(p))
+      .sort((a, b) => {
+        const na = Number.parseInt(a.match(/sheet(\d+)/)?.[1] ?? '0', 10)
+        const nb = Number.parseInt(b.match(/sheet(\d+)/)?.[1] ?? '0', 10)
+        return na - nb
+      })
+    const parser = new DOMParser()
+    for (const path of sheetFiles) {
+      const entry = entries[path]
+      if (!(entry instanceof Uint8Array)) {
+        realDefaultHeights.push(undefined)
+        continue
+      }
+      const xml = strFromU8(entry)
+      const doc = parser.parseFromString(xml, 'text/xml')
+      const sheetFormatPr = doc.getElementsByTagName('sheetFormatPr')[0]
+      const dflt = sheetFormatPr?.getAttribute('defaultRowHeight')
+      realDefaultHeights.push(dflt ? Number.parseFloat(dflt) : undefined)
+    }
+  }
+  catch { /* best-effort, non-fatal */ }
+
+  for (let si = 0; si < sheetList.length; si++) {
+    const rawSheet = sheetList[si]
+    if (!rawSheet)
+      continue
+
+    // Fix 1: overwrite exceljs's possibly-wrong defaultRowHeight with the
+    // real XML value (still in pt — converted below).
+    const realDfltPt = realDefaultHeights[si]
+    if (realDfltPt != null) {
+      rawSheet.defaultRowHeight = realDfltPt
+    }
+
+    // Fix 2: pt → px for every explicit row height AND the default.
+    // Column widths are already correctly converted by exceljs — do NOT touch.
+    const rowData = rawSheet.rowData as unknown as Record<string, { h?: number }> | undefined
+    if (rowData && typeof rowData === 'object') {
+      for (const key of Object.keys(rowData)) {
+        const row = rowData[key]
+        if (row && typeof row.h === 'number') {
+          row.h = Math.round(row.h * PT_TO_PX)
+        }
+      }
+    }
+    if (typeof rawSheet.defaultRowHeight === 'number') {
+      rawSheet.defaultRowHeight = Math.round(rawSheet.defaultRowHeight * PT_TO_PX)
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -488,4 +578,203 @@ export function pulseXlsxCell(
     cancelAnimationFrame(rafId)
     pulse.remove()
   }, PULSE_DURATION_MS)
+}
+
+// ---------------------------------------------------------------------------
+// HTML overlay image renderer (no Drawing preset needed, zero crash risk)
+// ---------------------------------------------------------------------------
+
+export type RawImportedImage = {
+  id: string
+  type?: string
+  sheetId: string
+  position?: { row?: number, column?: number, rowOffset?: number, columnOffset?: number }
+  endPosition?: { row?: number, column?: number, rowOffset?: number, columnOffset?: number }
+  size?: { width?: number, height?: number }
+  source: string
+}
+
+const IMAGE_OVERLAY_CLASS = 'xlsx-floating-images-overlay'
+
+type ImageOverlayChild = {
+  el: HTMLImageElement
+  row: number
+  col: number
+  rowOffset: number
+  colOffset: number
+  width: number
+  height: number
+  sheetIndex: number
+  endCol: number
+  endRow: number
+  endColOffset: number
+  endRowOffset: number
+}
+
+type ImageOverlayController = {
+  stop: () => void
+  setSheet: (index: number) => void
+}
+
+/**
+ * Create a rAF-driven HTML overlay that keeps floating images anchored to
+ * their cells as the user scrolls / zooms.  Returns a controller to stop
+ * the loop or switch active sheet.
+ */
+export function createImageOverlay(
+  host: HTMLElement,
+  workbook: XlsxWorkbookLike,
+  images: RawImportedImage[],
+  sheetIdMap: Map<string, number>,
+  initialSheetIndex: number,
+): ImageOverlayController {
+  let overlay = host.querySelector<HTMLDivElement>(`:scope > .${IMAGE_OVERLAY_CLASS}`)
+  if (!overlay) {
+    overlay = document.createElement('div')
+    overlay.className = IMAGE_OVERLAY_CLASS
+    Object.assign(overlay.style, {
+      position: 'absolute',
+      inset: '0',
+      pointerEvents: 'none',
+      overflow: 'hidden',
+      zIndex: '5',
+    })
+    host.style.position = host.style.position || 'relative'
+    host.appendChild(overlay)
+  }
+
+  const children: ImageOverlayChild[] = []
+  let activeSheetIndex = initialSheetIndex
+  let rafId = 0
+  let running = true
+
+  // Build DOM children (one <img> per image, sized/positioned by CSS later).
+  // univer-file-import anchors are already 0-based (same coordinate space as
+  // Univer getRange()) — use them as-is, no offset needed.
+  for (const img of images) {
+    const sheetIdx = sheetIdMap.get(img.sheetId)
+    if (sheetIdx === undefined)
+      continue
+    const pos = img.position
+    const endPos = img.endPosition
+    const row = Math.max(0, pos?.row ?? 0)
+    const col = Math.max(0, pos?.column ?? 0)
+    const rowOffset = pos?.rowOffset ?? 0
+    const colOffset = pos?.columnOffset ?? 0
+    const w = img.size?.width ?? 100
+    const h = img.size?.height ?? 100
+    const endCol = Math.max(col, endPos?.column ?? col)
+    const endRow = Math.max(row, endPos?.row ?? row)
+    const endColOffset = endPos?.columnOffset ?? colOffset
+    const endRowOffset = endPos?.rowOffset ?? rowOffset
+    const el = document.createElement('img')
+    el.src = img.source
+    Object.assign(el.style, {
+      position: 'absolute',
+      pointerEvents: 'auto',
+      userSelect: 'none',
+      draggable: 'false',
+      display: 'none',
+    })
+    overlay.appendChild(el)
+    children.push({
+      el,
+      row,
+      col,
+      rowOffset,
+      colOffset,
+      width: w,
+      height: h,
+      endCol,
+      endRow,
+      endColOffset,
+      endRowOffset,
+      sheetIndex: sheetIdx,
+    })
+  }
+
+  const frame = () => {
+    if (!running)
+      return
+    rafId = requestAnimationFrame(frame)
+    const activeSheet = workbook.getActiveSheet()
+    const activeId = activeSheet?.getSheetId?.()
+    const active = workbook.getSheets()[activeSheetIndex]
+    if (!active || active.getSheetId() !== activeId)
+      return
+
+    const hostRect = host.getBoundingClientRect()
+    const canvas = findMainCanvas(host)
+    if (!canvas)
+      return
+    const canvasRect = canvas.getBoundingClientRect()
+    const skeleton = active.getSkeleton?.()
+    const scaleX = skeleton?.scaleX ?? 1
+    const scaleY = skeleton?.scaleY ?? 1
+    const scrollX = skeleton?.scrollX ?? 0
+    const scrollY = skeleton?.scrollY ?? 0
+
+    for (const c of children) {
+      if (c.sheetIndex !== activeSheetIndex) {
+        c.el.style.display = 'none'
+        continue
+      }
+      let cell: DOMRect
+      let endCell: DOMRect | null = null
+      try {
+        cell = active.getRange(c.row, c.col).getCellRect()
+      }
+      catch {
+        c.el.style.display = 'none'
+        continue
+      }
+      try {
+        endCell = active.getRange(c.endRow, c.endCol).getCellRect()
+      }
+      catch { /* end cell unavailable */ }
+
+      // Anchor (x,y) in univer pixel coords (skeleton x/y of start cell + offset)
+      const sx = cell.x + c.colOffset
+      const sy = cell.y + c.rowOffset
+      const ex = endCell ? endCell.x + c.endColOffset : sx + c.width
+      const ey = endCell ? endCell.y + c.endRowOffset : sy + c.height
+
+      const left = (sx - scrollX) * scaleX + (canvasRect.left - hostRect.left)
+      const top = (sy - scrollY) * scaleY + (canvasRect.top - hostRect.top)
+      const width = Math.max(1, (ex - sx) * scaleX)
+      const height = Math.max(1, (ey - sy) * scaleY)
+
+      c.el.style.display = 'block'
+      c.el.style.left = `${left}px`
+      c.el.style.top = `${top}px`
+      c.el.style.width = `${width}px`
+      c.el.style.height = `${height}px`
+    }
+  }
+
+  rafId = requestAnimationFrame(frame)
+  return {
+    stop: () => {
+      running = false
+      cancelAnimationFrame(rafId)
+      overlay?.remove()
+    },
+    setSheet: (index: number) => { activeSheetIndex = index },
+  }
+}
+
+export function clearImageOverlay(host: HTMLElement): void {
+  host.querySelector<HTMLDivElement>(`:scope > .${IMAGE_OVERLAY_CLASS}`)?.remove()
+}
+
+export function buildSheetIndexMap(workbook: XlsxWorkbookLike): Map<string, number> {
+  const map = new Map<string, number>()
+  const sheets = workbook.getSheets() ?? []
+  for (let i = 0; i < sheets.length; i++) {
+    const sheet = sheets[i]
+    const id = sheet?.getSheetId?.()
+    if (id)
+      map.set(id, i)
+  }
+  return map
 }

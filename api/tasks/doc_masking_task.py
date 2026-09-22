@@ -196,7 +196,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
 
     def _masker_for(file_name: str):
         ext = os.path.splitext(file_name)[1].lower().lstrip(".")
-        if ext == "xlsx":
+        if ext in ("xlsx", "xls"):
+            # Legacy .xls is converted to .xlsx inside mask_xlsx_file
+            # (core.rag.extractor.doc_converter, LibreOffice headless).
             return build_xlsx_path, mask_xlsx_file
         # Default to docx for .docx and anything else (historical behaviour).
         return build_docx_path, mask_docx_file

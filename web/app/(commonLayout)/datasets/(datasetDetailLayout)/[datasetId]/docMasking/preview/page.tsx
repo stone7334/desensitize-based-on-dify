@@ -33,7 +33,7 @@ const DocMaskingPreviewPage = (props: IProps) => {
   // view; everything else keeps the docx-preview pipeline.  The entry URL
   // is unchanged (only ``?path=``), so all existing navigation keeps working.
   const extension = filePath.split('.').pop()?.toLowerCase() ?? ''
-  if (extension === 'xlsx') {
+  if (extension === 'xlsx' || extension === 'xls') {
     return (
       <XlsxFileCompare
         datasetId={datasetId}

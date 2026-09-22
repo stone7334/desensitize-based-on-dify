@@ -1,7 +1,10 @@
 """Core xlsx masking logic (批量文档脱敏 — Excel).
 
-Rewrites a ``.xlsx`` file into a masked copy stored NEXT TO the original
-file on local disk — the original file is never modified.
+Rewrites an ``.xlsx`` file into a masked copy stored NEXT TO the original
+file on local disk — the original file is never modified.  Legacy ``.xls``
+input is converted to ``.xlsx`` in a temp directory first (LibreOffice
+headless via ``doc_converter.convert_xls_to_xlsx``) before the pipeline
+runs, so the masked copy is always written as ``.xlsx``.
 
 - **Text cells**: every string cell value is scanned by the same underlying
   engines used by sensitive detection
@@ -37,6 +40,7 @@ low-level modules.  It is intentionally independent of
 import io
 import logging
 import os
+import tempfile
 import unicodedata
 from collections import defaultdict
 from collections.abc import Callable
@@ -47,6 +51,7 @@ from openpyxl import load_workbook
 from openpyxl.cell.cell import Cell
 from openpyxl.worksheet.worksheet import Worksheet
 
+from core.rag.extractor.doc_converter import convert_xls_to_xlsx
 from internal.image_mask.burn_in import (
     get_mask_mode,
     load_mask_char_rules,
@@ -976,7 +981,28 @@ def mask_xlsx_file(
     # replace images back into the package.  data_only=False preserves
     # formulas (we only mask string cell values, never formula strings
     # that produce text — an edge case left for a follow-up).
-    wb = load_workbook(file_path)
+
+    # ---- legacy .xls -> .xlsx conversion ----------------------------------
+    # openpyxl only understands OOXML (.xlsx).  Legacy BIFF8 (.xls) files
+    # are converted on the fly via LibreOffice headless — the exact same
+    # conversion the dataset upload pipeline (FileService.upload_file) uses.
+    # The converted .xlsx lives inside a per-call temp dir that Python
+    # cleans up on return, so nothing leaks.
+    source_path = file_path
+    temp_dir_for_xls = None
+    if file_path.lower().endswith(".xls"):
+        temp_dir_for_xls = tempfile.TemporaryDirectory(prefix="dify_mask_xls_")
+        source_path = convert_xls_to_xlsx(file_path, output_dir=temp_dir_for_xls.name)
+        logger.info("Legacy .xls converted: %s -> %s", file_path, source_path)
+
+    try:
+        wb = load_workbook(source_path)
+    finally:
+        # Temp dir cleanup must happen AFTER openpyxl has fully read the
+        # workbook — we do NOT need it beyond load_workbook because the
+        # workbook object holds all cell/rich-text data in memory.
+        if temp_dir_for_xls is not None:
+            temp_dir_for_xls.cleanup()
 
     settings = load_xlsx_segment_settings()
     if not settings.global_enable:

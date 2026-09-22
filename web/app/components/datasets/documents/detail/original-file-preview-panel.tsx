@@ -1,6 +1,7 @@
 'use client'
 import type { FC } from 'react'
-import { LocaleType, mergeLocales } from '@univerjs/core'
+import type { RawImportedImage, XlsxWorkbookLike } from '@/app/components/datasets/doc-masking/components/xlsx-highlight'
+import { LocaleType } from '@univerjs/core'
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core'
 import UniverPresetSheetsCoreEnUS from '@univerjs/preset-sheets-core/locales/en-US'
 import UniverPresetSheetsCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN'
@@ -13,6 +14,7 @@ import { useTranslation } from 'react-i18next'
 import { importFile } from 'univer-file-import'
 import { PdfHighlighter, PdfLoader } from '@/app/components/base/file-uploader/pdf-highlighter-adapter'
 import Loading from '@/app/components/base/loading'
+import { buildSheetIndexMap, createImageOverlay, fixRowHeightUnits, getSheetIndex } from '@/app/components/datasets/doc-masking/components/xlsx-highlight'
 import { fetchDocumentDownloadUrl } from '@/service/datasets'
 import '@univerjs/preset-sheets-core/lib/index.css'
 
@@ -137,32 +139,51 @@ const ExcelPreview: FC<{ url: string, fileName: string, errorText: string }> = (
       .then(async (buffer) => {
         if (disposed)
           return
-        const { workbookData } = await importFile(new File([buffer], fileName))
+        const { workbookData, images } = await importFile(new File([buffer], fileName))
         if (disposed)
           return
+        // exceljs bugs: overwrites defaultRowHeight AND leaves row heights in pt.
+        fixRowHeightUnits(workbookData, new Uint8Array(buffer))
         const isZh = language?.toLowerCase().startsWith('zh')
         const { univerAPI } = createUniver({
           locale: isZh ? LocaleType.ZH_CN : LocaleType.EN_US,
           locales: {
-            [LocaleType.ZH_CN]: mergeLocales(UniverPresetSheetsCoreZhCN),
-            [LocaleType.EN_US]: mergeLocales(UniverPresetSheetsCoreEnUS),
+            [LocaleType.ZH_CN]: UniverPresetSheetsCoreZhCN,
+            [LocaleType.EN_US]: UniverPresetSheetsCoreEnUS,
           },
           presets: [
-            // Chrome-less preview: hide header/toolbar/formula bar and disable the
-            // context menu. `footer` stays ON — it renders the sheet tab bar needed
-            // to switch between sheets of a multi-sheet workbook.
             UniverSheetsCorePreset({
               container: containerId,
               header: false,
               toolbar: false,
               contextMenu: false,
               formulaBar: false,
-              statusBarStatistic: false,
             }),
           ],
         })
         univerAPI.createWorkbook(workbookData)
+        const workbook = univerAPI.getActiveWorkbook() as unknown as XlsxWorkbookLike
+        const host = document.getElementById(containerId)
+        const rawImages = (images ?? []) as RawImportedImage[]
+        let overlayCtl: { stop: () => void, setSheet: (i: number) => void } | null = null
+        let disposable: { dispose: () => void } | null = null
+        if (host && rawImages.length > 0 && workbook?.getSheets) {
+          const imgSheetMap = buildSheetIndexMap(workbook)
+          // FWorkbook has no getActiveSheetIndex() in Univer 0.25.1 — resolve
+          // the active sheet's ordinal via the shared getSheetIndex helper.
+          const initialIdx = Math.max(0, getSheetIndex(workbook, workbook.getActiveSheet()?.getSheetId?.() ?? ''))
+          overlayCtl = createImageOverlay(host, workbook, rawImages, imgSheetMap, initialIdx)
+          disposable = univerAPI.addEvent(
+            univerAPI.Event.ActiveSheetChanged,
+            () => {
+              const idx = Math.max(0, getSheetIndex(workbook, workbook.getActiveSheet()?.getSheetId?.() ?? ''))
+              overlayCtl?.setSheet(idx)
+            },
+          )
+        }
         disposeUniver = () => {
+          disposable?.dispose()
+          overlayCtl?.stop()
           univerAPI.disposeUnit(workbookData.id)
         }
       })

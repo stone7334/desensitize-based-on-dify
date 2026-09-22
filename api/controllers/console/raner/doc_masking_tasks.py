@@ -8,8 +8,10 @@ masking pipeline: files are NOT uploaded/indexed — the Celery worker
 writes a masked copy next to each original docx on local disk.
 """
 
+import io
 import logging
 import os
+import pathlib
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -19,9 +21,11 @@ from flask_restx import Resource
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
+from controllers.common.errors import DocConversionFailedError
 from controllers.common.schema import register_schema_model
 from controllers.console import console_ns
 from controllers.console.wraps import account_initialization_required, setup_required
+from core.rag.extractor.doc_converter import DocConversionError, convert_xls_bytes_to_xlsx_bytes
 from extensions.ext_database import db
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import Dataset
@@ -40,8 +44,10 @@ from .ner import (
 
 logger = logging.getLogger(__name__)
 
-# Masking supports Word (.docx) and Excel (.xlsx) documents.
-DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {"docx", "xlsx"}
+# Masking supports Word (.docx) and Excel (.xlsx + legacy .xls) documents.
+# Legacy .xls is converted to .xlsx on the fly by doc_converter.convert_xls_to_xlsx
+# (LibreOffice headless) before the openpyxl-based masker touches it.
+DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {"docx", "xlsx", "xls"}
 
 
 # ---------------------------------------------------------------------------
@@ -700,15 +706,17 @@ class DocMaskingTaskStopApi(Resource):
 
 @console_ns.route("/datasets/<uuid:dataset_id>/documents/local-file-download")
 class LocalFileDownloadApi(Resource):
-    """Stream a single local file (docx) for client-side preview.
+    """Stream a single local file (docx/xlsx/xls) for client-side preview.
 
     Used by the doc-masking before/after comparison page to render both the
-    original and the masked copy with ``docx-preview``. The path is validated
-    against the configured browse roots and restricted to ``.docx``.
+    original and the masked copy (Word via ``docx-preview``, Excel via
+    Univer). The path is validated against the configured browse roots and
+    restricted to ``.docx``/``.xlsx``/``.xls``. Legacy ``.xls`` files are
+    converted to ``.xlsx`` on the fly before streaming.
     """
 
     @console_ns.doc("download_local_file")
-    @console_ns.doc(description="Stream a local docx file by absolute path")
+    @console_ns.doc(description="Stream a local docx/xlsx/xls file by absolute path")
     @console_ns.doc(params={"dataset_id": "Dataset ID", "path": "Absolute local file path"})
     @setup_required
     @login_required
@@ -724,6 +732,24 @@ class LocalFileDownloadApi(Resource):
 
         file_name = os.path.basename(normalized)
         ext = os.path.splitext(normalized)[1].lower().lstrip(".")
+
+        # Legacy .xls is converted to .xlsx on the fly so the frontend
+        # (Univer / exceljs) receives OOXML bytes — the same path the
+        # dataset upload pipeline takes in FileService.upload_file.
+        if ext == "xls":
+            xls_bytes = pathlib.Path(normalized).read_bytes()
+            try:
+                xlsx_bytes = convert_xls_bytes_to_xlsx_bytes(xls_bytes)
+            except DocConversionError as doc_conversion_error:
+                raise DocConversionFailedError(str(doc_conversion_error))
+            download_name = os.path.splitext(file_name)[0] + ".xlsx"
+            return send_file(
+                io.BytesIO(xlsx_bytes),
+                mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                as_attachment=False,
+                download_name=download_name,
+            )
+
         mimetype = (
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             if ext == "xlsx"
