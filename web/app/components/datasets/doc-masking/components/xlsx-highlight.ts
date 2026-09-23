@@ -1,5 +1,30 @@
 import { strFromU8, unzipSync } from 'fflate'
 
+/** Union of all entry value types produced by `unzipSync`. */
+type XlsxEntries = Record<string, Uint8Array | string>
+
+/**
+ * Open and cache an xlsx archive once.  All fixup helpers take an optional
+ * ``entries`` argument so a single unzip can be shared across fixRowHeightUnits
+ * / fixColumnWidthUnits / fixFloatingImageAnchors.  When the caller does
+ * not pre-unzip (e.g. original-file-preview-panel.tsx only needs row heights),
+ * the helper falls back to unzipping on its own.
+ */
+function openXlsxEntries(bytes: Uint8Array): XlsxEntries {
+  return unzipSync(bytes)
+}
+
+/** Ordered ``xl/worksheets/sheetN.xml`` paths, ascending by sheet ordinal. */
+function listSheetFiles(entries: XlsxEntries): string[] {
+  return Object.keys(entries)
+    .filter(p => /^xl\/worksheets\/sheet\d+\.xml$/.test(p))
+    .sort((a, b) => {
+      const na = Number.parseInt(a.match(/sheet(\d+)/)?.[1] ?? '0', 10)
+      const nb = Number.parseInt(b.match(/sheet(\d+)/)?.[1] ?? '0', 10)
+      return na - nb
+    })
+}
+
 /**
  * Univer-canvas geometry / highlight helpers for the xlsx masking compare
  * view.
@@ -180,7 +205,12 @@ export function clampWorkbookRows<T extends ImportedWorkbookData>(workbookData: 
 
 const PT_TO_PX = 96 / 72
 
-export function fixRowHeightUnits(workbookData: ImportedWorkbookData, xlsxBytes: Uint8Array): void {
+export function fixRowHeightUnits(
+  workbookData: ImportedWorkbookData,
+  xlsxBytes: Uint8Array,
+  /** Optional pre-opened xlsx archive — callers can share one unzip across fixups. */
+  entries?: XlsxEntries,
+): void {
   const sheets = workbookData?.sheets
   if (!sheets)
     return
@@ -188,22 +218,13 @@ export function fixRowHeightUnits(workbookData: ImportedWorkbookData, xlsxBytes:
 
   // Pre-extract real defaultRowHeight per sheet from xlsx XML (exceljs sometimes
   // overwrites this with its own default like 24 instead of the real value).
-
-  // Pre-extract real defaultRowHeight per sheet from xlsx XML (exceljs sometimes
-  // overwrites this with its own default like 24 instead of the real value).
   const realDefaultHeights: (number | undefined)[] = []
   try {
-    const entries = unzipSync(xlsxBytes)
-    const sheetFiles = Object.keys(entries)
-      .filter(p => /^xl\/worksheets\/sheet\d+\.xml$/.test(p))
-      .sort((a, b) => {
-        const na = Number.parseInt(a.match(/sheet(\d+)/)?.[1] ?? '0', 10)
-        const nb = Number.parseInt(b.match(/sheet(\d+)/)?.[1] ?? '0', 10)
-        return na - nb
-      })
+    const ents = entries ?? openXlsxEntries(xlsxBytes)
+    const sheetFiles = listSheetFiles(ents)
     const parser = new DOMParser()
     for (const path of sheetFiles) {
-      const entry = entries[path]
+      const entry = ents[path]
       if (!(entry instanceof Uint8Array)) {
         realDefaultHeights.push(undefined)
         continue
@@ -242,6 +263,563 @@ export function fixRowHeightUnits(workbookData: ImportedWorkbookData, xlsxBytes:
     }
     if (typeof rawSheet.defaultRowHeight === 'number') {
       rawSheet.defaultRowHeight = Math.round(rawSheet.defaultRowHeight * PT_TO_PX)
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// exceljs post-import fixup (column widths).
+//
+// Bug D — univer-file-import converts Excel character-unit column widths to
+// pixels via ``charWidth * 7.5``, a rough linear approximation of the OOXML
+// formula ``Truncate(Truncate(w * 256 + 128) / 256 * maxDigitWidth) + 5``.
+// The approximation diverges: it underestimates narrow columns (< ~10 chars)
+// and overestimates wide ones, with error ~0.5px per character unit.  The
+// default column width is additionally hardcoded to 73px instead of being
+// read from ``<sheetFormatPr>`` (Excel default 8.43 chars ≈ 67px).
+//
+// Fix: re-read ``<sheetFormatPr>`` (default) and ``<cols>`` (custom) from
+// each sheet's XML, re-convert using the correct OOXML formula with
+// maxDigitWidth = 7 (Calibri 11pt default font).  Non-fatal on parse error.
+// ---------------------------------------------------------------------------
+
+const COL_MAX_DIGIT_WIDTH = 7
+const COL_PADDING = 5
+const COL_DEFAULT_CHAR_WIDTH = 8.43
+
+/** OOXML character-unit → pixel conversion for column widths. */
+function charWidthToPx(charWidth: number): number {
+  return Math.trunc((Math.trunc(charWidth * 256 + 128) / 256) * COL_MAX_DIGIT_WIDTH) + COL_PADDING
+}
+
+export function fixColumnWidthUnits(
+  workbookData: ImportedWorkbookData,
+  xlsxBytes: Uint8Array,
+  /** Optional pre-opened xlsx archive — callers can share one unzip across fixups. */
+  entries?: XlsxEntries,
+): void {
+  const sheets = workbookData?.sheets
+  if (!sheets)
+    return
+  const sheetList = Array.isArray(sheets) ? sheets : Object.values(sheets)
+
+  const realDefaultChars: (number | undefined)[] = []
+  const customWidthsPerSheet: (Map<number, number> | undefined)[] = []
+
+  try {
+    const ents = entries ?? openXlsxEntries(xlsxBytes)
+    const sheetFiles = listSheetFiles(ents)
+    const parser = new DOMParser()
+    for (const path of sheetFiles) {
+      const entry = ents[path]
+      if (!(entry instanceof Uint8Array)) {
+        realDefaultChars.push(undefined)
+        customWidthsPerSheet.push(undefined)
+        continue
+      }
+      const xml = strFromU8(entry)
+      const doc = parser.parseFromString(xml, 'text/xml')
+
+      // <sheetFormatPr defaultColWidth="8.43" baseColWidth="8.43"/>
+      const sheetFormatPr = doc.getElementsByTagName('sheetFormatPr')[0]
+      const defaultColAttr = sheetFormatPr?.getAttribute('defaultColWidth')
+      const baseColAttr = sheetFormatPr?.getAttribute('baseColWidth')
+      let defaultChar: number | undefined
+      if (defaultColAttr) {
+        const parsed = Number.parseFloat(defaultColAttr)
+        if (Number.isFinite(parsed) && parsed > 0)
+          defaultChar = parsed
+      }
+      if (defaultChar == null && baseColAttr) {
+        const parsed = Number.parseFloat(baseColAttr)
+        if (Number.isFinite(parsed) && parsed > 0)
+          defaultChar = parsed
+      }
+      realDefaultChars.push(defaultChar)
+
+      // <cols><col min="1" max="1" width="8.43" customWidth="1"/></cols>
+      const colsEl = doc.getElementsByTagName('cols')[0]
+      const customWidths = new Map<number, number>()
+      if (colsEl) {
+        for (const colEl of Array.from(colsEl.getElementsByTagName('col'))) {
+          const min = Number.parseInt(colEl.getAttribute('min') ?? '1', 10)
+          const max = Number.parseInt(colEl.getAttribute('max') ?? String(min), 10)
+          const widthAttr = colEl.getAttribute('width')
+          if (!widthAttr)
+            continue
+          const width = Number.parseFloat(widthAttr)
+          if (!Number.isFinite(width) || width <= 0)
+            continue
+          // min/max are 1-based; columnData keys are 0-based
+          for (let c = Math.max(0, min - 1); c <= max - 1; c++)
+            customWidths.set(c, width)
+        }
+      }
+      customWidthsPerSheet.push(customWidths.size > 0 ? customWidths : undefined)
+    }
+  }
+  catch { /* best-effort, non-fatal */ }
+
+  for (let si = 0; si < sheetList.length; si++) {
+    const rawSheet = sheetList[si] as ImageFixSheetData | undefined
+    if (!rawSheet)
+      continue
+
+    // Fix 1: overwrite the hardcoded 73px default with the real XML value.
+    const realDefaultChar = realDefaultChars[si] ?? COL_DEFAULT_CHAR_WIDTH
+    rawSheet.defaultColumnWidth = charWidthToPx(realDefaultChar)
+
+    // Fix 2: re-convert each custom column width using the correct formula.
+    const customWidths = customWidthsPerSheet[si]
+    const columnData = rawSheet.columnData as Record<string, { w?: number }> | undefined
+    if (customWidths && columnData && typeof columnData === 'object') {
+      for (const key of Object.keys(columnData)) {
+        const col = Number.parseInt(key, 10)
+        const charWidth = customWidths.get(col)
+        const colInfo = columnData[key]
+        if (colInfo && charWidth != null && charWidth > 0)
+          colInfo.w = charWidthToPx(charWidth)
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// exceljs post-import fixup (rich-text cell `p` body format).
+//
+// Bug E — univer-file-import's convertRichText() produces cell `p` fields in
+// the shape ``{ dataStream, textRuns }`` — a flat structure without the
+// ``body`` wrapper, ``paragraphs`` array, or trailing ``\r\n`` paragraph
+// terminator that Univer 0.2x's DocumentDataModel expects.  When Univer
+// reads ``p.body.textRuns`` it gets ``undefined``, falls back to the
+// cell-level style (``s``) + plain text (``v``), and all per-run fonts,
+// colors, and emphasis are lost.
+//
+// Fix: iterate every cell with a ``p`` field; if ``p.body`` is missing,
+// re-wrap into ``{ body: { dataStream + '\r\n', textRuns, paragraphs,
+// sectionBreaks, ... } }``.  Cells without ``p`` are untouched.
+//
+// Note on the three RichText* aliases below: Univer's DocumentBodySnapshot
+// is NOT exported from @univerjs/core's public API.  These are a deliberate,
+// tightly-scoped mirror of the shape Univer actually serialises into the
+// workbook JSON (verified against Univer 0.25 source).  They live here
+// rather than in a separate types file because they are only consumed by
+// this fixup module and must evolve in lockstep with it.
+// ---------------------------------------------------------------------------
+
+/** Mirror of Univer 0.25's internal DocumentBodySnapshot (not exported). */
+type RichTextBody = {
+  dataStream: string
+  textRuns: Array<{ st: number, ed: number, ts?: Record<string, unknown> }>
+  paragraphs: Array<{ startIndex: number }>
+  customBlocks: unknown[]
+  tables: unknown[]
+  sectionBreaks: Array<{ startIndex: number }>
+}
+
+type RichTextP = {
+  dataStream?: string
+  textRuns?: Array<{ st: number, ed: number, ts?: Record<string, unknown> }>
+  body?: RichTextBody
+}
+
+type RichTextCell = {
+  p?: RichTextP
+  v?: unknown
+  s?: unknown
+}
+
+export function fixRichTextBodyFormat(workbookData: ImportedWorkbookData): void {
+  const sheets = workbookData?.sheets
+  if (!sheets)
+    return
+  const sheetList = Array.isArray(sheets) ? sheets : Object.values(sheets)
+
+  for (const sheet of sheetList) {
+    const cellData = (sheet as ImportedSheetData).cellData as
+      | PrimitiveMatrix<RichTextCell>
+      | undefined
+    if (!cellData || typeof cellData !== 'object')
+      continue
+
+    for (const rowKey of Object.keys(cellData)) {
+      const row = cellData[Number(rowKey)]
+      if (!row || typeof row !== 'object')
+        continue
+      for (const colKey of Object.keys(row)) {
+        const cell = row[Number(colKey)]
+        if (!cell || typeof cell !== 'object')
+          continue
+        const p = cell.p
+        if (!p || typeof p !== 'object')
+          continue
+        // Already has body — correct format or already fixed
+        if (p.body)
+          continue
+
+        const stream = `${p.dataStream ?? ''}\r\n`
+        p.body = {
+          dataStream: stream,
+          textRuns: p.textRuns ?? [],
+          paragraphs: [{ startIndex: 0 }],
+          customBlocks: [],
+          tables: [],
+          sectionBreaks: [{ startIndex: stream.length - 1 }],
+        }
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// exceljs post-import fixup (floating-image anchor geometry).
+//
+// Bug C — univer-file-import computes image offsets / spans with two hard
+// coded constants (73px column / 24px row), turning exceljs's fractional
+// anchor coordinates back into pixels via ``fraction * 73`` / ``fraction * 24``.
+// The fractions are actually ``EMU offset / real column width in EMU``
+// (default column denominator ≈ 64px, custom columns use their own width), so
+// the multiplication only happens to be right when every crossed column is
+// exactly 73px and every row 24px.  The imported grid, however, carries real
+// per-column widths (columnData[].w) and — after fixRowHeightUnits — real
+// per-row heights, so pictures land slightly off their anchor cells and
+// twoCell-anchored pictures get subtly wrong sizes.
+//
+// Fix: re-read the raw ``xl/drawings/drawingN.xml`` anchors (from/to markers
+// with nativeCol/nativeRow + colOff/rowOff in EMU, or absolute pos + ext) and
+// recompute pixel geometry against the SAME grid the workbook will render:
+//   left = Σ columnData[0..col).w (default 73) + colOff / 9525
+//   top  = Σ rowData[0..row).h     (default 20) + rowOff / 9525
+// oneCell/absolute anchors take their physical size from <ext cx/cy> (EMU);
+// twoCell anchors span from the tl marker to the br marker, matching Excel's
+// initial "move and size with cells" layout.  Only the ``images`` array
+// consumed by addImagesToWorkbook is rewritten; on any parse mismatch the
+// image keeps its importer-computed values (safe fallback).
+// ---------------------------------------------------------------------------
+
+const DRAWING_EMU_PER_PIXEL = 9525
+const DRAWING_MIN_IMAGE_PX = 20
+const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+
+type FloatingImageLike = {
+  sheetId: string
+  position: { column: number, row: number, columnOffset: number, rowOffset: number }
+  endPosition?: { column: number, row: number, columnOffset: number, rowOffset: number }
+  size: { width: number, height: number }
+}
+
+type ImageFixSheetData = ImportedSheetData & {
+  defaultColumnWidth?: number
+  columnData?: PrimitiveArray<{ w?: number }>
+}
+
+type AnchorMarker = { col: number, row: number, colOff: number, rowOff: number }
+
+type RawPicAnchor
+  = | { kind: 'twoCell', tl: AnchorMarker, br: AnchorMarker }
+    | { kind: 'oneCell', tl: AnchorMarker, cx: number, cy: number }
+    | { kind: 'absolute', x: number, y: number, cx: number, cy: number }
+
+const localChild = (el: Element | null, name: string): Element | null => {
+  if (!el)
+    return null
+  for (const child of Array.from(el.children)) {
+    if (child.localName === name)
+      return child
+  }
+  return null
+}
+
+const localTextInt = (el: Element | null, name: string): number => {
+  const text = localChild(el, name)?.textContent?.trim()
+  const value = text ? Number.parseInt(text, 10) : Number.NaN
+  return Number.isFinite(value) ? value : 0
+}
+
+const attrInt = (el: Element | null, name: string): number => {
+  const value = el?.getAttribute(name)
+  const parsed = value != null ? Number.parseInt(value, 10) : Number.NaN
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+const relIdAttr = (el: Element | null): string | null =>
+  el?.getAttributeNS(REL_NS, 'id') ?? el?.getAttribute('r:id') ?? null
+
+/** Resolve a relationship Target against the directory of its rels part. */
+function resolveZipPath(relsEntryPath: string, target: string): string {
+  // Absolute package path ("/xl/drawings/x") or external URL.
+  if (target.startsWith('/'))
+    return target.slice(1)
+  if (/^[a-z]+:\/\//i.test(target))
+    return target
+  const relsDir = relsEntryPath.slice(0, relsEntryPath.lastIndexOf('/') + 1)
+  // xl/worksheets/_rels/ + ../drawings/x -> xl/worksheets/../drawings/x
+  const baseDir = relsDir.replace(/(^|\/)_rels\//, '$1')
+  const parts = (baseDir + target).split('/')
+  const stack: string[] = []
+  for (const part of parts) {
+    if (part === '..')
+      stack.pop()
+    else if (part !== '.' && part !== '')
+      stack.push(part)
+  }
+  return stack.join('/')
+}
+
+function parseAnchorMarker(el: Element | null): AnchorMarker {
+  return {
+    col: localTextInt(el, 'col'),
+    row: localTextInt(el, 'row'),
+    colOff: localTextInt(el, 'colOff'),
+    rowOff: localTextInt(el, 'rowOff'),
+  }
+}
+
+function anchorContainsPic(anchorEl: Element): boolean {
+  return Array.from(anchorEl.getElementsByTagName('*'))
+    .some(el => el.localName === 'pic')
+}
+
+/** Extract picture anchors from one drawing XML, in file order. */
+function parsePicAnchors(xml: string): RawPicAnchor[] {
+  const doc = new DOMParser().parseFromString(xml, 'text/xml')
+  const root = doc.documentElement
+  const anchors: RawPicAnchor[] = []
+  for (const anchorEl of Array.from(root.children)) {
+    if (!anchorContainsPic(anchorEl))
+      continue
+    if (anchorEl.localName === 'twoCellAnchor') {
+      anchors.push({
+        kind: 'twoCell',
+        tl: parseAnchorMarker(localChild(anchorEl, 'from')),
+        br: parseAnchorMarker(localChild(anchorEl, 'to')),
+      })
+    }
+    else if (anchorEl.localName === 'oneCellAnchor') {
+      const ext = localChild(anchorEl, 'ext')
+      anchors.push({
+        kind: 'oneCell',
+        tl: parseAnchorMarker(localChild(anchorEl, 'from')),
+        cx: attrInt(ext, 'cx'),
+        cy: attrInt(ext, 'cy'),
+      })
+    }
+    else if (anchorEl.localName === 'absoluteAnchor') {
+      const pos = localChild(anchorEl, 'pos')
+      const ext = localChild(anchorEl, 'ext')
+      anchors.push({
+        kind: 'absolute',
+        x: attrInt(pos, 'x'),
+        y: attrInt(pos, 'y'),
+        cx: attrInt(ext, 'cx'),
+        cy: attrInt(ext, 'cy'),
+      })
+    }
+  }
+  return anchors
+}
+
+/** Parse ``Id -> Target`` (optionally filtered by Type suffix) from a rels XML. */
+function parseRelationships(
+  xml: string,
+  typeSuffix?: string,
+): Map<string, string> {
+  const map = new Map<string, string>()
+  const doc = new DOMParser().parseFromString(xml, 'text/xml')
+  for (const rel of Array.from(doc.getElementsByTagName('Relationship'))) {
+    const id = rel.getAttribute('Id')
+    const target = rel.getAttribute('Target')
+    if (!id || !target)
+      continue
+    if (typeSuffix) {
+      const type = rel.getAttribute('Type') ?? ''
+      if (!type.endsWith(typeSuffix))
+        continue
+    }
+    map.set(id, target)
+  }
+  return map
+}
+
+/**
+ * Build ``workbook sheet ordinal -> picture anchors (ordered)`` by following
+ * workbook.xml -> worksheet rels -> drawing parts, mirroring how the importer
+ * enumerates sheets and images.
+ */
+function extractPicAnchorsPerSheet(
+  xlsxBytes: Uint8Array,
+  entries?: XlsxEntries,
+): RawPicAnchor[][] {
+  const ents = entries ?? openXlsxEntries(xlsxBytes)
+  const readXml = (path: string): string | null => {
+    const entry = ents[path]
+    return entry instanceof Uint8Array ? strFromU8(entry) : null
+  }
+
+  // Ordered worksheet part paths (xl/worksheets/sheetN.xml).
+  let worksheetPaths: string[] = []
+  const workbookXml = readXml('xl/workbook.xml')
+  if (workbookXml) {
+    const workbookRelsXml = readXml('xl/_rels/workbook.xml.rels')
+    const rels = workbookRelsXml ? parseRelationships(workbookRelsXml) : new Map<string, string>()
+    const wbDoc = new DOMParser().parseFromString(workbookXml, 'text/xml')
+    for (const sheetEl of Array.from(wbDoc.getElementsByTagName('sheet'))) {
+      const rid = relIdAttr(sheetEl)
+      const target = rid ? rels.get(rid) : null
+      if (target)
+        worksheetPaths.push(resolveZipPath('xl/_rels/workbook.xml.rels', target))
+    }
+  }
+  if (worksheetPaths.length === 0) {
+    // Fallback: sheetN.xml numeric order (same convention as fixRowHeightUnits).
+    worksheetPaths = listSheetFiles(ents)
+  }
+
+  const result: RawPicAnchor[][] = []
+  for (const sheetPath of worksheetPaths) {
+    const dir = sheetPath.slice(0, sheetPath.lastIndexOf('/') + 1)
+    const baseName = sheetPath.slice(dir.length)
+    const relsPath = `${dir}_rels/${baseName}.rels`
+    const relsXml = readXml(relsPath)
+    if (!relsXml) {
+      result.push([])
+      continue
+    }
+    // Prefer the drawing relationship referenced by the worksheet; otherwise
+    // take the unique /drawing-typed target.
+    let drawingTarget: string | null = null
+    const sheetXml = readXml(sheetPath)
+    const drawingRid = sheetXml
+      ? relIdAttr(new DOMParser().parseFromString(sheetXml, 'text/xml').getElementsByTagName('drawing')[0] ?? null)
+      : null
+    const rels = parseRelationships(relsXml, '/drawing')
+    if (drawingRid && rels.has(drawingRid))
+      drawingTarget = rels.get(drawingRid)!
+    else if (rels.size === 1)
+      drawingTarget = [...rels.values()][0]!
+    if (!drawingTarget) {
+      result.push([])
+      continue
+    }
+    const drawingPath = resolveZipPath(relsPath, drawingTarget)
+    const drawingXml = readXml(drawingPath)
+    result.push(drawingXml ? parsePicAnchors(drawingXml) : [])
+  }
+  return result
+}
+
+/**
+ * Recompute every floating picture's anchor offsets and size from the xlsx's
+ * native EMU anchors against the imported grid's real column/row geometry.
+ * Mutates ``images`` in place; no-ops (per image) when a matching anchor
+ * cannot be resolved.  Must run AFTER fixRowHeightUnits so row heights are px.
+ */
+export function fixFloatingImageAnchors(
+  images: FloatingImageLike[],
+  workbookData: ImportedWorkbookData,
+  xlsxBytes: Uint8Array,
+  /** Optional pre-opened xlsx archive — callers can share one unzip across fixups. */
+  entries?: XlsxEntries,
+): void {
+  if (!Array.isArray(images) || images.length === 0 || !workbookData.sheets)
+    return
+
+  let anchorsPerSheet: RawPicAnchor[][]
+  try {
+    anchorsPerSheet = extractPicAnchorsPerSheet(xlsxBytes, entries)
+  }
+  catch {
+    return
+  }
+
+  // Sheet key order is the importer's sheet processing order (workbook order).
+  const sheetRecords = Array.isArray(workbookData.sheets)
+    ? workbookData.sheets
+    : Object.values(workbookData.sheets)
+  const ordinalBySheetId = new Map<string, number>()
+  if (Array.isArray(workbookData.sheets))
+    workbookData.sheets.forEach((_, i) => ordinalBySheetId.set(String(i), i))
+  else
+    Object.keys(workbookData.sheets).forEach((id, i) => ordinalBySheetId.set(id, i))
+  const consumedPerSheet = new Map<number, number>()
+
+  const colWidth = (sheet: ImageFixSheetData, col: number): number =>
+    sheet.columnData?.[col]?.w ?? sheet.defaultColumnWidth ?? 73
+  const rowHeight = (sheet: ImportedSheetData, row: number): number => {
+    const rowData = sheet.rowData as PrimitiveArray<{ h?: number }> | undefined
+    // Fallback to Excel's real default (15pt → 20px), NOT exceljs's hardcoded
+    // 24px (18pt) — consistent with what fixRowHeightUnits writes after it
+    // reads <sheetFormatPr>.  Only hits when fixRowHeightUnits failed / was
+    // skipped; normal case takes sheet.defaultRowHeight (already px).
+    return rowData?.[row]?.h ?? sheet.defaultRowHeight ?? Math.round(15 * PT_TO_PX)
+  }
+  // Cumulative distance from row/column 0 to the start of ``index``.
+  const prefixCols = (sheet: ImageFixSheetData, index: number): number => {
+    let total = 0
+    for (let i = 0; i < index; i++)
+      total += colWidth(sheet, i)
+    return total
+  }
+  const prefixRows = (sheet: ImportedSheetData, index: number): number => {
+    let total = 0
+    for (let i = 0; i < index; i++)
+      total += rowHeight(sheet, i)
+    return total
+  }
+  const round2 = (value: number): number => Math.round(value * 100) / 100
+
+  for (const image of images) {
+    const sheetOrdinal = ordinalBySheetId.get(image.sheetId)
+    if (sheetOrdinal == null)
+      continue
+    const anchors = anchorsPerSheet[sheetOrdinal]
+    if (!anchors || anchors.length === 0)
+      continue
+    const anchorIndex = consumedPerSheet.get(sheetOrdinal) ?? 0
+    if (anchorIndex >= anchors.length)
+      continue
+    consumedPerSheet.set(sheetOrdinal, anchorIndex + 1)
+    const anchor = anchors[anchorIndex]
+    if (!anchor)
+      continue
+
+    const sheet = sheetRecords[sheetOrdinal] as ImageFixSheetData | undefined
+    if (!sheet)
+      continue
+
+    if (anchor.kind === 'twoCell') {
+      const { tl, br } = anchor
+      const left = prefixCols(sheet, tl.col) + tl.colOff / DRAWING_EMU_PER_PIXEL
+      const top = prefixRows(sheet, tl.row) + tl.rowOff / DRAWING_EMU_PER_PIXEL
+      const right = prefixCols(sheet, br.col) + br.colOff / DRAWING_EMU_PER_PIXEL
+      const bottom = prefixRows(sheet, br.row) + br.rowOff / DRAWING_EMU_PER_PIXEL
+      if (right <= left || bottom <= top)
+        continue
+      image.position.column = tl.col
+      image.position.row = tl.row
+      image.position.columnOffset = round2(tl.colOff / DRAWING_EMU_PER_PIXEL)
+      image.position.rowOffset = round2(tl.rowOff / DRAWING_EMU_PER_PIXEL)
+      image.endPosition = {
+        column: br.col,
+        row: br.row,
+        columnOffset: round2(br.colOff / DRAWING_EMU_PER_PIXEL),
+        rowOffset: round2(br.rowOff / DRAWING_EMU_PER_PIXEL),
+      }
+      image.size.width = round2(Math.max(right - left, DRAWING_MIN_IMAGE_PX))
+      image.size.height = round2(Math.max(bottom - top, DRAWING_MIN_IMAGE_PX))
+    }
+    else {
+      // oneCell: tl marker + fixed EMU ext; absolute: EMU pos from A1.
+      const col = anchor.kind === 'oneCell' ? anchor.tl.col : 0
+      const row = anchor.kind === 'oneCell' ? anchor.tl.row : 0
+      const colOff = anchor.kind === 'oneCell' ? anchor.tl.colOff : anchor.x
+      const rowOff = anchor.kind === 'oneCell' ? anchor.tl.rowOff : anchor.y
+      image.position.column = col
+      image.position.row = row
+      image.position.columnOffset = round2(colOff / DRAWING_EMU_PER_PIXEL)
+      image.position.rowOffset = round2(rowOff / DRAWING_EMU_PER_PIXEL)
+      image.size.width = round2(Math.max(anchor.cx / DRAWING_EMU_PER_PIXEL, DRAWING_MIN_IMAGE_PX))
+      image.size.height = round2(Math.max(anchor.cy / DRAWING_EMU_PER_PIXEL, DRAWING_MIN_IMAGE_PX))
     }
   }
 }

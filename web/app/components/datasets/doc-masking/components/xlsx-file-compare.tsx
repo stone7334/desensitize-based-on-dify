@@ -22,7 +22,7 @@ import { getMaskedFileByOriginalPath, getMaskedTaskFileEntities } from '@/servic
 import { fetchXlsxRowRenderLimit } from '@/service/knowledge/ner'
 import { fetchLocalDocxArrayBuffer } from '@/service/knowledge/sensitive-detection'
 import MaskingEntitySidebar from './masking-entity-sidebar'
-import { clampWorkbookRows, fixRowHeightUnits, getCellRectInHost, getSheetIndex, hexToRgba, pulseXlsxCell, reshapeSheetDrawingResource, XlsxHighlightLayer } from './xlsx-highlight'
+import { clampWorkbookRows, fixColumnWidthUnits, fixFloatingImageAnchors, fixRichTextBodyFormat, fixRowHeightUnits, getCellRectInHost, getSheetIndex, hexToRgba, pulseXlsxCell, reshapeSheetDrawingResource, XlsxHighlightLayer } from './xlsx-highlight'
 import '@univerjs/preset-sheets-core/lib/index.css'
 import '@univerjs/preset-sheets-drawing/lib/index.css'
 
@@ -229,9 +229,22 @@ const XlsxUniverPreview = ({
         const { workbookData, images } = await importFile(new File([new Uint8Array(bytes)], name))
         if (disposed)
           return
+        // Single unzip shared across the three XML-backed fixups below.
+        const sharedEntries = unzipSync(bytes)
         // exceljs bugs: overwrites defaultRowHeight AND leaves row heights in pt.
-        fixRowHeightUnits(workbookData, bytes)
+        fixRowHeightUnits(workbookData, bytes, sharedEntries)
+        // exceljs bug: 列宽用 charWidth * 7.5 近似公式,与 OOXML 官方公式有
+        // 线性偏差;默认列宽还写死 73px 而不读 <sheetFormatPr>。重算列宽。
+        fixColumnWidthUnits(workbookData, bytes, sharedEntries)
+        // univer-file-import 的 convertRichText 产出 p={ dataStream, textRuns }
+        // 但 Univer 期望 p={ body: { dataStream+'\r\n', textRuns, paragraphs, ... } }
+        // 缺 body 层导致 Univer 读不到 textRuns,回退到单元格级样式,丢失 per-run 字体。
+        fixRichTextBodyFormat(workbookData)
         clampWorkbookRows(workbookData, rowLimit)
+        // univer-file-import 用写死的 73px 列宽 / 24px 行高把锚点小数换算成
+        // 像素,与实际导入网格不一致,会导致浮动图片位置偏移、双锚点图片尺寸
+        // 偏差。依据 xlsx 原始 EMU 锚点 + 实际网格几何重算图片 position/size。
+        fixFloatingImageAnchors(images ?? [], workbookData, bytes, sharedEntries)
         const language = i18n.language
         const isZh = language?.toLowerCase().startsWith('zh')
         // 把 univer-file-import 的 SHEET_DRAWING_PLUGIN resource 从 flat

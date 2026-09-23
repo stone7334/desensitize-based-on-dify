@@ -20,7 +20,6 @@ import {
 const ROW_CLASS = 'flex gap-x-1'
 const LABEL_CLASS = 'flex w-[200px] shrink-0 flex-col justify-center pt-1 system-sm-regular text-text-secondary'
 const CARD_CLASS = 'mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs'
-const SEC_TITLE_CLASS = 'mb-2 system-sm-semibold text-text-primary'
 
 const XlsxSegmentSection = () => {
   const { t } = useTranslation()
@@ -92,8 +91,11 @@ const XlsxSegmentSection = () => {
   return (
     <div className="space-y-4">
       {/* 0. Row render limit — per-Univer compare page, not masking behaviour */}
+      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+        <i className="i-ri-dashboard-line size-4 shrink-0 text-text-secondary" />
+        {t('form.xlsxSegment.rowLimit.title', { ns: 'datasetSettings' })}
+      </div>
       <div className={CARD_CLASS}>
-        <div className={SEC_TITLE_CLASS}>{t('form.xlsxSegment.rowLimit.title', { ns: 'datasetSettings' })}</div>
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS} />
           <div className="grow">
@@ -133,8 +135,11 @@ const XlsxSegmentSection = () => {
       </div>
 
       {/* 1. Masking strategy */}
+      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+        <i className="i-ri-shield-check-line size-4 shrink-0 text-text-secondary" />
+        {t('form.xlsxSegment.mainStrategy.title', { ns: 'datasetSettings' })}
+      </div>
       <div className={CARD_CLASS}>
-        <div className={SEC_TITLE_CLASS}>{t('form.xlsxSegment.mainStrategy.title', { ns: 'datasetSettings' })}</div>
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.globalEnable.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
@@ -174,9 +179,11 @@ const XlsxSegmentSection = () => {
       </div>
 
       {/* 2. Row-level parameters */}
+      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+        <i className="i-ri-table-line size-4 shrink-0 text-text-secondary" />
+        {t('form.xlsxSegment.rowLevel.title', { ns: 'datasetSettings' })}
+      </div>
       <div className={CARD_CLASS}>
-        <div className={SEC_TITLE_CLASS}>{t('form.xlsxSegment.rowLevel.title', { ns: 'datasetSettings' })}</div>
-
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.headerRows.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
@@ -269,9 +276,11 @@ const XlsxSegmentSection = () => {
       </div>
 
       {/* 3. Cell-fallback parameters */}
+      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+        <i className="i-ri-cell size-4 shrink-0 text-text-secondary" />
+        {t('form.xlsxSegment.cellFallback.title', { ns: 'datasetSettings' })}
+      </div>
       <div className={CARD_CLASS}>
-        <div className={SEC_TITLE_CLASS}>{t('form.xlsxSegment.cellFallback.title', { ns: 'datasetSettings' })}</div>
-
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.cellFallback.enable.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
@@ -329,9 +338,11 @@ const XlsxSegmentSection = () => {
       </div>
 
       {/* 4. Masking output */}
+      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+        <i className="i-ri-output-line size-4 shrink-0 text-text-secondary" />
+        {t('form.xlsxSegment.output.title', { ns: 'datasetSettings' })}
+      </div>
       <div className={CARD_CLASS}>
-        <div className={SEC_TITLE_CLASS}>{t('form.xlsxSegment.output.title', { ns: 'datasetSettings' })}</div>
-
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.maskRuleSource.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">

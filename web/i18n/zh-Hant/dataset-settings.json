@@ -99,6 +99,8 @@
   "form.summaryModel": "摘要模型",
   "form.upgradeHighQualityTip": "升級到高品質模式后，無法恢復到經濟模式",
   "form.vectorParams.title": "向量模型參數：",
+  "form.wordPdfSegment.rowLimit.desc": "此參數跨文件類型共享，用於控制對比預覽頁中 Excel 工作表的渲染性能。當前為只讀展示，編輯請前往「Excel 分段策略」tab。",
+  "form.wordPdfSegment.tabLabel": "Word PDF 等分段策略",
   "form.xlsxSegment.batchMaxChars.desc": "切批開啟時每批送檢文字的字元上限（100~200000）。",
   "form.xlsxSegment.batchMaxChars.label": "單批最大字元數",
   "form.xlsxSegment.batchSplit.desc": "行拼接文字超過單批最大字元數時，按儲存格邊界切批多次送檢；關閉後整行一次送檢。",

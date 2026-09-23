@@ -250,6 +250,8 @@
   "form.vlPrompt.saveSuccess": "Detection prompt saved. It applies to the next image detection run.",
   "form.vlPrompt.title": "Detection Prompt",
   "form.vlPrompt.usingDefault": "Using default prompt",
+  "form.wordPdfSegment.rowLimit.desc": "This parameter is shared across file types and controls the render performance of Excel sheets in the compare preview page. Read-only here — edit in the Excel Segmentation tab.",
+  "form.wordPdfSegment.tabLabel": "Word PDF & Other Segmentation",
   "form.xlsxSegment.batchMaxChars.desc": "Character cap per detection batch when splitting is on (100~200000).",
   "form.xlsxSegment.batchMaxChars.label": "Max chars per batch",
   "form.xlsxSegment.batchSplit.desc": "When the concatenated row text exceeds the per-batch limit, split on cell boundaries and send multiple batches; off = one call per row.",

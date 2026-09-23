@@ -250,6 +250,8 @@
   "form.vlPrompt.saveSuccess": "检测提示词已保存，下次图片检测即生效",
   "form.vlPrompt.title": "检测提示词",
   "form.vlPrompt.usingDefault": "当前使用默认提示词",
+  "form.wordPdfSegment.rowLimit.desc": "此参数跨文件类型共享，用于控制对比预览页中 Excel 工作表的渲染性能。当前为只读展示，编辑请前往「Excel 分段策略」tab。",
+  "form.wordPdfSegment.tabLabel": "Word PDF 等分段策略",
   "form.xlsxSegment.batchMaxChars.desc": "切批开启时每批送检文本的字符上限（100~200000）。",
   "form.xlsxSegment.batchMaxChars.label": "单批最大字符数",
   "form.xlsxSegment.batchSplit.desc": "行拼接文本超过单批最大字符数时，按单元格边界切批多次送检；关闭后整行一次送检。",
