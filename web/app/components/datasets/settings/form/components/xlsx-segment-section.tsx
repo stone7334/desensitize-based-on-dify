@@ -18,8 +18,8 @@ import {
 } from '@/service/knowledge/ner'
 
 const ROW_CLASS = 'flex gap-x-1'
-const LABEL_CLASS = 'flex w-[200px] shrink-0 flex-col justify-center pt-1 system-sm-regular text-text-secondary'
-const CARD_CLASS = 'mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs'
+const LABEL_CLASS = 'flex w-[200px] shrink-0 flex-col justify-start system-sm-regular text-text-secondary'
+const CARD_CLASS = 'mt-2 space-y-4 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs'
 
 const XlsxSegmentSection = () => {
   const { t } = useTranslation()
@@ -97,7 +97,7 @@ const XlsxSegmentSection = () => {
       </div>
       <div className={CARD_CLASS}>
         <div className={ROW_CLASS}>
-          <div className={LABEL_CLASS} />
+          <div className={LABEL_CLASS}>{t('form.xlsxSegment.rowLimit.title', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
               <Input
@@ -117,6 +117,9 @@ const XlsxSegmentSection = () => {
                   defaultValue: XLSX_ROW_RENDER_LIMIT_DEFAULT,
                 })}
               </span>
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.xlsxSegment.rowLimit.desc', { ns: 'datasetSettings' })}
+              </span>
             </div>
             {!rowLimitValid && (
               <p className="mt-1 text-[11px] text-text-destructive">
@@ -127,9 +130,6 @@ const XlsxSegmentSection = () => {
                 })}
               </p>
             )}
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.xlsxSegment.rowLimit.desc', { ns: 'datasetSettings' })}
-            </p>
           </div>
         </div>
       </div>
@@ -137,43 +137,18 @@ const XlsxSegmentSection = () => {
       {/* 1. Masking strategy */}
       <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
         <i className="i-ri-shield-check-line size-4 shrink-0 text-text-secondary" />
-        {t('form.xlsxSegment.mainStrategy.title', { ns: 'datasetSettings' })}
+        {t('form.xlsxSegment.globalEnable.title', { ns: 'datasetSettings' })}
       </div>
       <div className={CARD_CLASS}>
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.globalEnable.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
-            <Switch checked={values.globalEnable} onCheckedChange={v => merge('globalEnable', v)} />
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.xlsxSegment.globalEnable.desc', { ns: 'datasetSettings' })}
-            </p>
-          </div>
-        </div>
-        <div className={ROW_CLASS}>
-          <div className={LABEL_CLASS}>{t('form.xlsxSegment.mainStrategy.label', { ns: 'datasetSettings' })}</div>
-          <div className="grow">
-            <RadioGroup
-              value={values.mainStrategy}
-              onValueChange={v => merge('mainStrategy', v as XlsxSegmentSettings['mainStrategy'])}
-              className="flex flex-col items-start gap-y-2"
-              disabled={!values.globalEnable}
-            >
-              <label className="flex cursor-pointer items-center gap-1.5">
-                <Radio value="auto_fallback" />
-                <span className="system-sm-regular">{t('form.xlsxSegment.mainStrategy.options.auto', { ns: 'datasetSettings' })}</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-1.5">
-                <Radio value="row_level" />
-                <span className="system-sm-regular">{t('form.xlsxSegment.mainStrategy.options.row', { ns: 'datasetSettings' })}</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-1.5">
-                <Radio value="cell_only" />
-                <span className="system-sm-regular">{t('form.xlsxSegment.mainStrategy.options.cell', { ns: 'datasetSettings' })}</span>
-              </label>
-            </RadioGroup>
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.xlsxSegment.mainStrategy.desc', { ns: 'datasetSettings' })}
-            </p>
+            <div className="flex items-center gap-2">
+              <Switch checked={values.globalEnable} onCheckedChange={v => merge('globalEnable', v)} />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.xlsxSegment.globalEnable.desc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -187,17 +162,19 @@ const XlsxSegmentSection = () => {
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.headerRows.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
-            <Input
-              type="number"
-              min={0}
-              max={20}
-              value={values.headerRows}
-              onChange={e => merge('headerRows', Number.parseInt(e.target.value || '0', 10) || 0)}
-              className="h-7 w-20 text-xs"
-            />
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.xlsxSegment.headerRows.desc', { ns: 'datasetSettings' })}
-            </p>
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                min={0}
+                max={20}
+                value={values.headerRows}
+                onChange={e => merge('headerRows', Number.parseInt(e.target.value || '0', 10) || 0)}
+                className="h-7 w-20 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.xlsxSegment.headerRows.desc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -232,10 +209,12 @@ const XlsxSegmentSection = () => {
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.colNamePlaceholder.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
-            <Switch checked={values.colNamePlaceholder} onCheckedChange={v => merge('colNamePlaceholder', v)} />
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.xlsxSegment.colNamePlaceholder.desc', { ns: 'datasetSettings' })}
-            </p>
+            <div className="flex items-center gap-2">
+              <Switch checked={values.colNamePlaceholder} onCheckedChange={v => merge('colNamePlaceholder', v)} />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.xlsxSegment.colNamePlaceholder.desc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -262,15 +241,17 @@ const XlsxSegmentSection = () => {
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.delimiter.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
-            <Input
-              type="text"
-              value={values.delimiter}
-              onChange={e => merge('delimiter', e.target.value)}
-              className="h-7 w-40 font-mono text-xs"
-            />
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.xlsxSegment.delimiter.desc', { ns: 'datasetSettings' })}
-            </p>
+            <div className="flex items-center gap-2">
+              <Input
+                type="text"
+                value={values.delimiter}
+                onChange={e => merge('delimiter', e.target.value)}
+                className="h-7 w-40 font-mono text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.xlsxSegment.delimiter.desc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -292,30 +273,14 @@ const XlsxSegmentSection = () => {
         </div>
 
         <div className={ROW_CLASS}>
-          <div className={LABEL_CLASS}>{t('form.xlsxSegment.rowThreshold.label', { ns: 'datasetSettings' })}</div>
-          <div className="grow">
-            <Input
-              type="number"
-              min={1}
-              max={100}
-              value={values.rowThreshold}
-              onChange={e => merge('rowThreshold', Number.parseInt(e.target.value || '5', 10) || 5)}
-              disabled={!values.cellFallbackEnable && values.mainStrategy === 'auto_fallback'}
-              className="h-7 w-20 text-xs"
-            />
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.xlsxSegment.rowThreshold.desc', { ns: 'datasetSettings' })}
-            </p>
-          </div>
-        </div>
-
-        <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.textOnly.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
-            <Switch checked={values.textOnly} onCheckedChange={v => merge('textOnly', v)} />
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.xlsxSegment.textOnly.desc', { ns: 'datasetSettings' })}
-            </p>
+            <div className="flex items-center gap-2">
+              <Switch checked={values.textOnly} onCheckedChange={v => merge('textOnly', v)} />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.xlsxSegment.textOnly.desc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -329,10 +294,12 @@ const XlsxSegmentSection = () => {
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.skipFormula.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
-            <Switch checked={values.skipFormulaNumber} onCheckedChange={v => merge('skipFormulaNumber', v)} />
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.xlsxSegment.skipFormula.desc', { ns: 'datasetSettings' })}
-            </p>
+            <div className="flex items-center gap-2">
+              <Switch checked={values.skipFormulaNumber} onCheckedChange={v => merge('skipFormulaNumber', v)} />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.xlsxSegment.skipFormula.desc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -390,29 +357,33 @@ const XlsxSegmentSection = () => {
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.batchSplit.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
-            <Switch checked={values.batchSplit} onCheckedChange={v => merge('batchSplit', v)} />
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.xlsxSegment.batchSplit.desc', { ns: 'datasetSettings' })}
-            </p>
+            <div className="flex items-center gap-2">
+              <Switch checked={values.batchSplit} onCheckedChange={v => merge('batchSplit', v)} />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.xlsxSegment.batchSplit.desc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
           </div>
         </div>
 
         <div className={ROW_CLASS}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.batchMaxChars.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
-            <Input
-              type="number"
-              min={100}
-              max={200000}
-              step={100}
-              value={values.batchMaxChars}
-              onChange={e => merge('batchMaxChars', Number.parseInt(e.target.value || '4000', 10) || 4000)}
-              disabled={!values.batchSplit}
-              className="h-7 w-28 text-xs"
-            />
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.xlsxSegment.batchMaxChars.desc', { ns: 'datasetSettings' })}
-            </p>
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                min={100}
+                max={200000}
+                step={100}
+                value={values.batchMaxChars}
+                onChange={e => merge('batchMaxChars', Number.parseInt(e.target.value || '4000', 10) || 4000)}
+                disabled={!values.batchSplit}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.xlsxSegment.batchMaxChars.desc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
           </div>
         </div>
 

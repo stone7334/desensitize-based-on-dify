@@ -312,10 +312,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   const [appliedTaskKind, setAppliedTaskKind] = useState<number>(TASK_KIND_DOCUMENT)
 
   const [currentPage, setCurrentPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const [pageSize, setPageSize] = useState(50)
 
   const [filePage, setFilePage] = useState(1)
-  const [filePageSize, setFilePageSize] = useState(20)
+  const [filePageSize, setFilePageSize] = useState(50)
   const [filePagination, setFilePagination] = useState<{ total: number, page: number, limit: number } | null>(null)
 
   const queryParams = useMemo(() => ({
@@ -998,7 +998,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                   : 'hover:bg-background-default-hover'
                               }`}
                             >
-                              <td className="w-6 px-2 py-2">
+                              <td className="w-6 px-2 py-1.5">
                                 <div className="flex items-center" onClick={e => e.stopPropagation()}>
                                   <Checkbox
                                     className="mr-2 shrink-0"
@@ -1009,8 +1009,8 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                   />
                                 </div>
                               </td>
-                              <td className="w-8 px-3 py-2 text-xs text-text-tertiary">{index + 1}</td>
-                              <td className="px-3 py-2">
+                              <td className="w-8 px-3 py-1.5 text-xs text-text-tertiary">{index + 1}</td>
+                              <td className="px-3 py-1.5">
                                 <div className="truncate text-text-primary" title={task.name}>
                                   {task.name}
                                 </div>
@@ -1020,43 +1020,43 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                   </div>
                                 )}
                               </td>
-                              <td className="w-24 px-3 py-2">
+                              <td className="w-24 px-3 py-1.5">
                                 {statusBadge(task.status)}
                               </td>
-                              <td className="w-14 px-3 py-2 text-xs text-text-tertiary">
+                              <td className="w-14 px-3 py-1.5 text-xs text-text-tertiary">
                                 {task.completed_files}
                                 /
                                 {task.total_files}
                               </td>
-                              <td className="w-12 px-3 py-2 text-xs text-text-tertiary">
+                              <td className="w-12 px-3 py-1.5 text-xs text-text-tertiary">
                                 {getModeLabel(task.mode, t)}
                               </td>
-                              <td className="w-16 px-3 py-2 text-xs text-text-tertiary">
+                              <td className="w-16 px-3 py-1.5 text-xs text-text-tertiary">
                                 {task.total_tokens > 0
                                   ? task.total_tokens.toLocaleString()
                                   : '-'}
                               </td>
-                              <td className="w-20 px-3 py-2 text-xs text-text-tertiary">
+                              <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
                                 {startedAt
                                   ? startedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
                                   : '-'}
                               </td>
-                              <td className="w-20 px-3 py-2 text-xs text-text-tertiary">
+                              <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
                                 {completedAt
                                   ? completedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
                                   : task.status === 'running'
                                     ? t('detectionTasks.rate.running', { ns: 'dataset' })
                                     : '-'}
                               </td>
-                              <td className="w-16 px-3 py-2 text-xs text-text-tertiary">
+                              <td className="w-16 px-3 py-1.5 text-xs text-text-tertiary">
                                 {elapsedSec != null
                                   ? elapsedSec.toLocaleString()
                                   : '-'}
                               </td>
-                              <td className="w-24 px-3 py-2 text-xs text-text-secondary">
+                              <td className="w-24 px-3 py-1.5 text-xs text-text-secondary">
                                 {taskRateText}
                               </td>
-                              <td className="w-16 px-3 py-2 text-xs">
+                              <td className="w-16 px-3 py-1.5 text-xs">
                                 {task.has_prompt
                                   ? (
                                       <span
@@ -1403,7 +1403,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                 return (
                                   <tr
                                     key={file.id}
-                                    className="h-8 border-b border-divider-subtle hover:bg-background-default-hover"
+                                    className="h-7 border-b border-divider-subtle hover:bg-background-default-hover"
                                   >
                                     <td className="text-left align-middle text-xs text-text-tertiary">
                                       <div className="flex items-center" onClick={e => e.stopPropagation()}>
@@ -1425,52 +1425,52 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                         </span>
                                       </div>
                                     </td>
-                                    <td className="w-24 px-3 py-2 text-xs text-text-tertiary">
+                                    <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
                                       {file.file_size != null
                                         ? `${(file.file_size / 1024).toFixed(1)} KB`
                                         : '-'}
                                     </td>
-                                    <td className="w-20 px-3 py-2 text-xs text-text-tertiary">
+                                    <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
                                       {file.char_count != null && file.char_count > 0
                                         ? file.char_count
                                         : '-'}
                                     </td>
-                                    <td className="w-24 px-3 py-2 text-left">
+                                    <td className="w-24 px-3 py-1.5 text-left">
                                       <div className="flex items-center">
                                         {fileStatusIcon(file.status)}
                                       </div>
                                     </td>
-                                    <td className="w-24 px-3 py-2 text-xs text-text-tertiary">
+                                    <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
                                       {file.total_tokens > 0
                                         ? file.total_tokens.toLocaleString()
                                         : '-'}
                                     </td>
-                                    <td className="w-24 px-3 py-2 text-xs text-text-tertiary">
+                                    <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
                                       {startedAt
                                         ? startedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
                                         : '-'}
                                     </td>
-                                    <td className="w-24 px-3 py-2 text-xs text-text-tertiary">
+                                    <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
                                       {completedAt
                                         ? completedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
                                         : file.status === 'running'
                                           ? t('detectionTasks.rate.running', { ns: 'dataset' })
                                           : '-'}
                                     </td>
-                                    <td className="w-20 px-3 py-2 text-xs text-text-tertiary">
+                                    <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
                                       {elapsedSec != null
                                         ? elapsedSec.toLocaleString()
                                         : '-'}
                                     </td>
-                                    <td className="w-24 px-3 py-2 text-xs text-text-secondary">
+                                    <td className="w-24 px-3 py-1.5 text-xs text-text-secondary">
                                       {fileRateText}
                                     </td>
-                                    <td className="w-24 px-3 py-2 text-xs text-text-secondary" title={t('detectionTasks.fileList.col.generationRateHint', { ns: 'dataset' })}>
+                                    <td className="w-24 px-3 py-1.5 text-xs text-text-secondary" title={t('detectionTasks.fileList.col.generationRateHint', { ns: 'dataset' })}>
                                       {file.generation_rate != null
                                         ? `${file.generation_rate} tok/s`
                                         : '-'}
                                     </td>
-                                    <td className="w-28 truncate px-3 py-2 text-xs text-text-destructive" title={file.error_message ?? ''}>
+                                    <td className="w-28 truncate px-3 py-1.5 text-xs text-text-destructive" title={file.error_message ?? ''}>
                                       {file.error_message || '-'}
                                     </td>
                                     <td>

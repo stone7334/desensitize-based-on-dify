@@ -20,9 +20,13 @@ runs, so the masked copy is always written as ``.xlsx``.
   row are concatenated, the model is called once, and the resulting
   character offsets are mapped back to individual cells.  This gives the
   model cross-cell context (e.g. a name in column A and an ID number in
-  column C on the same row) and avoids a model call per cell.  If the
-  row-level call fails for any reason we fall back to per-cell detection
-  (格级兜底) so one bad row never aborts the file.
+  column C on the same row) and avoids a model call per cell.  With
+  ``batch_split`` enabled (大表横向分批) consecutive rows are additionally
+  accumulated into batches of at most ``batch_max_chars`` (and a safety cap
+  on cell count), so one model call covers multiple rows; batches never
+  cross worksheets, entities straddling row boundaries are dropped, and a
+  failed batch is bisected on row boundaries before degrading to per-cell
+  detection (格级兜底) so one bad batch never aborts the file.
 
 - **Embedded images**: each image anchored in any worksheet is analysed
   with the same image-detection engines used by sensitive detection
@@ -57,6 +61,7 @@ from internal.image_mask.burn_in import (
     load_mask_char_rules,
     parse_mask_char_rule,
 )
+from internal.masking_common import MaskingInterruptedError
 from internal.qwen_vl.qwen_vl_infer import detect_image_sensitive_entities
 from internal.raner_local.raner_infer import get_all_sensitive_info
 from libs.datetime_utils import beijing_now
@@ -73,12 +78,10 @@ logger = logging.getLogger(__name__)
 
 CODE_TYPE_ROW_LIMIT = "xlsxrowlimit"
 CODE_TYPE_ENABLE = "xlsxenable"
-CODE_TYPE_STRATEGY = "xlsxstrategy"
 CODE_TYPE_HEADER_ROWS = "xlsxheaderrows"
 CODE_TYPE_MERGED_CELL = "xlsxmergedcell"
 CODE_TYPE_DELIMITER = "xlsxdelimiter"
 CODE_TYPE_CELL_FALLBACK = "xlsxcellfallback"
-CODE_TYPE_ROW_THRESHOLD = "xlsxrowthreshold"
 CODE_TYPE_TEXT_ONLY = "xsltonlytext"
 CODE_TYPE_SKIP_BLANK = "xlsxskipblank"
 CODE_TYPE_SKIP_FORMULA = "xlsxskipformula"
@@ -102,12 +105,10 @@ class XlsxSegmentSettings:
 
     row_render_limit: int = 5000
     global_enable: bool = True
-    main_strategy: str = "auto_fallback"
     header_rows: int = 1
     merged_cell: str = "top_left"
     delimiter: str = "\n"
     cell_fallback_enable: bool = True
-    row_threshold: int = 5
     text_only: bool = True
     skip_blank: bool = True
     skip_formula_number: bool = True
@@ -176,12 +177,10 @@ def load_xlsx_segment_settings() -> XlsxSegmentSettings:
     return XlsxSegmentSettings(
         row_render_limit=_code_int(CODE_TYPE_ROW_LIMIT, 5000, 100, 50000),
         global_enable=_code_bool(CODE_TYPE_ENABLE, True),
-        main_strategy=_code_str(CODE_TYPE_STRATEGY, "auto_fallback") or "auto_fallback",
         header_rows=_code_int(CODE_TYPE_HEADER_ROWS, 1, 0, 20),
         merged_cell=_code_str(CODE_TYPE_MERGED_CELL, "top_left") or "top_left",
         delimiter=_code_str(CODE_TYPE_DELIMITER, "\n") or "\n",
         cell_fallback_enable=_code_bool(CODE_TYPE_CELL_FALLBACK, True),
-        row_threshold=_code_int(CODE_TYPE_ROW_THRESHOLD, 5, 1, 100),
         text_only=_code_bool(CODE_TYPE_TEXT_ONLY, True),
         skip_blank=_code_bool(CODE_TYPE_SKIP_BLANK, True),
         skip_formula_number=_code_bool(CODE_TYPE_SKIP_FORMULA, True),
@@ -361,6 +360,10 @@ def _process_xlsx_image(
     except Exception:
         logger.exception("Failed to read xlsx image bytes for %s, skipping", image_url)
         return [], False
+    # openpyxl's Image._data() closes image.ref for png/jpeg/gif, so wb.save()
+    # would later crash with "I/O operation on closed file" on any path that
+    # does not replace the ref. Restore it immediately with a fresh BytesIO.
+    image.ref = io.BytesIO(img_bytes)
 
     try:
         entities = _detect_image_entities(img_bytes, image_url, engine or "vl", mode, tenant_id)
@@ -451,6 +454,143 @@ def _filter_blank_cells(
     return out
 
 
+def _count_filtered_text_rows(
+    ws: Worksheet,
+    settings: XlsxSegmentSettings,
+) -> int:
+    """Count data rows that survive the same filter chain the second pass
+    uses for actual detection.
+
+    The first pass previously only checked whether any cell had a non-empty
+    string — it did **not** apply ``header_rows``, ``text_only``,
+    ``skip_formula_number``, or ``skip_blank``.  That made the progress
+    denominator and the actual processing path diverge from reality.
+    This helper mirrors the second-pass filter chain exactly so both
+    passes agree on which rows are actual work units.
+    """
+    n = 0
+    for row_index_0based, row in enumerate(ws.iter_rows()):
+        row_num = row_index_0based + 1
+        if row_index_0based < settings.header_rows:
+            logger.info("  [%s] row %d: SKIP header", ws.title, row_num)
+            continue
+        cells_raw = [(col, c) for col, c in enumerate(row) if c is not None]
+        preview_before = [(col, repr(c.value)[:30], getattr(c, "data_type", None)) for col, c in cells_raw[:5]]
+        if settings.text_only:
+            cells_raw = [(col, c) for col, c in cells_raw if isinstance(c.value, str)]
+        if settings.skip_formula_number:
+            cells_raw = [
+                (col, c) for col, c in cells_raw
+                if getattr(c, "data_type", None) != "f"
+            ]
+        cells_raw = _filter_blank_cells(cells_raw, settings.skip_blank)
+        if not cells_raw:
+            logger.info(
+                "  [%s] row %d: SKIP (no cells left after filters) — before=%s "
+                "text_only=%s skip_formula=%s skip_blank=%s",
+                ws.title, row_num, preview_before,
+                settings.text_only, settings.skip_formula_number, settings.skip_blank,
+            )
+            continue
+        n += 1
+        preview = " | ".join(
+            f"c{col}={repr(c.value)[:40]}" for col, c in cells_raw[:4]
+        )
+        if len(cells_raw) > 4:
+            preview += f" ... (+{len(cells_raw) - 4} more)"
+        logger.info(
+            "  [%s] row %d: COUNTED (%d cells) %s",
+            ws.title, row_num, len(cells_raw), preview,
+        )
+    logger.info(
+        "  [%s] filtered_text_rows=%d header_rows=%d text_only=%s skip_blank=%s skip_formula=%s",
+        ws.title, n, settings.header_rows, settings.text_only, settings.skip_blank, settings.skip_formula_number,
+    )
+    return n
+
+
+def _collect_filtered_row_info(
+    ws: Worksheet,
+    settings: XlsxSegmentSettings,
+) -> dict:
+    """Collect per-row info needed to estimate detection-unit counts.
+
+    Returns a dict with:
+      - ``filtered_rows``: number of rows surviving the filter chain.
+      - ``row_char_counts``: estimated character count for each surviving
+        row (all cells' text joined by delimiter).
+      - ``images``: number of images anchored in this sheet.
+
+    The character count intentionally mirrors what :class:`_RowBatcher`
+    uses so the simulated batch count below matches reality closely
+    enough for progress-bar purposes.
+    """
+    row_char_counts: list[int] = []
+    cell_sep = settings.delimiter
+
+    for row_index_0based, row in enumerate(ws.iter_rows()):
+        if row_index_0based < settings.header_rows:
+            continue
+        cells_raw = [(col, c) for col, c in enumerate(row) if c is not None]
+        if settings.text_only:
+            cells_raw = [(col, c) for col, c in cells_raw if isinstance(c.value, str)]
+        if settings.skip_formula_number:
+            cells_raw = [
+                (col, c) for col, c in cells_raw
+                if getattr(c, "data_type", None) != "f"
+            ]
+        cells_raw = _filter_blank_cells(cells_raw, settings.skip_blank)
+        if not cells_raw:
+            continue
+        # Estimate row char count (same formula _RowBatcher._row_chars uses).
+        # _coerce_cell_text returns the same text _build_row_units puts in
+        # each TextUnit; we sum all cell texts + delimiters between them.
+        row_chars = 0
+        for _, cell in cells_raw:
+            text = _coerce_cell_text(cell, settings)
+            if text is not None:
+                row_chars += len(text) + len(cell_sep)
+        row_char_counts.append(row_chars)
+
+    images = len(getattr(ws, "_images", []))
+    return {
+        "filtered_rows": len(row_char_counts),
+        "row_char_counts": row_char_counts,
+        "images": images,
+    }
+
+
+def _simulate_batcher_batches(
+    row_char_counts: list[int],
+    settings: XlsxSegmentSettings,
+) -> int:
+    """Simulate :class:`_RowBatcher` accumulation to get batch count.
+
+    This is a pure arithmetic pass — no model calls, no openpyxl access —
+    so it's cheap enough to run during the first pass.  Its result is
+    an estimate of how many model-call batches the second pass will
+    actually emit; oversize rows (exceeding ``batch_max_chars`` alone)
+    each count as one batch.
+    """
+    max_chars = settings.batch_max_chars
+    pending_chars = 0
+    batches = 0
+
+    for row_chars in row_char_counts:
+        if pending_chars + row_chars > max_chars:
+            batches += 1
+            pending_chars = 0
+        if row_chars > max_chars:
+            # Oversize row never merges — emit its own batch.
+            batches += 1
+            pending_chars = 0
+        else:
+            pending_chars += row_chars
+    if pending_chars > 0:
+        batches += 1
+    return batches
+
+
 def _coerce_cell_text(
     cell: Cell,
     settings: XlsxSegmentSettings | None,
@@ -510,6 +650,397 @@ def _mask_cell_value(cell: Cell, spans: list[tuple[int, int]], settings: XlsxSeg
     cell.value = text
 
 
+# ---------------------------------------------------------------------------
+# Cross-row batched detection (大表横向分批, batch_split=True)
+# ---------------------------------------------------------------------------
+
+# A detection unit is one string cell (optionally prefixed with its column
+# name).  Every unit carries its 0-based row id so one batch may freely
+# span several worksheet rows while detected spans still project back to
+#              row0,  col0,  cell, full_text, value_offset
+TextUnit = tuple[int, int, Cell, str, int]
+#              row0,  col0,  cell, full_text, value_offset
+
+
+def _build_row_units(
+    row_index_0based: int,
+    cells: list[tuple[int, Cell]],
+    settings: XlsxSegmentSettings | None,
+    header_names: dict[int, str] | None = None,
+) -> list[TextUnit]:
+    """Build detection units for one row.
+
+    Mirrors the historical inline construction in ``_mask_row_cells``:
+    optional column-name prefix joined by the row delimiter, with
+    ``value_offset`` marking where the cell's own text begins so entities
+    landing on the prefix are dropped later.  Non-string / empty cells are
+    skipped here.
+    """
+    cell_sep = settings.delimiter if settings else "\n"
+    use_header_names = bool(header_names)
+    units: list[TextUnit] = []
+    for col_index_0based, cell in cells:
+        text = _coerce_cell_text(cell, settings)
+        if text is None:
+            continue
+        name = header_names.get(col_index_0based) if use_header_names else None
+        if name:
+            units.append((
+                row_index_0based,
+                col_index_0based,
+                cell,
+                f"{name}{cell_sep}{text}",
+                len(name) + len(cell_sep),
+            ))
+        else:
+            units.append((row_index_0based, col_index_0based, cell, text, 0))
+    return units
+
+
+def _execute_units_batch(
+    units: list[TextUnit],
+    sheet_index: int,
+    mode: str,
+    tenant_id: str,
+    scope_ctx: Any,
+    char_rules: dict[str, str | None] | None,
+    settings: XlsxSegmentSettings | None = None,
+) -> list[dict]:
+    """Run one model detection over a self-contained batch of units.
+
+    The batch MAY span several rows.  Between two units of different rows
+    an extra cell separator is emitted (a blank-line boundary) and every
+    boundary offset is recorded in ``row_breaks``; any entity whose
+    ``[start, end)`` span crosses a boundary is dropped defensively — such
+    entities are detector artefacts and a mask must never bleed across
+    rows.  Detection failure is propagated (the caller owns the
+    split/fallback policy); everything else mirrors the single-row path:
+    span validation, ``mask_char_rule`` resolution, per-cell span
+    aggregation keyed by ``(row, col)``, and in-place mask application.
+    """
+    if not units:
+        return []
+    cell_sep = settings.delimiter if settings else "\n"
+
+    parts: list[str] = []
+    # (value_start, value_end, row0, col0, cell)
+    segments: list[tuple[int, int, int, int, Cell]] = []
+    row_breaks: set[int] = set()
+    pos = 0
+    prev_row: int | None = None
+    for row0, col0, cell, full, value_offset in units:
+        if prev_row is not None and row0 != prev_row:
+            parts.append(cell_sep)
+            pos += len(cell_sep)
+            row_breaks.add(pos)  # position of the new row's first char
+        value_start = pos + value_offset
+        value_end = value_start + len(full) - value_offset
+        segments.append((value_start, value_end, row0, col0, cell))
+        parts.append(full)
+        pos += len(full)
+        parts.append(cell_sep)
+        pos += len(cell_sep)
+        prev_row = row0
+    batch_text = "".join(parts)
+    if not batch_text.strip():
+        return []
+
+    entities = get_all_sensitive_info(
+        batch_text,
+        mode=mode,
+        tenant_id=tenant_id,
+        scope_ctx=scope_ctx,
+    )
+
+    cell_spans: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
+    cell_objs: dict[tuple[int, int], Cell] = {
+        (row0, col0): cell for row0, col0, cell, _full, _off in units
+    }
+    reported: list[dict] = []
+    for ent in entities:
+        try:
+            start, end = int(ent["start"]), int(ent["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if start < 0 or end <= start or end > len(batch_text):
+            continue
+        if batch_text[start:end] != ent.get("entity_text"):
+            continue
+        # Entity straddles a row boundary → never mask or report it.
+        if any(start < boundary < end for boundary in row_breaks):
+            continue
+        mask_span = _entity_mask_span(ent, char_rules, settings)
+        if mask_span is None:
+            continue
+
+        first_key: tuple[int, int] | None = None
+        first_in_start = first_in_end = 0
+        first_mask_start = first_mask_end = 0
+        for seg_start, seg_end, row0, col0, _cell in segments:
+            mask_ov_start = max(mask_span[0], seg_start)
+            mask_ov_end = min(mask_span[1], seg_end)
+            if mask_ov_start < mask_ov_end:
+                cell_spans[(row0, col0)].append(
+                    (mask_ov_start - seg_start, mask_ov_end - seg_start),
+                )
+            ent_ov_start = max(start, seg_start)
+            ent_ov_end = min(end, seg_end)
+            if ent_ov_start < ent_ov_end and first_key is None:
+                first_key = (row0, col0)
+                first_in_start = ent_ov_start - seg_start
+                first_in_end = ent_ov_end - seg_start
+                first_mask_start = mask_ov_start - seg_start if mask_ov_start < mask_ov_end else first_in_start
+                first_mask_end = mask_ov_end - seg_start if mask_ov_start < mask_ov_end else first_in_end
+
+        if first_key is None:
+            continue  # entity lands only on column-name prefixes — skip
+
+        reported.append({
+            **ent,
+            "kind": "text",
+            "location": {
+                "sheet_index": sheet_index,
+                "row": first_key[0],
+                "col": first_key[1],
+                "in_cell_start": first_in_start,
+                "in_cell_end": first_in_end,
+                "mask_start": first_mask_start,
+                "mask_end": first_mask_end,
+            },
+        })
+
+    for (row0, col0), spans in cell_spans.items():
+        merged = _merge_spans_from_offsets(spans)
+        if merged:
+            _mask_cell_value(cell_objs[(row0, col0)], merged, settings)
+
+    return reported
+
+
+def _split_oversize_row_units(
+    units: list[TextUnit],
+    settings: XlsxSegmentSettings | None,
+) -> list[list[TextUnit]]:
+    """Greedily cut ONE row's units on cell boundaries at ``batch_max_chars``.
+
+    A unit is never cut in half, so a single unit longer than the cap
+    still occupies a batch on its own.
+    """
+    cell_sep = settings.delimiter if settings else "\n"
+    max_chars = settings.batch_max_chars if settings else 4000
+    batches: list[list[TextUnit]] = []
+    current: list[TextUnit] = []
+    current_len = 0
+    for unit in units:
+        unit_len = len(unit[3]) + len(cell_sep)
+        if current and current_len + unit_len > max_chars:
+            batches.append(current)
+            current, current_len = [], 0
+        current.append(unit)
+        current_len += unit_len
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _detect_row_with_split(
+    ws: Worksheet,
+    sheet_index: int,
+    units: list[TextUnit],
+    mode: str,
+    tenant_id: str,
+    scope_ctx: Any,
+    char_rules: dict[str, str | None] | None,
+    settings: XlsxSegmentSettings | None,
+) -> list[dict]:
+    """Detect one row as cell-boundary sub-batches, per-cell fallback last.
+
+    Used both for genuinely oversize rows and as the terminal step of the
+    cross-row retry recursion.  A failing sub-batch degrades to per-cell
+    detection for its own cells when ``cell_fallback_enable`` is on;
+    otherwise that piece is skipped (matching the historical row-level
+    catch that recorded no entities for the failed row).
+    """
+    row0 = units[0][0]
+    reported: list[dict] = []
+    for sub in _split_oversize_row_units(units, settings):
+        try:
+            reported.extend(_execute_units_batch(
+                sub, sheet_index, mode, tenant_id, scope_ctx, char_rules, settings,
+            ))
+        except Exception:
+            if not (settings.cell_fallback_enable if settings else True):
+                logger.exception(
+                    "Row sub-batch failed for sheet %d row %d, cell fallback disabled, skipping",
+                    sheet_index, row0,
+                )
+                continue
+            logger.exception(
+                "Row sub-batch failed for sheet %d row %d, falling back to per-cell",
+                sheet_index, row0,
+            )
+            sub_cells = [(col0, cell) for _r, col0, cell, _full, _off in sub]
+            reported.extend(_mask_cells_individually(
+                ws, sheet_index, row0, sub_cells,
+                mode, tenant_id, scope_ctx, char_rules, settings,
+            ))
+    return reported
+
+
+def _run_row_groups_with_retry(
+    ws: Worksheet,
+    sheet_index: int,
+    row_groups: list[list[TextUnit]],
+    mode: str,
+    tenant_id: str,
+    scope_ctx: Any,
+    char_rules: dict[str, str | None] | None,
+    settings: XlsxSegmentSettings | None,
+) -> list[dict]:
+    """Detect a batch composed of whole rows, shrinking on failure.
+
+    Happy path: every row goes out in ONE model call.  On detection
+    failure the batch is recursively bisected ON ROW BOUNDARIES (rows stay
+    whole so unaffected rows keep their row-level results); at the
+    single-row level the row is split on cell boundaries and each failing
+    piece finally degrades to per-cell detection.
+    """
+    if not row_groups:
+        return []
+    flat = [unit for group in row_groups for unit in group]
+    try:
+        return _execute_units_batch(
+            flat, sheet_index, mode, tenant_id, scope_ctx, char_rules, settings,
+        )
+    except Exception:
+        if len(row_groups) <= 1:
+            logger.exception(
+                "Batched detection failed for sheet %d row %d, splitting row internally",
+                sheet_index, flat[0][0] if flat else -1,
+            )
+            return _detect_row_with_split(
+                ws, sheet_index, flat, mode, tenant_id, scope_ctx, char_rules, settings,
+            )
+        mid = len(row_groups) // 2
+        return (
+            _run_row_groups_with_retry(
+                ws, sheet_index, row_groups[:mid], mode, tenant_id, scope_ctx, char_rules, settings,
+            )
+            + _run_row_groups_with_retry(
+                ws, sheet_index, row_groups[mid:], mode, tenant_id, scope_ctx, char_rules, settings,
+            )
+        )
+
+
+class _RowBatcher:
+    """Accumulate worksheet rows into char-/cell-bounded detection batches.
+
+    Fed one filtered row at a time; flushes the pending rows through
+    :func:`_run_row_groups_with_retry` whenever adding the next row would
+    exceed ``batch_max_chars`` or :data:`_BATCH_MAX_CELLS`.  A row larger
+    than a cap by itself bypasses the accumulator and is detected alone
+    via internal cell-boundary splitting.  ``flush()`` MUST be called
+    after the last row so the tail batch is emitted — batches never carry
+    across worksheets.
+    """
+
+    def __init__(
+        self,
+        ws: Worksheet,
+        sheet_index: int,
+        settings: XlsxSegmentSettings,
+        header_names: dict[int, str],
+        mode: str,
+        tenant_id: str,
+        scope_ctx: Any,
+        char_rules: dict[str, str | None] | None,
+        progress_cb: Callable[[int, int], None] | None,
+        done: int,
+        total_units: int,
+        should_stop_cb: Callable[[], bool] | None = None,
+    ) -> None:
+        self._ws = ws
+        self._sheet_index = sheet_index
+        self._settings = settings
+        self._mode = mode
+        self._tenant_id = tenant_id
+        self._scope_ctx = scope_ctx
+        self._char_rules = char_rules
+        self._progress_cb = progress_cb
+        self._total_units = total_units
+        self._should_stop_cb = should_stop_cb
+        self._cell_sep = settings.delimiter
+        self.done = done
+        self.details: list[dict] = []
+        self._pending: list[list[TextUnit]] = []
+        self._pending_chars = 0
+
+    def _row_chars(self, units: list[TextUnit]) -> int:
+        return sum(len(unit[3]) + len(self._cell_sep) for unit in units)
+
+    def _check_stop(self) -> None:
+        if self._should_stop_cb is not None and self._should_stop_cb():
+            raise MaskingInterruptedError("Task interrupted during xlsx batching")
+
+    def add_row(self, units: list[TextUnit]) -> None:
+        if not units:
+            return
+        self._check_stop()
+        row_chars = self._row_chars(units)
+        max_chars = self._settings.batch_max_chars
+        if self._pending and self._pending_chars + row_chars > max_chars:
+            self.flush()
+        if row_chars > max_chars:
+            # Oversize row never merges with neighbours; detect whole first
+            # then split internally on failure.
+            self._check_stop()
+            try:
+                self.details.extend(_execute_units_batch(
+                    units, self._sheet_index, self._mode, self._tenant_id,
+                    self._scope_ctx, self._char_rules, self._settings,
+                ))
+            except MaskingInterruptedError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Oversize row detection failed for sheet %d row %d, splitting row internally",
+                    self._sheet_index, units[0][0],
+                )
+                self._check_stop()
+                self.details.extend(_detect_row_with_split(
+                    self._ws, self._sheet_index, units, self._mode, self._tenant_id,
+                    self._scope_ctx, self._char_rules, self._settings,
+                ))
+            self._tick(1)
+            return
+        self._pending.append(units)
+        self._pending_chars += row_chars
+
+    def flush(self) -> None:
+        if not self._pending:
+            return
+        self._check_stop()
+        rows = self._pending
+        self._pending = []
+        self._pending_chars = 0
+        self.details.extend(_run_row_groups_with_retry(
+            self._ws,
+            self._sheet_index,
+            rows,
+            self._mode,
+            self._tenant_id,
+            self._scope_ctx,
+            self._char_rules,
+            self._settings,
+        ))
+        self._tick(1)  # One batch = one detection unit (one model call).
+
+    def _tick(self, units: int) -> None:
+        self.done += units
+        if self._progress_cb is not None:
+            self._progress_cb(self.done, self._total_units)
+
+
 def _mask_row_cells(
     ws: Worksheet,
     sheet_index: int,
@@ -517,202 +1048,38 @@ def _mask_row_cells(
     cells: list[tuple[int, Cell]],
     mode: str,
     tenant_id: str,
-    scope_ctx,
+    scope_ctx: Any,
     char_rules: dict[str, str | None] | None,
     settings: XlsxSegmentSettings | None = None,
     header_names: dict[int, str] | None = None,
 ) -> list[dict]:
-    """Mask sensitive entities in one row using row-level concatenation.
+    """Mask one row with ONE model call (``batch_split=False`` path).
 
-    All string cells of the row are concatenated into one text with a
-    parallel offset map so detected entities' ``[start, end)`` offsets can
-    be projected back to individual cells.  One model call per row instead
-    of one per cell.
-
-    Each cell may be prefixed with its column name (from ``header_names``,
-    built by :func:`_build_header_names`) separated by the row delimiter,
-    giving the detector column context; entities landing on the prefix
-    itself are dropped.  When ``batch_split`` is on, the cells are cut into
-    batches of at most ``batch_max_chars`` on cell boundaries — each batch
-    is sent to the detector independently and spans stay batch-local, so
-    no cross-batch offset merging is needed.
-
-    The separator between cells and the char-rule mask are driven by
-    ``settings`` when supplied; all other defaults otherwise.  When
-    ``cell_fallback_enable`` is False a row-level detection failure
-    propagates to the caller (mask_workbook handles the catch); True
-    (the default) means we silently delegate to per-cell detection here
-    so one bad row cannot abort the whole file.
-
-    Returns the detected (pre-merge) entity dicts.  Each entity is
-    augmented with ``kind:"text"`` and a ``location`` pointing at the
-    **first** cell the entity touches (with ``in_cell_start`` /
-    ``in_cell_end`` limited to that cell's segment).  Entities whose
-    stored ``entity_text`` does not match the batch text at the stated
-    offsets are dropped defensively.
+    Thin wrapper over the shared helpers: build the row's units, send them
+    as a single batch, and on detection failure either propagate (when
+    ``cell_fallback_enable`` is False, the workbook loop catches) or
+    degrade to per-cell detection so one bad row cannot abort the file.
+    The cross-row path when ``batch_split`` is True lives in
+    :class:`_RowBatcher` and does not call this function.
     """
-    _CELL_SEP = settings.delimiter if settings else "\n"
-    _use_header_names = bool(header_names)
-    _batch_split = bool(settings.batch_split) if settings else False
-    _batch_max = settings.batch_max_chars if settings else 4000
-
-    # Build one unit per string cell: an optional column-name prefix
-    # (from ``header_names``) followed by the cell text itself, joined by
-    # the row delimiter.  ``value_offset`` marks where the cell's own text
-    # starts inside the unit so detected spans project onto the cell VALUE
-    # only — entities landing on the column-name prefix are dropped.  Only
-    # string cells contribute; non-string cells (numbers, dates, booleans,
-    # blanks) are skipped.  When ``merged_cell == "all"`` a merge-cell
-    # placeholder replaces every non-top-left cell value so all openpyxl
-    # merge cells participate instead of only the anchor.
-    units: list[tuple[int, Cell, str, int]] = []
-    for col_index_0based, cell in cells:
-        text = _coerce_cell_text(cell, settings)
-        if text is None:
-            continue
-        name = header_names.get(col_index_0based) if _use_header_names else None
-        if name:
-            units.append((col_index_0based, cell, f"{name}{_CELL_SEP}{text}", len(name) + len(_CELL_SEP)))
-        else:
-            units.append((col_index_0based, cell, text, 0))
-    if not any(unit[2].strip() for unit in units):
+    units = _build_row_units(row_index_0based, cells, settings, header_names)
+    if not any(unit[3].strip() for unit in units):
         return []
-
-    # Split the units into batches on cell boundaries when batch splitting
-    # is enabled (a unit is never cut in half).  Each batch is a fully
-    # self-contained detection input: spans returned for a batch are
-    # relative to that batch's text, so no cross-batch offset merging is
-    # needed and one cell never straddles two batches.
-    batches: list[list[tuple[int, Cell, str, int]]] = []
-    if _batch_split:
-        current: list[tuple[int, Cell, str, int]] = []
-        current_len = 0
-        for unit in units:
-            unit_len = len(unit[2]) + len(_CELL_SEP)
-            if current and current_len + unit_len > _batch_max:
-                batches.append(current)
-                current, current_len = [], 0
-            current.append(unit)
-            current_len += unit_len
-        if current:
-            batches.append(current)
-    else:
-        batches.append(units)
-
-    cell_spans: dict[int, list[tuple[int, int]]] = defaultdict(list)
-    reported: list[dict] = []
-    for batch in batches:
-        # Concatenate the batch text and record each cell's value span
-        # relative to that text.  Column-name prefixes are part of the
-        # batch text but NOT part of any value span.
-        parts: list[str] = []
-        segments: list[tuple[int, int, int, Cell]] = []
-        pos = 0
-        for col_index_0based, cell, full, value_offset in batch:
-            v_start = pos + value_offset
-            v_end = v_start + len(full) - value_offset
-            segments.append((v_start, v_end, col_index_0based, cell))
-            parts.append(full)
-            pos += len(full)
-            parts.append(_CELL_SEP)
-            pos += len(_CELL_SEP)
-        batch_text = "".join(parts)
-        if not batch_text.strip():
-            continue
-
-        try:
-            entities = get_all_sensitive_info(
-                batch_text,
-                mode=mode,
-                tenant_id=tenant_id,
-                scope_ctx=scope_ctx,
-            )
-        except Exception:
-            if not (settings.cell_fallback_enable if settings else True):
-                raise
-            logger.exception(
-                "Row-level detection failed for sheet row %d, falling back to per-cell",
-                row_index_0based,
-            )
-            # Only the failed batch's cells degrade to per-cell detection;
-            # the other batches keep their row-level results.
-            batch_cells = [(col, cell) for col, cell, _full, _off in batch]
-            reported.extend(
-                _mask_cells_individually(
-                    ws, sheet_index, row_index_0based, batch_cells,
-                    mode, tenant_id, scope_ctx, char_rules, settings,
-                )
-            )
-            continue
-
-        # Resolve each entity's effective mask span (may be a sub-range when
-        # mask_char_rule is configured), validate against batch_text, and
-        # record the per-cell overlaps for both masking and location
-        # reporting.
-        for ent in entities:
-            try:
-                start, end = int(ent["start"]), int(ent["end"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if start < 0 or end <= start or end > len(batch_text):
-                continue
-            if batch_text[start:end] != ent.get("entity_text"):
-                continue
-            ms = _entity_mask_span(ent, char_rules, settings)
-            if ms is None:
-                continue
-
-            first_cell_col: int | None = None
-            first_cell_in_start = 0
-            first_cell_in_end = 0
-            first_cell_mask_start = 0
-            first_cell_mask_end = 0
-            for seg_start, seg_end, col, cell in segments:
-                # Mask overlap (what actually gets starred) drives cell_spans.
-                m_ov_start = max(ms[0], seg_start)
-                m_ov_end = min(ms[1], seg_end)
-                if m_ov_start < m_ov_end:
-                    cell_spans[col].append((m_ov_start - seg_start, m_ov_end - seg_start))
-                # Entity overlap (the full entity span within this cell) drives
-                # the reported location for the first cell.
-                e_ov_start = max(start, seg_start)
-                e_ov_end = min(end, seg_end)
-                if e_ov_start < e_ov_end and first_cell_col is None:
-                    first_cell_col = col
-                    first_cell_in_start = e_ov_start - seg_start
-                    first_cell_in_end = e_ov_end - seg_start
-                    first_cell_mask_start = m_ov_start - seg_start if m_ov_start < m_ov_end else first_cell_in_start
-                    first_cell_mask_end = m_ov_end - seg_start if m_ov_start < m_ov_end else first_cell_in_end
-
-            if first_cell_col is None:
-                continue  # entity lands only on column-name prefixes — skip
-
-            reported.append(
-                {
-                    **ent,
-                    "kind": "text",
-                    "location": {
-                        "sheet_index": sheet_index,
-                        "row": row_index_0based,
-                        "col": first_cell_col,
-                        "in_cell_start": first_cell_in_start,
-                        "in_cell_end": first_cell_in_end,
-                        "mask_start": first_cell_mask_start,
-                        "mask_end": first_cell_mask_end,
-                    },
-                }
-            )
-
-    # Apply the merged spans to each touched cell.
-    for col_index_0based, cell in cells:
-        spans = cell_spans.get(col_index_0based)
-        if not spans:
-            continue
-        merged = _merge_spans_from_offsets(spans)
-        if merged:
-            _mask_cell_value(cell, merged, settings)
-
-    return reported
+    try:
+        return _execute_units_batch(
+            units, sheet_index, mode, tenant_id, scope_ctx, char_rules, settings,
+        )
+    except Exception:
+        if not (settings.cell_fallback_enable if settings else True):
+            raise
+        logger.exception(
+            "Row-level detection failed for sheet row %d, falling back to per-cell",
+            row_index_0based,
+        )
+        return _mask_cells_individually(
+            ws, sheet_index, row_index_0based, cells,
+            mode, tenant_id, scope_ctx, char_rules, settings,
+        )
 
 
 def _mask_cells_individually(
@@ -722,17 +1089,17 @@ def _mask_cells_individually(
     cells: list[tuple[int, Cell]],
     mode: str,
     tenant_id: str,
-    scope_ctx,
+    scope_ctx: Any,
     char_rules: dict[str, str | None] | None,
     settings: XlsxSegmentSettings | None = None,
 ) -> list[dict]:
     """Per-cell detection fallback (格级兜底).
 
-    Called either explicitly via ``main_strategy == "cell_only"`` or as a
-    recovery path when row-level detection raises / the sheet has too few
-    data rows.  Filtering (text-only, blank, formula) runs here as well so
-    this function can be invoked stand-alone without having to pre-filter
-    the caller's cell list.
+    Called as a recovery path when row-level detection raises, when a
+    cross-row batch is bisected down to a single row, or when ``batch_split``
+    is off and a single row's whole-batch detection fails.  Filtering
+    (text-only, blank, formula) runs here as well so this function can be
+    invoked stand-alone without having to pre-filter the caller's cell list.
     """
     reported: list[dict] = []
     for col_index_0based, cell in cells:
@@ -799,6 +1166,7 @@ def mask_workbook(
     scope_ctx,
     progress_cb: Callable[[int, int], None] | None = None,
     settings: XlsxSegmentSettings | None = None,
+    should_stop_cb: Callable[[], bool] | None = None,
 ) -> tuple[list[dict], list[dict], int]:
     """Mask text and images of an open openpyxl workbook in place.
 
@@ -809,6 +1177,11 @@ def mask_workbook(
     and emits ``progress_cb(done, total)`` only AFTER both its text masking
     and the sheet's image masking are finished.  Pure-blank rows are
     skipped without a model call or a progress tick.
+
+    ``should_stop_cb()`` (optional) is polled before every model call and
+    every image OCR.  When it returns True the function raises
+    :class:`MaskingInterruptedError` — callers catch that to mark the file
+    as INTERRUPTED instead of FAILED.
 
     ``settings`` encapsulates the Excel-segment parameters read from
     ``code_dictionary``.  Passing None (the historical call style) still
@@ -828,19 +1201,28 @@ def mask_workbook(
     mask_mode = get_mask_mode()
     char_rules = load_mask_char_rules()
 
-    # First pass: count total units (text rows + images) so the progress
-    # denominator is accurate from tick 0.  Row enumeration is cheap (no
-    # model calls); images are counted from each sheet's ``_images`` list.
+    # First pass: collect per-sheet info so we can compute total_units
+    # matching the actual model-call granularity (batch_split vs row-level).
+    # Each detection unit = one model call, and images are also counted as
+    # one unit per image.  This keeps the progress denominator accurate
+    # from tick 0.
     total_units = 0
-    sheet_row_counts: list[int] = []
+    sheet_infos: list[dict] = []
     for ws in wb.worksheets:
-        row_count = 0
-        for row in ws.iter_rows():
-            if any(isinstance(c.value, str) and c.value.strip() for c in row):
-                row_count += 1
-        sheet_row_counts.append(row_count)
-        total_units += row_count
-        total_units += len(getattr(ws, "_images", []))
+        info = _collect_filtered_row_info(ws, settings)
+        sheet_infos.append(info)
+        filtered_rows = info["filtered_rows"]
+        if settings.batch_split:
+            text_units = _simulate_batcher_batches(
+                info["row_char_counts"], settings,
+            )
+        else:
+            text_units = filtered_rows
+        total_units += text_units + info["images"]
+        logger.info(
+            "[%s] first-pass: filtered_rows=%d batch_split=%s text_units=%d images=%d",
+            ws.title, filtered_rows, settings.batch_split, text_units, info["images"],
+        )
 
     if progress_cb is not None:
         progress_cb(0, total_units)
@@ -850,27 +1232,36 @@ def mask_workbook(
     images_masked = 0
     done = 0
 
+    def _check_stop() -> None:
+        if should_stop_cb is not None and should_stop_cb():
+            raise MaskingInterruptedError("Task interrupted during xlsx masking")
+
     for sheet_index, ws in enumerate(wb.worksheets):
-        total_str_rows = sheet_row_counts[sheet_index]
-        # Strategy ③ (cell-only) or data rows below the row_threshold →
-        # skip row-level concatenation entirely and run per-cell.
-        force_cell = (
-            settings.main_strategy == "cell_only"
-            or (
-                settings.main_strategy == "auto_fallback"
-                and total_str_rows > 0
-                and (total_str_rows - settings.header_rows) < settings.row_threshold
-            )
-        )
+        _check_stop()
+        filtered_rows = sheet_infos[sheet_index]["filtered_rows"]
 
         # Column names from the header rows, used to prefix each cell's
-        # text in row-level concatenation.  Only the row-level path needs
-        # them — the per-cell path sends bare cell values.
-        header_names = {} if force_cell else _build_header_names(ws, settings)
+        # text in row-level concatenation.
+        header_names = _build_header_names(ws, settings)
 
         # 1) text rows of this sheet — skip the first ``header_rows``
         #    rows per the configured "表头行数".
+        #
+        #    Two paths:
+        #      * batch_split on: _RowBatcher accumulates several rows into
+        #        one char-/cell-bounded model call and flushes at sheet end;
+        #      * default: one model call per row via _mask_row_cells.
+        batcher: _RowBatcher | None = None
+        if settings.batch_split:
+            batcher = _RowBatcher(
+                ws, sheet_index, settings, header_names,
+                mode, tenant_id, scope_ctx, char_rules,
+                progress_cb, done, total_units,
+                should_stop_cb,
+            )
+
         for row_index_0based, row in enumerate(ws.iter_rows()):
+            _check_stop()
             if row_index_0based < settings.header_rows:
                 continue
             cells_raw = [(col, c) for col, c in enumerate(row) if c is not None]
@@ -882,15 +1273,12 @@ def mask_workbook(
             if not cells_raw:
                 continue
 
-            if force_cell:
-                try:
-                    entities = _mask_cells_individually(
-                        ws, sheet_index, row_index_0based, cells_raw,
-                        mode, tenant_id, scope_ctx, char_rules, settings,
-                    )
-                except Exception:
-                    logger.exception("Per-cell masking failed sheet %d row %d", sheet_index, row_index_0based)
-                    entities = []
+            if batcher is not None:
+                # Cross-row accumulation: the batcher owns the model calls,
+                # the failure split/fallback, and the progress ticks.
+                batcher.add_row(
+                    _build_row_units(row_index_0based, cells_raw, settings, header_names),
+                )
             else:
                 try:
                     entities = _mask_row_cells(
@@ -911,14 +1299,21 @@ def mask_workbook(
                     else:
                         entities = []
 
-            text_details.extend(entities)
-            done += 1
-            if progress_cb is not None:
-                progress_cb(done, total_units)
+                text_details.extend(entities)
+                done += 1
+                if progress_cb is not None:
+                    progress_cb(done, total_units)
+
+        # Flush the tail batch — batches never span worksheets.
+        if batcher is not None:
+            batcher.flush()
+            text_details.extend(batcher.details)
+            done = batcher.done
 
         # 2) images anchored in this sheet — the expensive OCR/VL work.
         images = getattr(ws, "_images", [])
         for image_index, image in enumerate(images):
+            _check_stop()
             details, burned = _process_xlsx_image(
                 image,
                 sheet_index,
@@ -961,16 +1356,22 @@ def mask_xlsx_file(
     mode: str,
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
+    should_stop_cb: Callable[[], bool] | None = None,
 ) -> dict:
     """Mask one xlsx file into a new copy next to the original.
 
-    Never modifies ``file_path``.  Raises on fatal (whole-file) failures;
-    per-row / per-image failures are logged and skipped so one bad row or
-    image cannot abort the file.
+    Never modifies ``file_path``.  Raises :class:`MaskingInterruptedError` when
+    ``should_stop_cb`` reports the task was halted mid-mask.  All other
+    per-row / per-image failures are logged and skipped.
 
     ``progress_cb(processed, total)`` (optional) reports progress in
     **row units** — every row that has at least one non-empty string cell
     counts as exactly one unit, plus one unit per worksheet image.
+
+    ``should_stop_cb()`` (optional) is polled before every model call and
+    every image OCR.  When it returns True the function raises
+    :class:`MaskingInterruptedError`.  Crucially, that raise happens BEFORE
+    ``wb.save(output_path)`` runs, so no partial masked file is written.
 
     Returns statistics and the detected-entity detail lists (for
     persistence / the future type sidebar):
@@ -1026,6 +1427,7 @@ def mask_xlsx_file(
         scope_ctx,
         progress_cb=progress_cb,
         settings=settings,
+        should_stop_cb=should_stop_cb,
     )
 
     wb.save(output_path)

@@ -46,6 +46,7 @@ class DocMaskingTaskFileStatus:
     MASKING = "masking"
     MASKED = "masked"
     FAILED = "failed"
+    INTERRUPTED = "interrupted"
 
 
 # --- Models --------------------------------------------------------------

@@ -41,6 +41,7 @@ from internal.image_mask.burn_in import (
     load_mask_char_rules,
     parse_mask_char_rule,
 )
+from internal.masking_common import MaskingInterruptedError
 from internal.qwen_vl.qwen_vl_infer import detect_image_sensitive_entities
 from internal.raner_local.raner_infer import get_all_sensitive_info
 from libs.datetime_utils import beijing_now
@@ -539,6 +540,7 @@ def mask_document(
     tenant_id: str,
     scope_ctx,
     progress_cb: Callable[[int, int], None] | None = None,
+    should_stop_cb: Callable[[], bool] | None = None,
 ) -> tuple[list[dict], list[dict], int]:
     """Mask text and images of an open python-docx document in place.
 
@@ -560,6 +562,10 @@ def mask_document(
     processed once (the first paragraph that reaches it).  Image parts
     that are not referenced by any iterated paragraph are appended as
     extra units so no work is ever hidden from the progress total.
+
+    ``should_stop_cb()`` (optional) is polled before every paragraph
+    iteration and every orphan image.  When it returns True the function
+    raises :class:`MaskingInterruptedError`.
 
     Returns ``(text_entity_details, image_entity_details, images_masked)``.
     Each text detail is augmented with ``kind:"text"`` and a ``location``;
@@ -611,7 +617,12 @@ def mask_document(
     images_masked = 0
     done = 0
 
+    def _check_stop() -> None:
+        if should_stop_cb is not None and should_stop_cb():
+            raise MaskingInterruptedError("Task interrupted during docx masking")
+
     for (para, paragraph_index, base_location), image_names in zip(annotated, paragraph_image_names):
+        _check_stop()
         # 1) text of this paragraph (skipped entirely for image-only ones)
         if _paragraph_has_text(para):
             try:
@@ -628,6 +639,7 @@ def mask_document(
         for name in image_names:
             if name in processed_parts:
                 continue
+            _check_stop()
             processed_parts.add(name)
             details, burned = _process_image_part(
                 parts_by_name[name],
@@ -650,6 +662,7 @@ def mask_document(
     # any) — each gets its own progress unit.
     for name in orphan_names:
         if name not in processed_parts:
+            _check_stop()
             processed_parts.add(name)
             details, burned = _process_image_part(
                 parts_by_name[name],
@@ -692,18 +705,24 @@ def mask_docx_file(
     mode: str,
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
+    should_stop_cb: Callable[[], bool] | None = None,
 ) -> dict:
     """Mask one docx file into a new copy next to the original.
 
-    Never modifies ``file_path``.  Raises on fatal (whole-file) failures;
-    per-paragraph / per-image failures are logged and skipped so one bad
-    paragraph or image cannot abort the file.
+    Never modifies ``file_path``.  Raises :class:`MaskingInterruptedError` when
+    ``should_stop_cb`` reports the task was halted mid-mask.  All other
+    per-paragraph / per-image failures are logged and skipped.
 
     ``progress_cb(processed, total)`` (optional) reports progress in
     **paragraph units** — every ``<w:p>`` element that has text or an
     embedded image counts as exactly one unit, regardless of whether it
     carries text-only, image-only, or both.  Pure-blank paragraphs are
     filtered out and skipped entirely (no model call, no progress tick).
+
+    ``should_stop_cb()`` (optional) is polled before every paragraph
+    iteration and every orphan image.  When it returns True the function
+    raises :class:`MaskingInterruptedError` BEFORE ``doc.save()`` runs, so no
+    partial masked file is written.
 
     Text detection and image detection/burning for a paragraph happen in
     the same loop iteration, so a tick is emitted only when that
@@ -718,7 +737,9 @@ def mask_docx_file(
     doc = DocxDocument(file_path)
 
     text_entity_details, image_entity_details, images_masked = mask_document(
-        doc, mode, tenant_id, scope_ctx, progress_cb=progress_cb,
+        doc, mode, tenant_id, scope_ctx,
+        progress_cb=progress_cb,
+        should_stop_cb=should_stop_cb,
     )
 
     doc.save(output_path)

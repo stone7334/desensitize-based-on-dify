@@ -180,12 +180,10 @@ export function savePiIDetectionMode(data: SavePIIDetectionModeRequest): Promise
 
 export const XLSX_CODE_TYPE_ROW_LIMIT = 'xlsxrowlimit'
 export const XLSX_CODE_TYPE_ENABLE = 'xlsxenable'
-export const XLSX_CODE_TYPE_STRATEGY = 'xlsxstrategy'
 export const XLSX_CODE_TYPE_HEADER_ROWS = 'xlsxheaderrows'
 export const XLSX_CODE_TYPE_MERGED_CELL = 'xlsxmergedcell'
 export const XLSX_CODE_TYPE_DELIMITER = 'xlsxdelimiter'
 export const XLSX_CODE_TYPE_CELL_FALLBACK = 'xlsxcellfallback'
-export const XLSX_CODE_TYPE_ROW_THRESHOLD = 'xlsxrowthreshold'
 export const XLSX_CODE_TYPE_TEXT_ONLY = 'xsltonlytext'
 export const XLSX_CODE_TYPE_SKIP_BLANK = 'xlsxskipblank'
 export const XLSX_CODE_TYPE_SKIP_FORMULA = 'xlsxskipformula'
@@ -241,12 +239,10 @@ export async function fetchXlsxRowRenderLimit(): Promise<number> {
 export type XlsxSegmentSettings = {
   rowRenderLimit: number
   globalEnable: boolean
-  mainStrategy: 'table_first' | 'row_level' | 'cell_only' | 'auto_fallback'
   headerRows: number
   mergedCell: 'top_left' | 'all'
   delimiter: string
   cellFallbackEnable: boolean
-  rowThreshold: number
   textOnly: boolean
   skipBlank: boolean
   skipFormulaNumber: boolean
@@ -261,12 +257,10 @@ export type XlsxSegmentSettings = {
 export const XLSX_SEGMENT_DEFAULTS: XlsxSegmentSettings = {
   rowRenderLimit: XLSX_ROW_RENDER_LIMIT_DEFAULT,
   globalEnable: true,
-  mainStrategy: 'auto_fallback',
   headerRows: 1,
   mergedCell: 'top_left',
   delimiter: '\n',
   cellFallbackEnable: true,
-  rowThreshold: 5,
   textOnly: true,
   skipBlank: true,
   skipFormulaNumber: true,
@@ -310,12 +304,10 @@ export async function fetchXlsxSegmentSettings(): Promise<XlsxSegmentSettings> {
   const allCodes = [
     XLSX_CODE_TYPE_ROW_LIMIT,
     XLSX_CODE_TYPE_ENABLE,
-    XLSX_CODE_TYPE_STRATEGY,
     XLSX_CODE_TYPE_HEADER_ROWS,
     XLSX_CODE_TYPE_MERGED_CELL,
     XLSX_CODE_TYPE_DELIMITER,
     XLSX_CODE_TYPE_CELL_FALLBACK,
-    XLSX_CODE_TYPE_ROW_THRESHOLD,
     XLSX_CODE_TYPE_TEXT_ONLY,
     XLSX_CODE_TYPE_SKIP_BLANK,
     XLSX_CODE_TYPE_SKIP_FORMULA,
@@ -346,12 +338,10 @@ export async function fetchXlsxSegmentSettings(): Promise<XlsxSegmentSettings> {
       XLSX_ROW_RENDER_LIMIT_MAX,
     ),
     globalEnable: _codeBool(map[XLSX_CODE_TYPE_ENABLE] ?? '', d.globalEnable),
-    mainStrategy: (map[XLSX_CODE_TYPE_STRATEGY] as XlsxSegmentSettings['mainStrategy'] | undefined) ?? d.mainStrategy,
     headerRows: _codeInt(map[XLSX_CODE_TYPE_HEADER_ROWS] ?? '', d.headerRows, 0, 20),
     mergedCell: (map[XLSX_CODE_TYPE_MERGED_CELL] as XlsxSegmentSettings['mergedCell'] | undefined) ?? d.mergedCell,
     delimiter: _codeStr(map[XLSX_CODE_TYPE_DELIMITER] ?? '', d.delimiter),
     cellFallbackEnable: _codeBool(map[XLSX_CODE_TYPE_CELL_FALLBACK] ?? '', d.cellFallbackEnable),
-    rowThreshold: _codeInt(map[XLSX_CODE_TYPE_ROW_THRESHOLD] ?? '', d.rowThreshold, 1, 100),
     textOnly: _codeBool(map[XLSX_CODE_TYPE_TEXT_ONLY] ?? '', d.textOnly),
     skipBlank: _codeBool(map[XLSX_CODE_TYPE_SKIP_BLANK] ?? '', d.skipBlank),
     skipFormulaNumber: _codeBool(map[XLSX_CODE_TYPE_SKIP_FORMULA] ?? '', d.skipFormulaNumber),
@@ -377,8 +367,6 @@ export async function saveXlsxSegmentSettings(
     push(XLSX_CODE_TYPE_ROW_LIMIT, String(normalizeXlsxRowRenderLimit(payload.rowRenderLimit)))
   if (payload.globalEnable !== undefined && payload.globalEnable !== original.globalEnable)
     push(XLSX_CODE_TYPE_ENABLE, String(payload.globalEnable))
-  if (payload.mainStrategy !== undefined && payload.mainStrategy !== original.mainStrategy)
-    push(XLSX_CODE_TYPE_STRATEGY, payload.mainStrategy)
   if (payload.headerRows !== undefined && payload.headerRows !== original.headerRows)
     push(XLSX_CODE_TYPE_HEADER_ROWS, String(Math.max(0, Math.min(20, Math.floor(payload.headerRows)))))
   if (payload.mergedCell !== undefined && payload.mergedCell !== original.mergedCell)
@@ -392,8 +380,6 @@ export async function saveXlsxSegmentSettings(
   }
   if (payload.cellFallbackEnable !== undefined && payload.cellFallbackEnable !== original.cellFallbackEnable)
     push(XLSX_CODE_TYPE_CELL_FALLBACK, String(payload.cellFallbackEnable))
-  if (payload.rowThreshold !== undefined && payload.rowThreshold !== original.rowThreshold)
-    push(XLSX_CODE_TYPE_ROW_THRESHOLD, String(Math.max(1, Math.min(100, Math.floor(payload.rowThreshold)))))
   if (payload.textOnly !== undefined && payload.textOnly !== original.textOnly)
     push(XLSX_CODE_TYPE_TEXT_ONLY, String(payload.textOnly))
   if (payload.skipBlank !== undefined && payload.skipBlank !== original.skipBlank)

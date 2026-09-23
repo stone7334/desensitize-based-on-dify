@@ -63,7 +63,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     toggleFolderExpanded,
     isDetecting: localIsDetectingFlag,
     setIsDetecting: setLocalIsDetecting,
-  } = useLocalFilePageState('', `doc-masking-state-${datasetId}`, 25)
+  } = useLocalFilePageState('', `doc-masking-state-${datasetId}`, 50)
 
   // ---- Task state ----
   const [currentTask, setCurrentTask] = useState<DocMaskingTask | null>(null)

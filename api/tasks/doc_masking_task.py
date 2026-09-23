@@ -9,6 +9,18 @@ images → burned with the configured mask mode) and updates progress in both
 Structure mirrors ``tasks/detection_task.py`` (safety net, interrupt
 check between files, resume-friendly per-file states) but the pipeline
 itself is masking-specific: there is no upload/index stage.
+
+Interrupt model
+--------------
+The task loop polls ``task.status == INTERRUPTED`` at every file boundary
+(before starting the next file).  Inside each file, the masker polls a
+``should_stop_cb`` closure (a SELECT on the task row) before every model
+call and every image OCR — when it returns True the masker raises
+:class:`MaskingInterruptedError`.  The task catches that, marks the current
+file as ``INTERRUPTED`` (not MASKED, not FAILED), commits, and returns.
+The stop button API simply flips ``task.status`` to ``INTERRUPTED`` — no
+signal delivery needed, and because the masker raises before its
+``save()`` call, no partial masked file leaks onto disk.
 """
 
 import logging
@@ -19,6 +31,7 @@ from celery.exceptions import Retry
 from sqlalchemy import func, select
 
 from extensions.ext_database import db
+from internal.masking_common import MaskingInterruptedError
 from libs.datetime_utils import beijing_now
 from models.dataset import Dataset
 from models.doc_masking_task import (
@@ -78,14 +91,18 @@ def _run_doc_masking_task_impl(self, task_id: str):
         return
 
     if self.request.retries == 0:
-        # Reset in-flight / previously-failed files back to PENDING so a
-        # restart retries everything that has not succeeded yet; MASKED
-        # rows are never re-processed.
+        # Reset in-flight / previously-failed / interrupted files back to
+        # PENDING so a restart retries everything that has not succeeded
+        # yet; MASKED rows are never re-processed.
         db.session.execute(
             DocMaskingTaskFile.__table__.update()
             .where(
                 DocMaskingTaskFile.task_id == task_id,
-                DocMaskingTaskFile.status.in_([DocMaskingTaskFileStatus.MASKING, DocMaskingTaskFileStatus.FAILED]),
+                DocMaskingTaskFile.status.in_([
+                    DocMaskingTaskFileStatus.MASKING,
+                    DocMaskingTaskFileStatus.FAILED,
+                    DocMaskingTaskFileStatus.INTERRUPTED,
+                ]),
             )
             .values(status=DocMaskingTaskFileStatus.PENDING)
         )
@@ -272,6 +289,21 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 db.session.rollback()
                 logger.exception("Failed to persist paragraph progress for task %s", task_id)
 
+        # Interrupt check callback — polls the task row for INTERRUPTED
+        # status.  The masker calls this before every model call and every
+        # image OCR; when it returns True the masker raises
+        # MaskingInterruptedError.  Polling is cheap (one SELECT) and avoids
+        # any cross-process signalling complexity.
+        def should_stop() -> bool:
+            try:
+                t = db.session.scalar(
+                    select(DocMaskingTask.status).where(DocMaskingTask.id == task_id).limit(1)
+                )
+                return t == DocMaskingTaskStatus.INTERRUPTED
+            except Exception:
+                db.session.rollback()
+                return False
+
         try:
             build_path, mask_file = _masker_for(task_file.file_name)
             output_path = build_path(task_file.file_path)
@@ -282,6 +314,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 mode=mode,
                 scope_ctx=scope_ctx,
                 progress_cb=report_paragraph_progress,
+                should_stop_cb=should_stop,
             )
             output_name = output_path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
             db.session.execute(
@@ -305,6 +338,33 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 )
             )
             total_updated += 1
+        except MaskingInterruptedError:
+            # Masker was asked to stop mid-file.  No partial output file
+            # was written (MaskingInterruptedError raises BEFORE save()), so we
+            # just mark the current file as INTERRUPTED, set the task
+            # status accordingly, and bail out of the while loop.
+            logger.info("Doc masking task %s interrupted mid-file %s", task_id, task_file.file_name)
+            db.session.execute(
+                DocMaskingTaskFile.__table__.update()
+                .where(DocMaskingTaskFile.id == task_file.id)
+                .values(
+                    status=DocMaskingTaskFileStatus.INTERRUPTED,
+                    error_message="Task interrupted by user",
+                    completed_at=beijing_now(),
+                )
+            )
+            db.session.execute(
+                DocMaskingTask.__table__.update()
+                .where(DocMaskingTask.id == task_id)
+                .values(
+                    status=DocMaskingTaskStatus.INTERRUPTED,
+                    completed_files=total_updated,
+                    failed_files=total_failed,
+                    completed_at=beijing_now(),
+                )
+            )
+            db.session.commit()
+            return
         except Exception as e:
             logger.exception("Failed to mask file: %s", task_file.file_name)
             db.session.execute(

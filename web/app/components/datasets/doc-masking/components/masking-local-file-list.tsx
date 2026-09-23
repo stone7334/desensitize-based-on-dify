@@ -197,6 +197,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
             {visibleFiles.map((file, index) => {
               const isSelected = selectedPaths.includes(file.absolute_path)
               const canPreview = isPreviewable(file)
+              const isMaskedCopy = !!file.masked_copy
               // Colour the whole row's text by masking status: masked source →
               // green, masked copy → orange, everything else keeps defaults.
               const rowTextColor = file.masked_copy
@@ -218,8 +219,9 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                     <div className="flex items-center">
                       <Checkbox
                         checked={isSelected}
+                        disabled={isMaskedCopy}
                         onCheckedChange={checked => handleSelectOne(file.absolute_path, !!checked)}
-                        className="mr-2 shrink-0"
+                        className={cn('mr-2 shrink-0', isMaskedCopy && 'opacity-40')}
                         aria-label={t('operation.select', { ns: 'common' })}
                       />
                       {index + 1}
