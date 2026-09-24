@@ -96,10 +96,11 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   const allSelected = allPaths.length > 0 && allPaths.every(p => selectedPaths.includes(p))
 
   // Files supported by the before/after compare view (docx-preview or the
-  // Univer-based xlsx compare page).
+  // Univer-based xlsx compare page).  Legacy .doc is converted to .docx and
+  // .xls to .xlsx on the fly by the backend download endpoint.
   const isPreviewable = (file: LocalFileInfo) => {
     const ext = file.extension?.toLowerCase()
-    return ext === 'docx' || ext === 'xlsx' || ext === 'xls'
+    return ext === 'docx' || ext === 'doc' || ext === 'xlsx' || ext === 'xls'
   }
 
   const renderStatus = (file: LocalFileInfo) => {

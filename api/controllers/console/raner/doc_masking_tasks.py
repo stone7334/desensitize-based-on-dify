@@ -12,6 +12,7 @@ import io
 import logging
 import os
 import pathlib
+import tempfile
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -25,7 +26,11 @@ from controllers.common.errors import DocConversionFailedError
 from controllers.common.schema import register_schema_model
 from controllers.console import console_ns
 from controllers.console.wraps import account_initialization_required, setup_required
-from core.rag.extractor.doc_converter import DocConversionError, convert_xls_bytes_to_xlsx_bytes
+from core.rag.extractor.doc_converter import (
+    DocConversionError,
+    convert_doc_to_docx,
+    convert_xls_bytes_to_xlsx_bytes,
+)
 from extensions.ext_database import db
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import Dataset
@@ -44,10 +49,11 @@ from .ner import (
 
 logger = logging.getLogger(__name__)
 
-# Masking supports Word (.docx) and Excel (.xlsx + legacy .xls) documents.
-# Legacy .xls is converted to .xlsx on the fly by doc_converter.convert_xls_to_xlsx
-# (LibreOffice headless) before the openpyxl-based masker touches it.
-DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {"docx", "xlsx", "xls"}
+# Masking supports Word (.docx + legacy .doc) and Excel (.xlsx + legacy .xls) documents.
+# Legacy .doc is converted to .docx on the fly by doc_converter.convert_doc_to_docx
+# (LibreOffice headless) before the python-docx-based masker touches it; likewise
+# .xls is converted to .xlsx by doc_converter.convert_xls_to_xlsx.
+DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {"docx", "doc", "xlsx", "xls"}
 
 
 # ---------------------------------------------------------------------------
@@ -706,13 +712,14 @@ class DocMaskingTaskStopApi(Resource):
 
 @console_ns.route("/datasets/<uuid:dataset_id>/documents/local-file-download")
 class LocalFileDownloadApi(Resource):
-    """Stream a single local file (docx/xlsx/xls) for client-side preview.
+    """Stream a single local file (docx/doc/xlsx/xls) for client-side preview.
 
     Used by the doc-masking before/after comparison page to render both the
     original and the masked copy (Word via ``docx-preview``, Excel via
     Univer). The path is validated against the configured browse roots and
-    restricted to ``.docx``/``.xlsx``/``.xls``. Legacy ``.xls`` files are
-    converted to ``.xlsx`` on the fly before streaming.
+    restricted to ``.docx``/``.doc``/``.xlsx``/``.xls``. Legacy ``.doc`` files
+    are converted to ``.docx`` and legacy ``.xls`` files to ``.xlsx`` on the
+    fly before streaming, so the frontend only ever receives OOXML bytes.
     """
 
     @console_ns.doc("download_local_file")
@@ -732,6 +739,25 @@ class LocalFileDownloadApi(Resource):
 
         file_name = os.path.basename(normalized)
         ext = os.path.splitext(normalized)[1].lower().lstrip(".")
+
+        # Legacy .doc is converted to .docx on the fly so the frontend
+        # (docx-preview) receives OOXML bytes — the exact same function
+        # (convert_doc_to_docx) the docx masker uses for its .doc→.docx
+        # conversion, keeping the preview and masking pipelines consistent.
+        if ext == "doc":
+            try:
+                with tempfile.TemporaryDirectory(prefix="dify_preview_doc_") as tmp_dir:
+                    docx_path = convert_doc_to_docx(normalized, output_dir=tmp_dir)
+                    docx_bytes = pathlib.Path(docx_path).read_bytes()
+            except DocConversionError as doc_conversion_error:
+                raise DocConversionFailedError(str(doc_conversion_error))
+            download_name = os.path.splitext(file_name)[0] + ".docx"
+            return send_file(
+                io.BytesIO(docx_bytes),
+                mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                as_attachment=False,
+                download_name=download_name,
+            )
 
         # Legacy .xls is converted to .xlsx on the fly so the frontend
         # (Univer / exceljs) receives OOXML bytes — the same path the

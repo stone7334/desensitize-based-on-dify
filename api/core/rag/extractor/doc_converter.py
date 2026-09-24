@@ -65,6 +65,43 @@ def _resolve_soffice_path() -> str:
     return resolved
 
 
+# Minimal registrymodifications.xcu that suppresses first-run artifacts when
+# LibreOffice starts against a fresh per-call profile.  Without this, soffice
+# initialises the VCL print backend on Windows and briefly flashes a printer
+# confirmation dialog — once per conversion call, which is very noticeable
+# for .doc masking (two calls: doc→docx then docx→doc).
+_PROFILE_SEED_XCU = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+ <item oor:path="/org.openoffice.Office.Common/Misc">
+  <prop oor:name="UseSystemPrintDialog" oor:op="fuse"><value>false</value></prop>
+ </item>
+ <item oor:path="/org.openoffice.Setup/Office">
+  <prop oor:name="FirstStartWizard" oor:op="fuse"><value>false</value></prop>
+ </item>
+ <item oor:path="/org.openoffice.Office.Common/Print">
+  <prop oor:name="PrinterSetup" oor:op="fuse"><value>false</value></prop>
+ </item>
+</oor:items>
+"""
+
+
+def _seed_profile(profile_dir: Path) -> None:
+    """Pre-seed a fresh LibreOffice user profile to suppress first-run dialogs.
+
+    Writes ``user/registrymodifications.xcu`` into ``profile_dir`` so soffice,
+    on first contact with the profile, already has the first-start wizard and
+    print-dialog initialisation disabled.  The profile dir is created if
+    missing (soffice would create it anyway, but we need the file in place
+    *before* it starts).
+    """
+    user_dir = profile_dir / "user"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    (user_dir / "registrymodifications.xcu").write_text(
+        _PROFILE_SEED_XCU, encoding="utf-8"
+    )
+
+
 def _convert_with_soffice(
     file_path: str | Path,
     output_dir: str | Path,
@@ -103,7 +140,15 @@ def _convert_with_soffice(
     # profile lock. The converted output goes to the caller-owned ``output_dir``.
     with tempfile.TemporaryDirectory(prefix="dify_office_convert_", ignore_cleanup_errors=True) as temp_dir:
         temp_path = Path(temp_dir)
-        profile_uri = (temp_path / "lo_profile").as_uri()
+        profile_dir = temp_path / "lo_profile"
+        profile_uri = profile_dir.as_uri()
+        # Pre-seed the fresh profile with a registrymodifications.xcu that
+        # disables the first-start wizard and the system print dialog.  Every
+        # call uses a brand-new temp profile (for concurrency safety), so
+        # LibreOffice treats each invocation as "first run" and would otherwise
+        # initialise the VCL print backend — on Windows this briefly flashes a
+        # printer confirmation dialog.  These settings suppress that.
+        _seed_profile(profile_dir)
         # Stage the source under a per-call unique ASCII name so soffice only ever
         # sees ASCII paths: non-ASCII stems would otherwise risk locale-dependent
         # mangling of the derived output filename ("<input stem>.<target_ext>") that we
@@ -115,6 +160,10 @@ def _convert_with_soffice(
         command = [
             soffice_path,
             "--headless",
+            "--norestore",
+            "--nologo",
+            "--nofirststartwizard",
+            "--nolockcheck",
             "--convert-to",
             target_ext,
             "--outdir",
@@ -190,6 +239,24 @@ def convert_doc_to_docx(file_path: str | Path, output_dir: str | Path) -> str:
 def convert_doc_bytes_to_docx_bytes(content: bytes) -> bytes:
     """Convert raw .doc bytes to .docx bytes."""
     return _convert_bytes_with_soffice(content, source_ext="doc", target_ext="docx")
+
+
+def convert_docx_to_doc(file_path: str | Path, output_dir: str | Path) -> str:
+    """Convert a .docx file to legacy .doc with LibreOffice headless.
+
+    Used by the doc masking pipeline to write the masked output back as ``.doc``
+    when the source file was ``.doc``, so the on-disk artefact keeps the original
+    format (``.doc → .docx`` conversion → mask in memory → save masked ``.docx``
+    → convert back to ``.doc``).
+
+    :param file_path: path to the source .docx file.
+    :param output_dir: caller-owned directory receiving the converted ``<input stem>.doc``.
+    :return: path to the converted .doc file inside ``output_dir``; the caller owns its
+        lifecycle.
+    :raises DocConversionError: when the source file is missing, the soffice binary cannot
+        be found, the conversion times out, or no .doc output is produced.
+    """
+    return _convert_with_soffice(file_path, output_dir, source_ext="docx", target_ext="doc")
 
 
 def convert_xls_to_xlsx(file_path: str | Path, output_dir: str | Path) -> str:

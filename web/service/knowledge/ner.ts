@@ -402,6 +402,75 @@ export async function saveXlsxSegmentSettings(
   return tasks.length
 }
 
+// ---------------------------------------------------------------------------
+// Word / PDF (and other) segmentation batch settings — two independent
+// code_dictionary rows, same storage pattern as the xlsx batch settings but
+// with their own defaults (merge ON, 4100 chars) as configured in the UI.
+// ---------------------------------------------------------------------------
+
+export const WORDPDF_CODE_TYPE_BATCH_SPLIT = 'wpdfbatch'
+export const WORDPDF_CODE_TYPE_BATCH_MAX_CHARS = 'wpdfmaxchars'
+
+export const WORDPDF_BATCH_MAX_CHARS_DEFAULT = 4100
+export const WORDPDF_BATCH_MAX_CHARS_MIN = 100
+export const WORDPDF_BATCH_MAX_CHARS_MAX = 200000
+
+export type WordPdfSegmentSettings = {
+  batchSplit: boolean
+  batchMaxChars: number
+}
+
+export const WORDPDF_SEGMENT_DEFAULTS: WordPdfSegmentSettings = {
+  batchSplit: true,
+  batchMaxChars: WORDPDF_BATCH_MAX_CHARS_DEFAULT,
+}
+
+/** Fetch the Word/PDF batch settings; falls back to defaults when rows are missing. */
+export async function fetchWordPdfSegmentSettings(): Promise<WordPdfSegmentSettings> {
+  const codes = [WORDPDF_CODE_TYPE_BATCH_SPLIT, WORDPDF_CODE_TYPE_BATCH_MAX_CHARS]
+  const map: EntriesMap = {}
+  const results = await Promise.allSettled(codes.map(c => fetchCodeDictionary(c)))
+  results.forEach((res, idx) => {
+    const codeType = codes[idx]
+    if (codeType && res.status === 'fulfilled') {
+      const first = res.value.entries[0]
+      if (first)
+        map[codeType] = first.code_name
+    }
+  })
+  const d = WORDPDF_SEGMENT_DEFAULTS
+  return {
+    batchSplit: _codeBool(map[WORDPDF_CODE_TYPE_BATCH_SPLIT] ?? '', d.batchSplit),
+    batchMaxChars: _codeInt(
+      map[WORDPDF_CODE_TYPE_BATCH_MAX_CHARS] ?? '',
+      d.batchMaxChars,
+      WORDPDF_BATCH_MAX_CHARS_MIN,
+      WORDPDF_BATCH_MAX_CHARS_MAX,
+    ),
+  }
+}
+
+/** Upsert the Word/PDF batch setting rows; only writes fields that changed. */
+export async function saveWordPdfSegmentSettings(
+  payload: Partial<WordPdfSegmentSettings>,
+  original: WordPdfSegmentSettings,
+): Promise<number> {
+  const tasks: Promise<unknown>[] = []
+  const push = (codeType: string, value: string) => {
+    tasks.push(savePiIDetectionMode({ code_type: codeType, code_name: value }))
+  }
+  if (payload.batchSplit !== undefined && payload.batchSplit !== original.batchSplit)
+    push(WORDPDF_CODE_TYPE_BATCH_SPLIT, String(payload.batchSplit))
+  if (payload.batchMaxChars !== undefined && payload.batchMaxChars !== original.batchMaxChars) {
+    push(
+      WORDPDF_CODE_TYPE_BATCH_MAX_CHARS,
+      String(Math.max(WORDPDF_BATCH_MAX_CHARS_MIN, Math.min(WORDPDF_BATCH_MAX_CHARS_MAX, Math.floor(payload.batchMaxChars)))),
+    )
+  }
+  await Promise.all(tasks)
+  return tasks.length
+}
+
 export type VlPromptResponse = {
   content: string
   default_content: string

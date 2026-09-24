@@ -27,6 +27,7 @@ low-level modules.
 
 import logging
 import os
+import tempfile
 import unicodedata
 from collections.abc import Callable
 from typing import Any
@@ -36,6 +37,7 @@ from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
+from core.rag.extractor.doc_converter import convert_doc_to_docx
 from internal.image_mask.burn_in import (
     get_mask_mode,
     load_mask_char_rules,
@@ -53,6 +55,47 @@ logger = logging.getLogger(__name__)
 # narrow characters.
 _FULLWIDTH_MASK_CHAR = "＊"
 _HALFWIDTH_MASK_CHAR = "*"
+
+# code_dictionary keys for Word/PDF batch settings
+_CODE_TYPE_BATCH_SPLIT = "wpdfbatch"
+_CODE_TYPE_BATCH_MAX_CHARS = "wpdfmaxchars"
+
+
+def _load_batch_split() -> bool:
+    """从 code_dictionary 读取段落合并开关，默认 True（开启）。"""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_BATCH_SPLIT)
+        )
+        if not entry:
+            return True
+        return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return True
+
+
+def _load_batch_max_chars() -> int:
+    """从 code_dictionary 读取单批最大字符数，默认 4100，范围 100~200000。"""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_BATCH_MAX_CHARS)
+        )
+        if not entry:
+            return 4100
+        n = int(entry.code_name)
+        return max(100, min(200000, n))
+    except Exception:
+        return 4100
 
 
 def _mask_for(original: str) -> str:
@@ -210,55 +253,35 @@ def _entity_mask_span(
     return span
 
 
-def _mask_paragraph(
-    para: Paragraph,
-    mode: str,
-    tenant_id: str,
-    scope_ctx,
-    char_rules: dict[str, str | None] | None = None,
-) -> list[dict]:
-    """Mask sensitive entities in one paragraph, respecting ``mask_char_rule``.
-
-    Detection runs on the concatenated run text.  Each entity's effective
-    mask range is resolved via :func:`_entity_mask_span` — when a
-    type-specific ``mask_char_rule`` (settings-configured char-range, same
-    source as image masking) is present, only that sub-span is masked;
-    otherwise the whole entity is masked (historical default).  The
-    resulting non-overlapping spans are then rewritten onto the runs using
-    :func:`_mask_for`, preserving total text length and run count.
-
-    Entities whose stored ``entity_text`` does not match the paragraph text
-    at the stated offsets are dropped defensively (detectors normally
-    guarantee this, but overlapping NER+regex hits must be validated
-    anyway).
-
-    Returns the detected (pre-merge) entity dicts (including dropped ones —
-    the caller persists the full detection list for auditing).
-    """
+def _get_paragraph_text(para: Paragraph) -> str | None:
+    """拼接段落的 run 文本，空白或无 run 时返回 None。"""
     runs = list(para.runs)
     if not runs:
-        return []
+        return None
     text = "".join(run.text for run in runs)
     if not text.strip():
-        return []
+        return None
+    return text
 
-    entities = get_all_sensitive_info(text, mode=mode, tenant_id=tenant_id, scope_ctx=scope_ctx)
-    if not entities:
-        return []
 
-    # Resolve each entity to its actual mask range (may be a sub-span
-    # of the full entity when ``mask_char_rule`` is configured), then
-    # merge into non-overlapping spans for rewriting.  Entities whose
-    # stored text does not match the paragraph text at the stated offsets
-    # are skipped defensively — the mask span would be wrong otherwise.
-    # Each entity also gets ``mask_start``/``mask_end`` (the actual
-    # char offsets rewritten to stars) persisted alongside the original
-    # ``start``/``end`` — the frontend masked panel uses them to anchor
-    # the star placeholders back to the source entity (original start/end
-    # would exceed the star-run length when a per-type rule masks only
-    # a sub-range; see ``anchorStarRuns``).  Entities without rules keep
-    # mask_start == start / mask_end == end so existing clients keep
-    # working without changes.
+def _resolve_and_apply_mask(
+    para: Paragraph,
+    entities: list[dict],
+    char_rules: dict[str, str | None] | None,
+    text: str,
+) -> list[dict]:
+    """对预检测实体解析 mask 范围并重写 run 文本。
+
+    接受 ``start``/``end`` 相对于 ``text``（段落拼接文本）的实体列表，
+    逐个解析 ``mask_char_rule``、校验 ``entity_text``，然后将不重叠的
+    mask 范围按降序写入段落的 run。校验失败的实体不会被赋值
+    ``mask_start``/``mask_end``，但仍保留在返回列表中供审计。
+
+    与批量检测路径配合：先合并多个段落做一次模型调用，再把实体分发
+    回各段落，对每个段落调用本函数完成打码。
+    """
+    runs = list(para.runs)
+
     for ent in entities:
         try:
             start, end = int(ent["start"]), int(ent["end"])
@@ -282,19 +305,12 @@ def _mask_paragraph(
         return entities
 
     run_spans = _run_offsets(runs)
-    # Every mask is exactly as long as its span (no length shift), and
-    # spans are replaced in DESCENDING order anyway so earlier spans'
-    # run-local offsets stay valid while the runs are rewritten.
     for span_start, span_end in sorted(spans, reverse=True):
-        # Equal-length mask built from the span's ORIGINAL text (full-width
-        # star for wide chars, half-width otherwise); inserting it into the
-        # first touched run and blanking the rest keeps the run-text length.
         mask_text = _mask_for(text[span_start:span_end])
         marker_written = False
         for run, (run_start, run_end) in zip(runs, run_spans):
             if run_end <= span_start or run_start >= span_end:
                 continue
-            # Portion of this run covered by the span (run-local offsets)
             local_start = max(span_start, run_start) - run_start
             local_end = min(span_end, run_end) - run_start
             original = run.text
@@ -305,6 +321,106 @@ def _mask_paragraph(
                 run.text = original[:local_start] + original[local_end:]
 
     return entities
+
+
+_BATCH_SEPARATOR = "\n"
+
+
+def _process_text_batch(
+    batch_items: list[tuple[Paragraph, int, dict, str]],
+    mode: str,
+    tenant_id: str,
+    scope_ctx,
+    char_rules: dict[str, str | None] | None,
+    text_details: list[dict],
+) -> None:
+    """一次模型调用处理一批纯文本段落，检测后将实体分发回各段落打码。
+
+    ``batch_items`` 为 ``(paragraph, paragraph_index, location, text)`` 列表。
+    各段落文本用 ``\\n`` 拼接后发给模型，返回的实体按偏移映射到所属段落，
+    调整为段落内局部坐标后逐段打码。跨段落实体仅记录审计不打码。
+    """
+    merged_text = _BATCH_SEPARATOR.join(item[3] for item in batch_items)
+    try:
+        entities = get_all_sensitive_info(
+            merged_text, mode=mode, tenant_id=tenant_id, scope_ctx=scope_ctx
+        )
+    except ModelUnavailableError:
+        raise
+    except Exception:
+        logger.exception("Failed to detect batch of %d paragraphs", len(batch_items))
+        return
+    if not entities:
+        return
+
+    # 各段落在合并文本中的 [start, end) 边界
+    offset = 0
+    boundaries: list[tuple[int, int, Paragraph, int, dict, str]] = []
+    for para, idx, loc, text in batch_items:
+        end = offset + len(text)
+        boundaries.append((offset, end, para, idx, loc, text))
+        offset = end + len(_BATCH_SEPARATOR)
+
+    # 按段落分组实体
+    para_entities: dict[int, list[dict]] = {}
+    cross_boundary: list[tuple[dict, int, dict]] = []
+
+    for ent in entities:
+        try:
+            ent_start = int(ent["start"])
+            ent_end = int(ent["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        for i, (b_start, b_end, _para, _idx, _loc, _text) in enumerate(boundaries):
+            if ent_start >= b_start and ent_end <= b_end:
+                local_ent = dict(ent)
+                local_ent["start"] = ent_start - b_start
+                local_ent["end"] = ent_end - b_start
+                para_entities.setdefault(i, []).append(local_ent)
+                break
+        else:
+            # 跨段落实体：记录到起始段落，不设 mask_start/mask_end
+            for b_start, b_end, _para, idx, loc, _text in boundaries:
+                if ent_start < b_end:
+                    cross_boundary.append((ent, idx, loc))
+                    break
+
+    # 逐段打码并持久化
+    for i, (b_start, b_end, para, idx, loc, text) in enumerate(boundaries):
+        ents = para_entities.get(i, [])
+        if ents:
+            _resolve_and_apply_mask(para, ents, char_rules, text)
+            for ent in ents:
+                text_details.append({
+                    **ent,
+                    "kind": "text",
+                    "location": {**loc, "paragraph_index": idx},
+                })
+
+    # 跨段落实体仅审计
+    for ent, idx, loc in cross_boundary:
+        text_details.append({
+            **ent,
+            "kind": "text",
+            "location": {**loc, "paragraph_index": idx},
+        })
+
+
+def _mask_paragraph(
+    para: Paragraph,
+    mode: str,
+    tenant_id: str,
+    scope_ctx,
+    char_rules: dict[str, str | None] | None = None,
+) -> list[dict]:
+    """单段落检测+打码（关闭合并时的向后兼容路径）。"""
+    text = _get_paragraph_text(para)
+    if text is None:
+        return []
+    entities = get_all_sensitive_info(text, mode=mode, tenant_id=tenant_id, scope_ctx=scope_ctx)
+    if not entities:
+        return []
+    return _resolve_and_apply_mask(para, entities, char_rules, text)
 
 
 def _paragraph_has_content(para: Paragraph) -> bool:
@@ -543,46 +659,24 @@ def mask_document(
     scope_ctx,
     progress_cb: Callable[[int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
+    batch_split: bool = False,
+    batch_max_chars: int = 4100,
 ) -> tuple[list[dict], list[dict], int]:
     """Mask text and images of an open python-docx document in place.
 
-    Progress is emitted in **paragraph units**: the loop walks every
-    body/table paragraph that has text or an embedded image (pure blank
-    paragraphs are skipped without a model call or a progress tick), and
-    for each paragraph it
+    当 ``batch_split=True`` 时，连续的纯文本段落（无图片）会按
+    ``batch_max_chars`` 贪心合并，一次模型调用处理多个段落，显著减少
+    模型调用次数。含图片的段落始终单独处理（图片需独立 OCR/VL）。
 
-    1. runs the sensitive-info model on the paragraph text (when present), and
-    2. detects + burns every image referenced by that paragraph,
-
-    emitting ``progress_cb(done, total)`` only AFTER both are finished.
-    This is what keeps the bar honest for image-only documents: an
-    image-only paragraph ticks when its OCR/VL call completes — not
-    before.
-
-    A paragraph that carries both text and an image counts as exactly one
-    unit.  An image part referenced from more than one paragraph is
-    processed once (the first paragraph that reaches it).  Image parts
-    that are not referenced by any iterated paragraph are appended as
-    extra units so no work is ever hidden from the progress total.
-
-    ``should_stop_cb()`` (optional) is polled before every paragraph
-    iteration and every orphan image.  When it returns True the function
-    raises :class:`MaskingInterruptedError`.
-
-    Returns ``(text_entity_details, image_entity_details, images_masked)``.
-    Each text detail is augmented with ``kind:"text"`` and a ``location``;
-    each image detail with ``kind:"image"`` / ``image_index`` /
-    ``image_part``.
+    Progress 以**处理单元**为单位：合并时每个批次计 1 个单元，
+    单独处理的含图片段落各计 1 个单元，孤儿图片各计 1 个单元。
     """
     annotated = [
         item for item in _iter_annotated_paragraphs(doc)
         if _paragraph_has_content(item[0])
     ]
 
-    # Global ordering of image parts — ``image_index`` follows visual
-    # document order (the order docx-preview renders <img> nodes in the
-    # body), not the .rels insertion order.  Parts present in the package
-    # but never referenced from body XML get a stable tail index.
+    # Global ordering of image parts
     all_parts = _document_image_parts(doc)
     parts_by_name = {str(part.partname): part for part in all_parts}
     ordered_names = _document_image_part_order(doc)
@@ -594,9 +688,7 @@ def mask_document(
             ordered_names.append(name)
     part_order = {name: index for index, name in enumerate(ordered_names)}
 
-    # Resolve every paragraph's referenced image parts up front (cheap XML
-    # walk, no model calls) and detect orphan parts that no retained
-    # paragraph references.
+    # Resolve every paragraph's referenced image parts up front
     paragraph_image_names: list[list[str]] = []
     referenced_names: set[str] = set()
     for para, _idx, _loc in annotated:
@@ -605,7 +697,42 @@ def mask_document(
         referenced_names.update(names)
     orphan_names = [name for name in part_order if name not in referenced_names]
 
-    total_units = len(annotated) + len(orphan_names)
+    # ------------------------------------------------------------------
+    # 构建处理单元：纯文本段落合并为批次，含图片段落单独处理
+    # ------------------------------------------------------------------
+    units: list[tuple] = []
+    batch: list[tuple[Paragraph, int, dict, str]] = []
+    batch_chars = 0
+
+    def _flush_batch():
+        nonlocal batch, batch_chars
+        if batch:
+            units.append(("batch", batch))
+            batch = []
+            batch_chars = 0
+
+    for (para, idx, loc), image_names in zip(annotated, paragraph_image_names):
+        is_text_only = _paragraph_has_text(para) and not image_names
+
+        if batch_split and is_text_only:
+            text = _get_paragraph_text(para)
+            if text is not None:
+                sep_len = len(_BATCH_SEPARATOR) if batch else 0
+                if batch and batch_chars + sep_len + len(text) > batch_max_chars:
+                    _flush_batch()
+                    sep_len = 0
+                batch.append((para, idx, loc, text))
+                batch_chars += sep_len + len(text)
+            else:
+                _flush_batch()
+                units.append(("single", (para, idx, loc), image_names))
+        else:
+            _flush_batch()
+            units.append(("single", (para, idx, loc), image_names))
+
+    _flush_batch()
+
+    total_units = len(units) + len(orphan_names)
     if progress_cb is not None:
         progress_cb(0, total_units)
 
@@ -623,47 +750,67 @@ def mask_document(
         if should_stop_cb is not None and should_stop_cb():
             raise MaskingInterruptedError("Task interrupted during docx masking")
 
-    for (para, paragraph_index, base_location), image_names in zip(annotated, paragraph_image_names):
+    for unit in units:
         _check_stop()
-        # 1) text of this paragraph (skipped entirely for image-only ones)
-        if _paragraph_has_text(para):
-            try:
-                entities = _mask_paragraph(para, mode, tenant_id, scope_ctx, char_rules)
-            except ModelUnavailableError:
-                raise  # Backend down — abort the file (task aborts too).
-            except Exception:
-                logger.exception("Failed to mask paragraph, skipping it")
-                entities = []
-            location = {**base_location, "paragraph_index": paragraph_index}
-            for ent in entities:
-                text_details.append({**ent, "kind": "text", "location": location})
+        unit_type = unit[0]
 
-        # 2) images owned by this paragraph — the expensive OCR/VL work.
-        #    The progress tick for the paragraph waits until these finish.
-        for name in image_names:
-            if name in processed_parts:
-                continue
-            _check_stop()
-            processed_parts.add(name)
-            details, burned = _process_image_part(
-                parts_by_name[name],
-                part_order[name],
-                engine,
-                mode,
-                tenant_id,
-                mask_mode,
-                char_rules,
-            )
-            image_details.extend(details)
-            if burned:
-                images_masked += 1
+        if unit_type == "batch":
+            batch_items = unit[1]
+            try:
+                _process_text_batch(
+                    batch_items, mode, tenant_id, scope_ctx,
+                    char_rules, text_details,
+                )
+            except ModelUnavailableError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Failed to process batch of %d paragraphs", len(batch_items)
+                )
+
+        elif unit_type == "single":
+            para, paragraph_index, base_location = unit[1]
+            image_names = unit[2]
+
+            # 文本检测（单段落，向后兼容路径）
+            if _paragraph_has_text(para):
+                try:
+                    entities = _mask_paragraph(
+                        para, mode, tenant_id, scope_ctx, char_rules
+                    )
+                except ModelUnavailableError:
+                    raise
+                except Exception:
+                    logger.exception("Failed to mask paragraph, skipping it")
+                    entities = []
+                location = {**base_location, "paragraph_index": paragraph_index}
+                for ent in entities:
+                    text_details.append({**ent, "kind": "text", "location": location})
+
+            # 图片处理
+            for name in image_names:
+                if name in processed_parts:
+                    continue
+                _check_stop()
+                processed_parts.add(name)
+                details, burned = _process_image_part(
+                    parts_by_name[name],
+                    part_order[name],
+                    engine,
+                    mode,
+                    tenant_id,
+                    mask_mode,
+                    char_rules,
+                )
+                image_details.extend(details)
+                if burned:
+                    images_masked += 1
 
         done += 1
         if progress_cb is not None:
             progress_cb(done, total_units)
 
-    # Orphan image parts (referenced outside the iterated paragraphs, if
-    # any) — each gets its own progress unit.
+    # 孤儿图片
     for name in orphan_names:
         if name not in processed_parts:
             _check_stop()
@@ -693,13 +840,18 @@ def mask_document(
 
 
 def build_masked_output_path(file_path: str) -> str:
-    """Masked copy path next to the original:
-    ``<原名>_脱敏_<yyyyMMdd_HHmmss>.docx``.
+    """Masked copy path next to the original, preserving its extension.
+
+    ``<原名>_脱敏_<yyyyMMdd_HHmmss><原扩展名>`` — e.g. ``report.doc`` →
+    ``report_脱敏_20260924_153000.doc``; ``report.docx`` →
+    ``report_脱敏_20260924_153000.docx``.  For ``.doc`` sources the masked
+    output is written back as ``.doc`` (see the save-site round-trip in
+    ``tasks/doc_masking_task.py``).
     """
     directory = os.path.dirname(file_path)
-    stem = os.path.splitext(os.path.basename(file_path))[0]
+    stem, ext = os.path.splitext(os.path.basename(file_path))
     timestamp = beijing_now().strftime("%Y%m%d_%H%M%S")
-    return os.path.join(directory, f"{stem}_脱敏_{timestamp}.docx")
+    return os.path.join(directory, f"{stem}_脱敏_{timestamp}{ext}")
 
 
 def mask_docx_file(
@@ -715,6 +867,12 @@ def mask_docx_file(
     prepared, so file write and DB commit stay in the same transactional
     boundary (if DB update fails after mask succeeds, no orphan masked file
     is left on disk).
+
+    Accepts both ``.docx`` and legacy ``.doc`` paths: a ``.doc`` is first
+    converted to ``.docx`` in a temp dir via LibreOffice headless
+    (``doc_converter.convert_doc_to_docx``), then the converted copy is
+    masked.  The masked output is always a ``.docx`` (see
+    :func:`build_masked_output_path`).
 
     Never modifies ``file_path``.  Raises :class:`MaskingInterruptedError`
     when ``should_stop_cb`` reports the task was halted mid-mask.  All other
@@ -741,12 +899,35 @@ def mask_docx_file(
     ``{"text_entities_count", "image_entities_count", "images_masked_count",
     "text_entities", "image_entities"}``.
     """
-    doc = DocxDocument(file_path)
+    # ---- legacy .doc -> .docx conversion ---------------------------------
+    # python-docx only understands OOXML (.docx).  Legacy binary (.doc) files
+    # are converted on the fly via LibreOffice headless — the exact same
+    # conversion the dataset upload pipeline (FileService.upload_file) and the
+    # xlsx masker (.xls -> .xlsx) use.  The converted .docx lives inside a
+    # per-call temp dir that Python cleans up on return, so nothing leaks.
+    # The original .doc file is never modified; only this in-memory copy is.
+    source_path = file_path
+    temp_dir_for_doc = None
+    if file_path.lower().endswith(".doc"):
+        temp_dir_for_doc = tempfile.TemporaryDirectory(prefix="dify_mask_doc_")
+        source_path = convert_doc_to_docx(file_path, output_dir=temp_dir_for_doc.name)
+        logger.info("Legacy .doc converted: %s -> %s", file_path, source_path)
+
+    try:
+        doc = DocxDocument(source_path)
+    finally:
+        # Temp dir cleanup must happen AFTER python-docx has fully loaded the
+        # document — we do NOT need it beyond DocxDocument() because the
+        # document object holds all paragraph/run/image data in memory.
+        if temp_dir_for_doc is not None:
+            temp_dir_for_doc.cleanup()
 
     text_entity_details, image_entity_details, images_masked = mask_document(
         doc, mode, tenant_id, scope_ctx,
         progress_cb=progress_cb,
         should_stop_cb=should_stop_cb,
+        batch_split=_load_batch_split(),
+        batch_max_chars=_load_batch_max_chars(),
     )
 
     # NOTE: no doc.save() here — caller writes the file after DB bookkeeping.

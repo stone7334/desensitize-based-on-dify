@@ -1,55 +1,132 @@
 'use client'
-import { useEffect, useState } from 'react'
+import type { WordPdfSegmentSettings } from '@/service/knowledge/ner'
+import { Button } from '@langgenius/dify-ui/button'
+import { Input } from '@langgenius/dify-ui/input'
+import { Switch } from '@langgenius/dify-ui/switch'
+import { toast } from '@langgenius/dify-ui/toast'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { fetchXlsxSegmentSettings, XLSX_ROW_RENDER_LIMIT_DEFAULT, XLSX_ROW_RENDER_LIMIT_MAX, XLSX_ROW_RENDER_LIMIT_MIN } from '@/service/knowledge/ner'
+import {
+  fetchWordPdfSegmentSettings,
+  saveWordPdfSegmentSettings,
+  WORDPDF_BATCH_MAX_CHARS_DEFAULT,
+  WORDPDF_BATCH_MAX_CHARS_MAX,
+  WORDPDF_BATCH_MAX_CHARS_MIN,
+  WORDPDF_SEGMENT_DEFAULTS,
 
-const CARD_CLASS = 'mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs'
-const LABEL_CLASS = 'flex w-[200px] shrink-0 flex-col justify-center pt-1 system-sm-regular text-text-secondary'
+} from '@/service/knowledge/ner'
+
+const CARD_CLASS = 'mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur px-4 pt-4 pb-1.5 shadow-xs'
 const ROW_CLASS = 'flex gap-x-1'
+const LABEL_CLASS = 'flex w-[200px] shrink-0 flex-col justify-start system-sm-regular text-text-secondary'
 
 const WordPdfSegmentSection = () => {
   const { t } = useTranslation()
-  const [rowLimit, setRowLimit] = useState(XLSX_ROW_RENDER_LIMIT_DEFAULT)
   const [loaded, setLoaded] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [values, setValues] = useState<WordPdfSegmentSettings>(WORDPDF_SEGMENT_DEFAULTS)
+  const originalRef = useRef<WordPdfSegmentSettings>(WORDPDF_SEGMENT_DEFAULTS)
 
   useEffect(() => {
-    fetchXlsxSegmentSettings()
-      .then(s => setRowLimit(s.rowRenderLimit))
-      .catch(() => setRowLimit(XLSX_ROW_RENDER_LIMIT_DEFAULT))
+    fetchWordPdfSegmentSettings()
+      .then((wpRes) => {
+        setValues(wpRes)
+        originalRef.current = wpRes
+      })
+      .catch(() => setValues(WORDPDF_SEGMENT_DEFAULTS))
       .finally(() => setLoaded(true))
   }, [])
 
+  const merge = <K extends keyof WordPdfSegmentSettings>(key: K, v: WordPdfSegmentSettings[K]) => {
+    setValues(prev => ({ ...prev, [key]: v }))
+  }
+
+  const save = useCallback(async () => {
+    if (!loaded)
+      return
+    if (values.batchMaxChars < WORDPDF_BATCH_MAX_CHARS_MIN || values.batchMaxChars > WORDPDF_BATCH_MAX_CHARS_MAX) {
+      toast.error(
+        t('form.wordPdfSegment.batchMaxChars.invalidRange', {
+          ns: 'datasetSettings',
+          min: WORDPDF_BATCH_MAX_CHARS_MIN,
+          max: WORDPDF_BATCH_MAX_CHARS_MAX,
+        }),
+      )
+      return
+    }
+    setSaving(true)
+    try {
+      const count = await saveWordPdfSegmentSettings(values, originalRef.current)
+      originalRef.current = { ...values }
+      toast.success(
+        count === 0
+          ? t('form.xlsxSegment.saveNoChange', { ns: 'datasetSettings' })
+          : t('form.wordPdfSegment.saveSuccess', { ns: 'datasetSettings' }),
+      )
+    }
+    catch {
+      toast.error(t('form.wordPdfSegment.saveError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setSaving(false)
+    }
+  }, [loaded, t, values])
+
   return (
     <div className="space-y-4">
-      {/* Row render limit — shared across file types, read-only here */}
+      {/* Batch merge & max chars */}
       <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
-        <i className="i-ri-dashboard-line size-4 shrink-0 text-text-secondary" />
-        {t('form.xlsxSegment.rowLimit.title', { ns: 'datasetSettings' })}
+        <i className="i-ri-stack-line size-4 shrink-0 text-text-secondary" />
+        {t('form.wordPdfSegment.batchParams.title', { ns: 'datasetSettings' })}
       </div>
       <div className={CARD_CLASS}>
         <div className={ROW_CLASS}>
-          <div className={LABEL_CLASS} />
+          <div className={LABEL_CLASS}>{t('form.wordPdfSegment.batchSplit.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
-              {/* Read-only value display */}
-              <div
-                className="border-divider bg-components-input-bg inline-flex h-7 w-32 items-center rounded-md border px-2 text-xs text-text-secondary"
-              >
-                {loaded ? rowLimit : '—'}
-              </div>
+              <Switch checked={values.batchSplit} onCheckedChange={v => merge('batchSplit', v)} />
               <span className="text-[11px] text-text-tertiary">
-                {t('form.xlsxSegment.rowLimit.rangeHint', {
-                  ns: 'datasetSettings',
-                  min: XLSX_ROW_RENDER_LIMIT_MIN,
-                  max: XLSX_ROW_RENDER_LIMIT_MAX,
-                  defaultValue: XLSX_ROW_RENDER_LIMIT_DEFAULT,
-                })}
+                {t('form.wordPdfSegment.batchSplit.desc', { ns: 'datasetSettings' })}
               </span>
             </div>
-            <p className="mt-2 text-xs leading-5 text-text-tertiary">
-              {t('form.wordPdfSegment.rowLimit.desc', { ns: 'datasetSettings' })}
-            </p>
           </div>
+        </div>
+
+        <div className={`${ROW_CLASS} mt-4`}>
+          <div className={LABEL_CLASS}>{t('form.wordPdfSegment.batchMaxChars.label', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                min={WORDPDF_BATCH_MAX_CHARS_MIN}
+                max={WORDPDF_BATCH_MAX_CHARS_MAX}
+                step={100}
+                value={values.batchMaxChars}
+                onChange={e => merge('batchMaxChars', Number.parseInt(e.target.value || String(WORDPDF_BATCH_MAX_CHARS_DEFAULT), 10) || WORDPDF_BATCH_MAX_CHARS_DEFAULT)}
+                disabled={!values.batchSplit}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.wordPdfSegment.batchMaxChars.desc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
+            {(values.batchMaxChars < WORDPDF_BATCH_MAX_CHARS_MIN || values.batchMaxChars > WORDPDF_BATCH_MAX_CHARS_MAX) && (
+              <p className="mt-1 text-[11px] text-text-destructive">
+                {t('form.wordPdfSegment.batchMaxChars.invalidRange', {
+                  ns: 'datasetSettings',
+                  min: WORDPDF_BATCH_MAX_CHARS_MIN,
+                  max: WORDPDF_BATCH_MAX_CHARS_MAX,
+                })}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button variant="primary" size="small" onClick={save} loading={saving} disabled={!loaded}>
+            {saving ? '保存中...' : '保存'}
+          </Button>
         </div>
       </div>
     </div>
