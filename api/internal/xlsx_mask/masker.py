@@ -61,7 +61,7 @@ from internal.image_mask.burn_in import (
     load_mask_char_rules,
     parse_mask_char_rule,
 )
-from internal.masking_common import MaskingInterruptedError
+from internal.masking_common import MaskingInterruptedError, ModelUnavailableError
 from internal.qwen_vl.qwen_vl_infer import detect_image_sensitive_entities
 from internal.raner_local.raner_infer import get_all_sensitive_info
 from libs.datetime_utils import beijing_now
@@ -367,6 +367,8 @@ def _process_xlsx_image(
 
     try:
         entities = _detect_image_entities(img_bytes, image_url, engine or "vl", mode, tenant_id)
+    except ModelUnavailableError:
+        raise  # Backend down — abort the file (task aborts too).
     except Exception:
         logger.exception("Image detection failed for %s, image left unchanged", image_url)
         return [], False
@@ -868,6 +870,8 @@ def _detect_row_with_split(
             reported.extend(_execute_units_batch(
                 sub, sheet_index, mode, tenant_id, scope_ctx, char_rules, settings,
             ))
+        except ModelUnavailableError:
+            raise  # Backend down — never degrade; abort the file.
         except Exception:
             if not (settings.cell_fallback_enable if settings else True):
                 logger.exception(
@@ -912,6 +916,8 @@ def _run_row_groups_with_retry(
         return _execute_units_batch(
             flat, sheet_index, mode, tenant_id, scope_ctx, char_rules, settings,
         )
+    except ModelUnavailableError:
+        raise  # Backend down — never degrade; abort the file (task aborts too).
     except Exception:
         if len(row_groups) <= 1:
             logger.exception(
@@ -1001,6 +1007,8 @@ class _RowBatcher:
                 ))
             except MaskingInterruptedError:
                 raise
+            except ModelUnavailableError:
+                raise  # Backend down — never degrade; abort the file.
             except Exception:
                 logger.exception(
                     "Oversize row detection failed for sheet %d row %d, splitting row internally",
@@ -1069,6 +1077,8 @@ def _mask_row_cells(
         return _execute_units_batch(
             units, sheet_index, mode, tenant_id, scope_ctx, char_rules, settings,
         )
+    except ModelUnavailableError:
+        raise  # Backend down — never degrade; abort the file.
     except Exception:
         if not (settings.cell_fallback_enable if settings else True):
             raise
@@ -1115,6 +1125,8 @@ def _mask_cells_individually(
                 tenant_id=tenant_id,
                 scope_ctx=scope_ctx,
             )
+        except ModelUnavailableError:
+            raise  # Backend down — never skip cells silently; abort the file.
         except Exception:
             logger.exception(
                 "Per-cell detection failed for sheet row %d col %d, skipping cell",
@@ -1286,6 +1298,8 @@ def mask_workbook(
                         mode, tenant_id, scope_ctx, char_rules, settings,
                         header_names=header_names,
                     )
+                except ModelUnavailableError:
+                    raise  # Backend down — abort the file (task aborts too).
                 except Exception:
                     logger.exception("Row-level masking failed sheet %d row %d", sheet_index, row_index_0based)
                     if settings.cell_fallback_enable:
@@ -1294,6 +1308,8 @@ def mask_workbook(
                                 ws, sheet_index, row_index_0based, cells_raw,
                                 mode, tenant_id, scope_ctx, char_rules, settings,
                             )
+                        except ModelUnavailableError:
+                            raise  # Backend down — abort the file.
                         except Exception:
                             entities = []
                     else:
@@ -1351,17 +1367,20 @@ def build_masked_output_path(file_path: str) -> str:
 
 def mask_xlsx_file(
     file_path: str,
-    output_path: str,
     tenant_id: str,
     mode: str,
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
-) -> dict:
-    """Mask one xlsx file into a new copy next to the original.
+) -> tuple:
+    """Mask one xlsx file **in memory**. Does NOT write to disk — the caller
+    is responsible for ``wb.save(output_path)`` once DB state has been
+    prepared, so file write and DB commit stay in the same transactional
+    boundary (if DB update fails after mask succeeds, no orphan masked file
+    is left on disk).
 
-    Never modifies ``file_path``.  Raises :class:`MaskingInterruptedError` when
-    ``should_stop_cb`` reports the task was halted mid-mask.  All other
+    Never modifies ``file_path``.  Raises :class:`MaskingInterruptedError`
+    when ``should_stop_cb`` reports the task was halted mid-mask.  All other
     per-row / per-image failures are logged and skipped.
 
     ``progress_cb(processed, total)`` (optional) reports progress in
@@ -1370,11 +1389,11 @@ def mask_xlsx_file(
 
     ``should_stop_cb()`` (optional) is polled before every model call and
     every image OCR.  When it returns True the function raises
-    :class:`MaskingInterruptedError`.  Crucially, that raise happens BEFORE
-    ``wb.save(output_path)`` runs, so no partial masked file is written.
+    :class:`MaskingInterruptedError` BEFORE returning, so the caller never
+    gets a half-masked workbook.
 
-    Returns statistics and the detected-entity detail lists (for
-    persistence / the future type sidebar):
+    Returns ``(masked_workbook, stats_dict)`` where the workbook is ready to
+    be saved and ``stats_dict`` contains:
     ``{"text_entities_count", "image_entities_count", "images_masked_count",
     "text_entities", "image_entities"}``.
     """
@@ -1407,11 +1426,10 @@ def mask_xlsx_file(
 
     settings = load_xlsx_segment_settings()
     if not settings.global_enable:
-        # Masking is globally disabled — just copy the workbook through
-        # so the user still gets a file with the same content.
-        wb.save(output_path)
-        logger.info("Xlsx masking disabled; copied %s -> %s unchanged", file_path, output_path)
-        return {
+        # Masking is globally disabled — just pass the workbook through
+        # unchanged so the caller can still save it.
+        logger.info("Xlsx masking disabled; returning unchanged workbook for %s", file_path)
+        return wb, {
             "text_entities_count": 0,
             "image_entities_count": 0,
             "images_masked_count": 0,
@@ -1430,17 +1448,15 @@ def mask_xlsx_file(
         should_stop_cb=should_stop_cb,
     )
 
-    wb.save(output_path)
-
+    # NOTE: no wb.save() here — caller writes the file after DB bookkeeping.
     logger.info(
-        "Masked xlsx %s -> %s (text_entities=%d, image_entities=%d, images_masked=%d)",
+        "Masked xlsx in memory %s (text_entities=%d, image_entities=%d, images_masked=%d)",
         file_path,
-        output_path,
         len(text_entity_details),
         len(image_entity_details),
         images_masked,
     )
-    return {
+    return wb, {
         "text_entities_count": len(text_entity_details),
         "image_entities_count": len(image_entity_details),
         "images_masked_count": images_masked,

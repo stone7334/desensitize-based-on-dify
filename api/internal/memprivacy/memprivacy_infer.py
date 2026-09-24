@@ -81,7 +81,9 @@ from graphon.model_runtime.entities.model_entities import ModelType
 from graphon.model_runtime.errors.invoke import (
     InvokeAuthorizationError,
     InvokeError,
+    InvokeServerUnavailableError,
 )
+from internal.masking_common import ModelUnavailableError
 
 _logger = logging.getLogger(__name__)
 
@@ -565,7 +567,21 @@ def memprivacy_predict(
                 token_metadata["time_to_first_token"],
                 token_metadata["time_to_generate"],
             )
-    except (InvokeAuthorizationError, InvokeError) as e:
+    except (InvokeAuthorizationError, InvokeServerUnavailableError) as e:
+        # Environment-level failure (backend down / credentials invalid):
+        # convert to the masking-layer fatal error so maskers and the task
+        # loop can distinguish it from per-segment failures and abort
+        # instead of silently producing a zero-entity "masked" copy.
+        _logger.exception(
+            "MemPrivacy model unavailable (mode=%s, model=%s, error_type=%s)",
+            mode,
+            model_name,
+            type(e).__name__,
+        )
+        raise ModelUnavailableError(
+            f"检测模型服务不可用（{model_name}），请确认 Ollama 已启动且模型已加载"
+        ) from e
+    except InvokeError as e:
         _logger.exception(
             "MemPrivacy model invocation failed (mode=%s, model=%s, error_type=%s)",
             mode,

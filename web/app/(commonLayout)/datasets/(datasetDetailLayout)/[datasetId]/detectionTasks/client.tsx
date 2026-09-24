@@ -772,7 +772,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         label: t('sensitiveDetection.statusDetecting', { ns: 'datasetDocuments' }),
       },
       pending: {
-        icon: 'i-ri-file-search-line text-text-tertiary',
+        icon: 'i-ri-time-line text-text-tertiary',
         text: 'text-text-tertiary',
         label: t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' }),
       },

@@ -31,7 +31,7 @@ from celery.exceptions import Retry
 from sqlalchemy import func, select
 
 from extensions.ext_database import db
-from internal.masking_common import MaskingInterruptedError
+from internal.masking_common import MaskingInterruptedError, ModelUnavailableError
 from libs.datetime_utils import beijing_now
 from models.dataset import Dataset
 from models.doc_masking_task import (
@@ -304,18 +304,24 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 db.session.rollback()
                 return False
 
+        output_path = None
         try:
             build_path, mask_file = _masker_for(task_file.file_name)
             output_path = build_path(task_file.file_path)
-            stats = mask_file(
+            # mask_file no longer writes to disk — it returns (masked_obj, stats_dict).
+            # We save AFTER the mask succeeds, inside the same try block as
+            # the DB update below, so a DB write failure cannot leave a
+            # partially-successful mask as an orphaned file on disk.
+            masked_obj, stats = mask_file(
                 file_path=task_file.file_path,
-                output_path=output_path,
                 tenant_id=tenant_id,
                 mode=mode,
                 scope_ctx=scope_ctx,
                 progress_cb=report_paragraph_progress,
                 should_stop_cb=should_stop,
             )
+            masked_obj.save(output_path)
+
             output_name = output_path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
             db.session.execute(
                 DocMaskingTaskFile.__table__.update()
@@ -339,10 +345,11 @@ def _run_doc_masking_task_impl(self, task_id: str):
             )
             total_updated += 1
         except MaskingInterruptedError:
-            # Masker was asked to stop mid-file.  No partial output file
-            # was written (MaskingInterruptedError raises BEFORE save()), so we
-            # just mark the current file as INTERRUPTED, set the task
-            # status accordingly, and bail out of the while loop.
+            # Masker was asked to stop mid-file.  No partial masked object
+            # is returned (MaskingInterruptedError is raised BEFORE
+            # mask_file() returns), so nothing was saved to disk.  Mark the
+            # current file as INTERRUPTED, set the task status accordingly,
+            # and bail out of the while loop.
             logger.info("Doc masking task %s interrupted mid-file %s", task_id, task_file.file_name)
             db.session.execute(
                 DocMaskingTaskFile.__table__.update()
@@ -365,8 +372,55 @@ def _run_doc_masking_task_impl(self, task_id: str):
             )
             db.session.commit()
             return
+        except ModelUnavailableError as e:
+            # Detection backend unreachable (e.g. Ollama down).  Without this
+            # branch the masker's per-cell degradation would silently produce
+            # a masked copy with ZERO detected entities — a fake "already
+            # masked" file.  Mark the file FAILED, fail the task and leave
+            # the remaining files PENDING so the task can be re-run once the
+            # backend is back.
+            logger.exception(
+                "Doc masking task %s aborted: detection model unavailable",
+                task_id,
+            )
+            db.session.execute(
+                DocMaskingTaskFile.__table__.update()
+                .where(DocMaskingTaskFile.id == task_file.id)
+                .values(
+                    status=DocMaskingTaskFileStatus.FAILED,
+                    error_message=str(e),
+                    completed_at=beijing_now(),
+                )
+            )
+            db.session.execute(
+                DocMaskingTask.__table__.update()
+                .where(DocMaskingTask.id == task_id)
+                .values(
+                    status=DocMaskingTaskStatus.FAILED,
+                    completed_files=total_updated,
+                    failed_files=total_failed + 1,
+                    completed_at=beijing_now(),
+                )
+            )
+            db.session.commit()
+            return
         except Exception as e:
             logger.exception("Failed to mask file: %s", task_file.file_name)
+            # Clean up any orphan masked copy that may have been written if
+            # save() succeeded but the subsequent DB update raised — this
+            # path cannot happen with the old design where save() lived
+            # inside masker() before DB bookkeeping, but the new split
+            # (save → DB update) makes the window possible.
+            try:
+                if output_path and os.path.exists(output_path):
+                    os.remove(output_path)
+                    logger.warning(
+                        "Removed orphan masked file %s after failure", output_path
+                    )
+            except OSError:
+                logger.exception(
+                    "Failed to clean up orphan masked file %s", output_path
+                )
             db.session.execute(
                 DocMaskingTaskFile.__table__.update()
                 .where(DocMaskingTaskFile.id == task_file.id)

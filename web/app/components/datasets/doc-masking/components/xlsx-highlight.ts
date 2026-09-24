@@ -26,17 +26,14 @@ function listSheetFiles(entries: XlsxEntries): string[] {
 }
 
 /**
- * Univer-canvas geometry / highlight helpers for the xlsx masking compare
- * view.
+ * Univer-canvas geometry helpers for the xlsx masking compare view.
  *
  * Univer renders the spreadsheet grid on a <canvas>, so sensitive entities
- * cannot be wrapped as DOM spans the way docx-preview allows.  Instead a
- * single overlay layer is stacked above each Univer instance: one
- * absolutely-positioned div per entity cell, placed in the skeleton's
- * DOCUMENT coordinate space inside an inner wrapper whose CSS transform
- * applies the shared ``translate + scale`` that maps skeleton coords to
- * screen coords.  Scrolling / zooming therefore only rewrites ONE transform
- * string per animation frame — the per-entity children never move.
+ * cannot be wrapped as DOM spans the way docx-preview allows.  Entity
+ * highlights are therefore baked into the WORKBOOK DATA before creation:
+ * ``applyEntityCellFills`` paints every entity cell's background with the
+ * type colour (solid pastel, pre-blended with white), so the grid itself
+ * renders the highlight — no overlay layer, no per-frame sync.
  *
  * Coordinate mapping (validated in the earlier PoC against Univer's own
  * attachPopup anchor, ≤1px error):
@@ -45,12 +42,8 @@ function listSheetFiles(entries: XlsxEntries): string[] {
  *
  * ``FRange.getCellRect()`` already includes the row/column header offsets
  * (rowHeaderWidthAndMarginLeft / columnHeaderHeightAndMarginTop), so they
- * must NOT be added again here.
- *
- * Entity overlays are filtered by the active sheet index and viewport
- * culled: off-screen divs stay in the DOM (cheap, they are absolutely
- * positioned out of flow) but get ``display:none`` so large workbooks keep
- * painting cheaply.
+ * must NOT be added again here.  It still backs ``getCellRectInHost`` and
+ * the sidebar jump pulse (``pulseXlsxCell``).
  */
 
 // ---------------------------------------------------------------------------
@@ -64,11 +57,25 @@ export type XlsxSkeletonLike = {
   scrollY: number
   scaleX: number
   scaleY: number
+  /**
+   * Cumulative row heights in skeleton px: [h(row0), h(row0)+h(row1), …].
+   * Backs the frozen-scroll pixel correction (Univer scroll math counts
+   * rows, but the frozen panel overlaps rows by their actual PIXEL height).
+   */
+  rowHeightAccumulation?: number[]
 }
 
 export type XlsxRangeLike = {
   /** Skeleton document coordinates (headers included, pre-scroll/scale). */
   getCellRect: () => DOMRect
+}
+
+/** Worksheet freeze state (mirror of Univer's IFreeze). */
+export type XlsxFreezeLike = {
+  /** First non-frozen row index; frozen rows are 0 … ySplit-1. */
+  ySplit?: number
+  /** First non-frozen column index. */
+  xSplit?: number
 }
 
 export type XlsxSheetLike = {
@@ -79,6 +86,7 @@ export type XlsxSheetLike = {
   getMaxColumns: () => number
   getRange: (row: number, column: number) => XlsxRangeLike
   getSkeleton: () => XlsxSkeletonLike | null | undefined
+  getFreeze?: () => XlsxFreezeLike | null | undefined
   scrollToCell: (row: number, column: number, duration?: number) => unknown
 }
 
@@ -95,39 +103,132 @@ export type XlsxCellLocation = {
   col: number
 }
 
-/** One persistent cell highlight shared by the original / masked panels. */
-export type XlsxOverlayEntity = {
+/**
+ * One entity-highlighted cell, shared by the original / masked panels.
+ * Masking rewrites cell values in place so every entity keeps the same
+ * sheet/row/col on both sides; the highlight itself is baked into the
+ * workbook cell background (``applyEntityCellFills``) instead of an overlay.
+ */
+export type XlsxEntityCell = {
   uid: string
   sheetIndex: number
   row: number
   col: number
-  /** Opaque border / connecting-line colour (hex or rgb()). */
+  /** Border / connecting-line colour (hex). */
   color: string
-  /** Translucent cell fill (rgba()). */
+  /** Solid pastel cell background (hex, pre-blended with white). */
   fill: string
+}
+
+/** Minimal cell surface needed to rewrite a style id (Univer ICellData.s). */
+type FillCellData = { s?: string | number | Record<string, unknown> }
+
+/**
+ * Bake entity highlights into workbook cell backgrounds BEFORE the workbook
+ * is created: every entity cell's style gets ``bg = { rgb: fill }``, merged
+ * with whatever style the cell already carries (font / alignment preserved).
+ *
+ * - Cells beyond the render truncation (pruned by ``clampWorkbookRows``) are
+ *   skipped — they are not rendered anyway.
+ * - Entity cells inside a merged range tint the WHOLE range, since Univer
+ *   paints each underlying cell with its own background.
+ * - Mutates ``workbookData`` in place.
+ */
+export function applyEntityCellFills(
+  workbookData: ImportedWorkbookData,
+  cells: XlsxEntityCell[],
+): void {
+  if (!cells.length || !workbookData.sheets)
+    return
+  const sheetList = Array.isArray(workbookData.sheets) ? workbookData.sheets : Object.values(workbookData.sheets)
+  // Univer 0.25: styles are a string-keyed map and ICellData.s carries the id.
+  const styles = (workbookData.styles ??= {}) as Record<string, Record<string, unknown> | null>
+  let nextStyleId = 0
+  const allocateStyleId = (): string => {
+    while (styles[String(nextStyleId)] !== undefined)
+      nextStyleId++
+    return String(nextStyleId++)
+  }
+
+  for (const cell of cells) {
+    const sheet = sheetList[cell.sheetIndex] as ImportedSheetData | undefined
+    if (!sheet)
+      continue
+    const cellData = sheet.cellData as PrimitiveMatrix<FillCellData> | undefined
+    const row = cellData?.[cell.row]
+    if (!row)
+      continue
+    const anchor = row[cell.col]
+    if (!anchor || typeof anchor !== 'object')
+      continue
+
+    // A merged range expands one entity cell to every cell it covers.
+    const merge = sheet.mergeData?.find(m =>
+      cell.row >= m.startRow && cell.row <= m.endRow
+      && cell.col >= m.startColumn && cell.col <= m.endColumn)
+    const targets: Array<{ r: number, c: number }> = []
+    if (merge) {
+      for (let r = merge.startRow; r <= merge.endRow; r++) {
+        for (let c = merge.startColumn; c <= merge.endColumn; c++)
+          targets.push({ r, c })
+      }
+    }
+    else {
+      targets.push({ r: cell.row, c: cell.col })
+    }
+
+    for (const { r, c } of targets) {
+      const target = cellData?.[r]?.[c]
+      if (!target || typeof target !== 'object')
+        continue
+      // Preserve the existing style (id reference or inline object) and
+      // register a merged copy carrying the entity background.
+      const baseStyle: Record<string, unknown>
+        = target.s == null
+          ? {}
+          : typeof target.s === 'object'
+            ? { ...target.s }
+            : { ...(styles[String(target.s)] ?? {}) }
+      const styleId = allocateStyleId()
+      styles[styleId] = { ...baseStyle, bg: { rgb: cell.fill } }
+      target.s = styleId
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Colour helpers
 // ---------------------------------------------------------------------------
 
-/** Convert a #rgb / #rrggbb hex colour to an rgba() string. */
-export function hexToRgba(color: string | null | undefined, alpha: number): string | null {
-  if (!color)
+/** Convert a #rgb / #rrggbb hex colour to an rgb() tuple; null on parse failure. */
+function hexToRgbTuple(color: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color.trim())
+  if (!m)
     return null
-  const trimmed = color.trim()
-  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(trimmed)
-  if (!m) {
-    // Already an rgb()/rgba()/named colour — leave untouched.
-    return trimmed
-  }
   let hex = m[1]!
   if (hex.length === 3)
     hex = hex.split('').map(ch => ch + ch).join('')
-  const r = Number.parseInt(hex.slice(0, 2), 16)
-  const g = Number.parseInt(hex.slice(2, 4), 16)
-  const b = Number.parseInt(hex.slice(4, 6), 16)
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+  return [
+    Number.parseInt(hex.slice(0, 2), 16),
+    Number.parseInt(hex.slice(2, 4), 16),
+    Number.parseInt(hex.slice(4, 6), 16),
+  ]
+}
+
+/**
+ * Blend a hex colour with white — the solid-hex equivalent of drawing that
+ * colour at ``ratio`` alpha over a white surface.  Used for entity cell
+ * fills: Univer's ``bg.rgb`` expects a hex string (no rgba), so the old
+ * translucent overlay look (16% colour over white) is baked into a solid
+ * pastel value instead.
+ */
+export function blendWithWhite(color: string, ratio: number): string {
+  const rgb = hexToRgbTuple(color)
+  if (!rgb)
+    return '#ffffff'
+  const channel = (c: number) => Math.round(255 * (1 - ratio) + c * ratio)
+  const [r, g, b] = rgb.map(channel) as [number, number, number]
+  return `#${[r, g, b].map(c => c.toString(16).padStart(2, '0')).join('')}`
 }
 
 // ---------------------------------------------------------------------------
@@ -148,6 +249,13 @@ type ImportedSheetData = {
 type ImportedWorkbookData = {
   id?: string
   sheets?: ImportedSheetData[] | Record<string, ImportedSheetData>
+  /**
+   * Loose mirror of Univer's ``Record<string, Nullable<IStyleData>>``.
+   * Declared with an ``unknown`` value type because Univer's ``IStyleData``
+   * is an interface (no implicit index signature) and would otherwise not
+   * be assignable to ``Record<string, Record<string, unknown>>``.
+   */
+  styles?: { [key: string]: unknown }
 }
 
 /**
@@ -908,202 +1016,81 @@ export function getCellRectInHost(
 }
 
 // ---------------------------------------------------------------------------
-// Persistent highlight layer (one instance per Univer panel)
-// ---------------------------------------------------------------------------
-
-const CULL_MARGIN_PX = 100
-/** Same-cell duplicate rings, inset in skeleton units (rebuilt on zoom). */
-const DUP_INSET_SCREEN_PX = 2.5
-const DUP_BORDER_SCREEN_PX = 1.5
-const MAX_DUP_RINGS = 6
-
-type ChildRecord = {
-  el: HTMLDivElement
-  sheetIndex: number
-  row: number
-  col: number
-  dupIndex: number
-  color: string
-  fill: string
-  /** Skeleton-coordinate box, resolved lazily against the active sheet. */
-  box: { x: number, y: number, w: number, h: number } | null
-}
-
-export class XlsxHighlightLayer {
-  private readonly root: HTMLDivElement
-  private readonly inner: HTMLDivElement
-  private entities: XlsxOverlayEntity[] = []
-  private children: ChildRecord[] = []
-  private workbook: XlsxWorkbookLike | null = null
-  private rafId = 0
-  private running = false
-  private lastScale = 1
-  private lastSignature = ''
-  private readonly host: HTMLElement
-
-  constructor(host: HTMLElement) {
-    this.host = host
-    this.root = document.createElement('div')
-    this.root.setAttribute('data-xlsx-highlight-root', '')
-    this.root.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:20;'
-    this.inner = document.createElement('div')
-    this.inner.style.cssText = 'position:absolute;top:0;left:0;transform-origin:0 0;will-change:transform;'
-    this.root.appendChild(this.inner)
-    this.host.appendChild(this.root)
-  }
-
-  attach(workbook: XlsxWorkbookLike) {
-    this.workbook = workbook
-    this.lastSignature = ''
-    this.start()
-  }
-
-  setEntities(entities: XlsxOverlayEntity[]) {
-    this.entities = entities
-    this.buildChildren()
-    this.lastSignature = ''
-  }
-
-  private buildChildren() {
-    this.inner.innerHTML = ''
-    this.children = []
-    // Duplicate counters per (sheet,row,col): entities sharing one cell get
-    // nested rings so every type colour stays distinguishable.
-    const cellCounts = new Map<string, number>()
-    for (const ent of this.entities) {
-      const key = `${ent.sheetIndex}:${ent.row}:${ent.col}`
-      const dupIndex = cellCounts.get(key) ?? 0
-      cellCounts.set(key, dupIndex + 1)
-      if (dupIndex >= MAX_DUP_RINGS)
-        continue
-      const el = document.createElement('div')
-      el.dataset.uid = ent.uid
-      el.style.cssText = 'position:absolute;box-sizing:border-box;border-style:solid;pointer-events:none;display:none;'
-      el.style.borderColor = ent.color
-      el.style.backgroundColor = ent.fill
-      this.inner.appendChild(el)
-      this.children.push({
-        el,
-        sheetIndex: ent.sheetIndex,
-        row: ent.row,
-        col: ent.col,
-        dupIndex,
-        color: ent.color,
-        fill: ent.fill,
-        box: null,
-      })
-    }
-  }
-
-  start() {
-    if (this.running)
-      return
-    this.running = true
-    const loop = () => {
-      if (!this.running)
-        return
-      this.frame()
-      this.rafId = requestAnimationFrame(loop)
-    }
-    this.rafId = requestAnimationFrame(loop)
-  }
-
-  stop() {
-    this.running = false
-    cancelAnimationFrame(this.rafId)
-  }
-
-  destroy() {
-    this.stop()
-    this.root.remove()
-  }
-
-  private frame() {
-    const workbook = this.workbook
-    if (!workbook || this.children.length === 0)
-      return
-    const active = workbook.getActiveSheet()
-    const activeIndex = getSheetIndex(workbook, active.getSheetId())
-    const skeleton = active.getSkeleton()
-    const canvas = findMainCanvas(this.host)
-    if (!skeleton || !canvas)
-      return
-    const scale = skeleton.scaleX || 1
-    const signature = `${activeIndex}|${skeleton.scrollX.toFixed(2)}|${skeleton.scrollY.toFixed(2)}|${skeleton.scaleX.toFixed(4)}|${skeleton.scaleY.toFixed(4)}`
-    if (signature === this.lastSignature)
-      return
-    const scaleChanged = scale !== this.lastScale
-    this.lastScale = scale
-    this.lastSignature = signature
-
-    const hr = this.host.getBoundingClientRect()
-    const cr = canvas.getBoundingClientRect()
-    // Maps skeleton coords (inner-space px) to host-space px.
-    const tx = cr.left - hr.left - skeleton.scrollX * skeleton.scaleX
-    const ty = cr.top - hr.top - skeleton.scrollY * skeleton.scaleY
-    this.inner.style.transform = `translate(${tx}px, ${ty}px) scale(${skeleton.scaleX}, ${skeleton.scaleY})`
-
-    // Cull window in HOST-space px (main canvas box).
-    const viewLeft = cr.left - hr.left - CULL_MARGIN_PX
-    const viewTop = cr.top - hr.top - CULL_MARGIN_PX
-    const viewRight = cr.right - hr.left + CULL_MARGIN_PX
-    const viewBottom = cr.bottom - hr.top + CULL_MARGIN_PX
-
-    const inset = DUP_INSET_SCREEN_PX / scale
-    const border = DUP_BORDER_SCREEN_PX / scale
-    for (const child of this.children) {
-      if (child.sheetIndex !== activeIndex) {
-        if (child.el.style.display !== 'none')
-          child.el.style.display = 'none'
-        continue
-      }
-      if (scaleChanged || !child.box) {
-        try {
-          if (child.row < active.getMaxRows() && child.col < active.getMaxColumns()) {
-            const rect = active.getRange(child.row, child.col).getCellRect()
-            if (rect.width > 0 && rect.height > 0) {
-              child.box = { x: rect.x, y: rect.y, w: rect.width, h: rect.height }
-            }
-          }
-        }
-        catch {
-          // Skeleton not ready for this range this frame — retry later.
-        }
-      }
-      const box = child.box
-      if (!box) {
-        child.el.style.display = 'none'
-        continue
-      }
-      const x = box.x + inset * child.dupIndex
-      const y = box.y + inset * child.dupIndex
-      const w = Math.max(1, box.w - inset * 2 * child.dupIndex)
-      const h = Math.max(1, box.h - inset * 2 * child.dupIndex)
-      // Host-space position for viewport culling.
-      const screenX = tx + x * skeleton.scaleX
-      const screenY = ty + y * skeleton.scaleY
-      const screenW = w * skeleton.scaleX
-      const screenH = h * skeleton.scaleY
-      const inView = screenX + screenW > viewLeft
-        && screenX < viewRight
-        && screenY + screenH > viewTop
-        && screenY < viewBottom
-      child.el.style.display = inView ? 'block' : 'none'
-      child.el.style.left = `${x}px`
-      child.el.style.top = `${y}px`
-      child.el.style.width = `${w}px`
-      child.el.style.height = `${h}px`
-      child.el.style.borderWidth = `${border}px`
-      child.el.style.borderRadius = `${3 / scale}px`
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Jump pulse (sidebar click) — host-space box following canvas scroll
 // ---------------------------------------------------------------------------
 
 const PULSE_DURATION_MS = 2500
+const SCROLL_DURATION_MS = 200
+
+/**
+ * Compute the row to pass to ``sheet.scrollToCell`` so the target row ends
+ * up BELOW the (pixel-height) frozen panel, with one extra row of breathing
+ * room — instead of Univer's default ``targetRow - ySplit`` math, which
+ * counts rows and breaks whenever frozen rows have non-uniform heights.
+ *
+ * Why an adjusted INPUT works: Univer's facade scrollToCell subtracts
+ * ``freeze.ySplit`` from the row argument to derive ``sheetViewStartRow``.
+ * So passing ``s + ySplit`` makes the actual start row ``s``, which we
+ * derive here from real cumulative row heights.
+ *
+ * Geometry (skeleton px, pre-scale): with start row ``s`` the viewport
+ * scroll offset is ``acc[s-1]`` (0 for s=0), so the target row's top edge
+ * sits at ``targetTop - offset(s)`` relative to the grid.  It clears the
+ * frozen panel when that is >= frozenHeight + margin.  We pick the LARGEST
+ * ``s`` satisfying the inequality (scroll just enough, no more).
+ *
+ * Returns the original target row when correction is unavailable
+ * (no freeze / no height data / target itself frozen) — old behaviour.
+ */
+function frozenSafeScrollRow(sheet: XlsxSheetLike, targetRow: number): number {
+  const freeze = sheet.getFreeze?.()
+  const ySplit = freeze?.ySplit ?? 0
+  if (ySplit <= 0)
+    return targetRow
+  // Target lives inside the frozen panel — scrolling cannot reveal it.
+  if (targetRow < ySplit)
+    return targetRow
+  const acc = sheet.getSkeleton()?.rowHeightAccumulation
+  if (!acc || acc.length === 0)
+    return targetRow
+
+  const rowTop = (r: number): number => (r > 0 ? acc[r - 1] ?? Number.NaN : 0)
+  const frozenHeight = rowTop(ySplit)
+  const targetTop = rowTop(targetRow)
+  if (!Number.isFinite(frozenHeight) || !Number.isFinite(targetTop))
+    return targetRow
+
+  // One row of margin below the frozen line: prefer the first scrollable
+  // row's height (a "normal" row), else the target row's height.
+  const rowHeight = (r: number): number => {
+    const top = rowTop(r)
+    const bottom = acc[r] ?? Number.NaN
+    return Number.isFinite(top) && Number.isFinite(bottom) ? bottom - top : Number.NaN
+  }
+  let margin = rowHeight(ySplit)
+  if (!Number.isFinite(margin) || margin <= 0)
+    margin = rowHeight(targetRow)
+  if (!Number.isFinite(margin) || margin <= 0)
+    margin = 0
+
+  // offset(s) = cumulative height scrolled away; must be <= limit.
+  const limit = targetTop - frozenHeight - margin
+  if (limit < 0)
+    return ySplit // best effort: s=0 — target flushes against the panel edge.
+  // Largest s with offset(s) <= limit.  For s>=1 offset(s)=acc[s-1], so
+  // binary-search the cumulative array for the last value <= limit.
+  let lo = 0
+  let hi = Math.min(acc.length, sheet.getMaxRows())
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if ((acc[mid - 1] ?? Number.POSITIVE_INFINITY) <= limit)
+      lo = mid
+    else
+      hi = mid - 1
+  }
+  const startRow = lo // s: lo counts rows, acc[lo-1] is its offset.
+  return startRow + ySplit
+}
 
 /**
  * Activate (if needed) and scroll to a cell, then flash a pulse ring over
@@ -1125,7 +1112,9 @@ export function pulseXlsxCell(
   if (loc.row >= sheet.getMaxRows() || loc.col >= sheet.getMaxColumns())
     return
   try {
-    sheet.scrollToCell(loc.row, loc.col, 200)
+    // Pixel-corrected row: clears the frozen panel (non-uniform frozen row
+    // heights) plus one row of margin.  Column is passed unchanged.
+    sheet.scrollToCell(frozenSafeScrollRow(sheet, loc.row), loc.col, SCROLL_DURATION_MS)
   }
   catch {
     // Scroll animation unsupported mid-render — the pulse alone is enough.

@@ -48,7 +48,7 @@ const fileStatusIcon = (status: string, t: TFunction) => {
     default:
       return (
         <span
-          className="i-ri-file-shield-2-line size-4 text-text-tertiary"
+          className="i-ri-time-line size-4 text-text-tertiary"
           title={t('docMasking.pendingFile', { ns: 'datasetDocuments' })}
         />
       )

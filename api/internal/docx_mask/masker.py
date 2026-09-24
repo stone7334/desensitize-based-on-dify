@@ -41,7 +41,7 @@ from internal.image_mask.burn_in import (
     load_mask_char_rules,
     parse_mask_char_rule,
 )
-from internal.masking_common import MaskingInterruptedError
+from internal.masking_common import MaskingInterruptedError, ModelUnavailableError
 from internal.qwen_vl.qwen_vl_infer import detect_image_sensitive_entities
 from internal.raner_local.raner_infer import get_all_sensitive_info
 from libs.datetime_utils import beijing_now
@@ -508,6 +508,8 @@ def _process_image_part(
     image_url = str(part.partname)
     try:
         entities = _detect_image_entities(part.blob, image_url, engine or "vl", mode, tenant_id)
+    except ModelUnavailableError:
+        raise  # Backend down — abort the file (task aborts too).
     except Exception:
         logger.exception("Image detection failed for %s, image left unchanged", image_url)
         return [], False
@@ -627,6 +629,8 @@ def mask_document(
         if _paragraph_has_text(para):
             try:
                 entities = _mask_paragraph(para, mode, tenant_id, scope_ctx, char_rules)
+            except ModelUnavailableError:
+                raise  # Backend down — abort the file (task aborts too).
             except Exception:
                 logger.exception("Failed to mask paragraph, skipping it")
                 entities = []
@@ -700,17 +704,20 @@ def build_masked_output_path(file_path: str) -> str:
 
 def mask_docx_file(
     file_path: str,
-    output_path: str,
     tenant_id: str,
     mode: str,
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
-) -> dict:
-    """Mask one docx file into a new copy next to the original.
+) -> tuple:
+    """Mask one docx file **in memory**. Does NOT write to disk — the caller
+    is responsible for ``doc.save(output_path)`` once DB state has been
+    prepared, so file write and DB commit stay in the same transactional
+    boundary (if DB update fails after mask succeeds, no orphan masked file
+    is left on disk).
 
-    Never modifies ``file_path``.  Raises :class:`MaskingInterruptedError` when
-    ``should_stop_cb`` reports the task was halted mid-mask.  All other
+    Never modifies ``file_path``.  Raises :class:`MaskingInterruptedError`
+    when ``should_stop_cb`` reports the task was halted mid-mask.  All other
     per-paragraph / per-image failures are logged and skipped.
 
     ``progress_cb(processed, total)`` (optional) reports progress in
@@ -721,16 +728,16 @@ def mask_docx_file(
 
     ``should_stop_cb()`` (optional) is polled before every paragraph
     iteration and every orphan image.  When it returns True the function
-    raises :class:`MaskingInterruptedError` BEFORE ``doc.save()`` runs, so no
-    partial masked file is written.
+    raises :class:`MaskingInterruptedError` BEFORE returning, so the caller
+    never gets a half-masked document.
 
     Text detection and image detection/burning for a paragraph happen in
     the same loop iteration, so a tick is emitted only when that
     paragraph's real work is finished — image-only documents no longer
     jump straight to full at the start.
 
-    Returns statistics and the detected-entity detail lists (for
-    persistence / the future type sidebar):
+    Returns ``(masked_document, stats_dict)`` where the document is ready
+    to be saved and ``stats_dict`` contains:
     ``{"text_entities_count", "image_entities_count", "images_masked_count",
     "text_entities", "image_entities"}``.
     """
@@ -742,17 +749,15 @@ def mask_docx_file(
         should_stop_cb=should_stop_cb,
     )
 
-    doc.save(output_path)
-
+    # NOTE: no doc.save() here — caller writes the file after DB bookkeeping.
     logger.info(
-        "Masked docx %s -> %s (text_entities=%d, image_entities=%d, images_masked=%d)",
+        "Masked docx in memory %s (text_entities=%d, image_entities=%d, images_masked=%d)",
         file_path,
-        output_path,
         len(text_entity_details),
         len(image_entity_details),
         images_masked,
     )
-    return {
+    return doc, {
         "text_entities_count": len(text_entity_details),
         "image_entities_count": len(image_entity_details),
         "images_masked_count": images_masked,

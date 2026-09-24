@@ -1,7 +1,7 @@
 'use client'
 import type { FC, RefObject } from 'react'
 import type { UnifiedEntity } from './masking-entity-sidebar'
-import type { XlsxCellLocation, XlsxOverlayEntity, XlsxWorkbookLike } from './xlsx-highlight'
+import type { XlsxCellLocation, XlsxEntityCell, XlsxWorkbookLike } from './xlsx-highlight'
 import type { MaskedImageEntity, MaskedTextEntity } from '@/service/knowledge/doc-masking-tasks'
 import { useQuery } from '@tanstack/react-query'
 import { LocaleType } from '@univerjs/core'
@@ -22,7 +22,7 @@ import { getMaskedFileByOriginalPath, getMaskedTaskFileEntities } from '@/servic
 import { fetchXlsxRowRenderLimit } from '@/service/knowledge/ner'
 import { fetchLocalDocxArrayBuffer } from '@/service/knowledge/sensitive-detection'
 import MaskingEntitySidebar from './masking-entity-sidebar'
-import { clampWorkbookRows, fixColumnWidthUnits, fixFloatingImageAnchors, fixRichTextBodyFormat, fixRowHeightUnits, getCellRectInHost, getSheetIndex, hexToRgba, pulseXlsxCell, reshapeSheetDrawingResource, XlsxHighlightLayer } from './xlsx-highlight'
+import { applyEntityCellFills, blendWithWhite, clampWorkbookRows, fixColumnWidthUnits, fixFloatingImageAnchors, fixRichTextBodyFormat, fixRowHeightUnits, getCellRectInHost, getSheetIndex, pulseXlsxCell, reshapeSheetDrawingResource } from './xlsx-highlight'
 import '@univerjs/preset-sheets-core/lib/index.css'
 import '@univerjs/preset-sheets-drawing/lib/index.css'
 
@@ -165,7 +165,12 @@ type XlsxUniverPreviewProps = {
   path: string
   rowLimit: number
   errorText: string
-  entities: XlsxOverlayEntity[]
+  /**
+   * True once the entity query settled (success OR error) — the workbook
+   *  build bakes entity cell fills, so it must wait for the final list.
+   */
+  entitiesReady: boolean
+  entities: XlsxEntityCell[]
   onActiveSheetChange: (sheetIndex: number) => void
   onReadyChange: (ready: boolean) => void
   /** React 19 style callback ref: receives the imperative handle on mount, null on unmount. */
@@ -175,16 +180,17 @@ type XlsxUniverPreviewProps = {
 const fileNameOf = (path: string) => path.split(/[\\/]/).pop() || path
 
 /**
- * One side of the xlsx compare view: a chrome-less Univer workbook with the
- * entity highlight layer stacked above its canvas.  Two instances run
- * independently (original / masked); sheet switching and cell jumps are
- * coordinated by the parent through the imperative handle.
+ * One side of the xlsx compare view: a chrome-less Univer workbook whose
+ * entity cells carry a baked-in background fill (see applyEntityCellFills).
+ * Two instances run independently (original / masked); sheet switching and
+ * cell jumps are coordinated by the parent through the imperative handle.
  */
 const XlsxUniverPreview = ({
   datasetId,
   path,
   rowLimit,
   errorText,
+  entitiesReady,
   entities,
   onActiveSheetChange,
   onReadyChange,
@@ -194,7 +200,6 @@ const XlsxUniverPreview = ({
   const [containerId] = useState(() => `univer-xlsx-${Math.random().toString(36).slice(2)}`)
   const [failed, setFailed] = useState(false)
   const workbookRef = useRef<XlsxWorkbookLike | null>(null)
-  const layerRef = useRef<XlsxHighlightLayer | null>(null)
   // Per-sheet floating-image anchor cells, indexed by backend image_index.
   const imageAnchorsRef = useRef<XlsxImageAnchorMap>(new Map())
   // Latest-prop refs so the one-time init effect always reads current values.
@@ -207,6 +212,10 @@ const XlsxUniverPreview = ({
   const { i18n } = useTranslation()
 
   useEffect(() => {
+    // The workbook build bakes entity cell fills into the workbook data, so
+    // it must not start before the entity query has settled.
+    if (!entitiesReady)
+      return
     let disposed = false
     let disposeUniver: (() => void) | null = null
     let controller: AbortController | null = null
@@ -241,6 +250,10 @@ const XlsxUniverPreview = ({
         // 缺 body 层导致 Univer 读不到 textRuns,回退到单元格级样式,丢失 per-run 字体。
         fixRichTextBodyFormat(workbookData)
         clampWorkbookRows(workbookData, rowLimit)
+        // Bake entity highlights into cell backgrounds BEFORE workbook
+        // creation: entity cells get the type colour as their real cell
+        // fill (merged with existing styles), on both compare panels.
+        applyEntityCellFills(workbookData, entitiesRef.current)
         // univer-file-import 用写死的 73px 列宽 / 24px 行高把锚点小数换算成
         // 像素,与实际导入网格不一致,会导致浮动图片位置偏移、双锚点图片尺寸
         // 偏差。依据 xlsx 原始 EMU 锚点 + 实际网格几何重算图片 position/size。
@@ -288,8 +301,6 @@ const XlsxUniverPreview = ({
           workbook,
         )
 
-        const host = hostRef.current
-
         // Report user-driven (and programmatic) sheet tab changes so the
         // parent can force the other panel onto the same sheet.
         const disposable = univerAPI.addEvent(
@@ -303,18 +314,9 @@ const XlsxUniverPreview = ({
           },
         )
 
-        if (host) {
-          const layer = new XlsxHighlightLayer(host)
-          layer.attach(workbook)
-          layer.setEntities(entitiesRef.current)
-          layerRef.current = layer
-        }
-
         const unitId = workbookData.id
         disposeUniver = () => {
           disposable.dispose()
-          layerRef.current?.destroy()
-          layerRef.current = null
           if (unitId != null)
             univerAPI.disposeUnit(unitId)
         }
@@ -336,12 +338,8 @@ const XlsxUniverPreview = ({
     }
     // rowLimit intentionally included: a changed setting rebuilds the
     // workbook with the new truncation; locale switches rebuild too.
-  }, [datasetId, path, rowLimit, i18n.language, containerId])
-
-  // Persistent highlight set changes (entities arrive after the workbook).
-  useEffect(() => {
-    layerRef.current?.setEntities(entities)
-  }, [entities])
+    // entitiesReady gates the build (fills need the final entity list).
+  }, [datasetId, path, rowLimit, i18n.language, containerId, entitiesReady])
 
   // Stable imperative handle (refs always read the live workbook).
   const handle = useMemo<XlsxPreviewHandle>(() => ({
@@ -601,9 +599,11 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
     return [...text, ...image]
   }, [entitiesData])
 
-  // Persistent cell overlays — identical on both panels: masking rewrites
-  // cell values in place, so every entity keeps the same sheet/row/col.
-  const overlayEntities = useMemo<XlsxOverlayEntity[]>(() => entities
+  // Entity cell fills — identical on both panels: masking rewrites cell
+  // values in place, so every entity keeps the same sheet/row/col.  The
+  // fill is the type colour blended with white (solid pastel hex — Univer
+  // cell backgrounds take no alpha).
+  const entityCells = useMemo<XlsxEntityCell[]>(() => entities
     .filter(e => e.kind === 'text' && e.sheetIndex != null)
     .map((e) => {
       const config = resolveEntityConfig(e.code, e.entity_type)
@@ -614,16 +614,20 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
         row: e.sheetRow!,
         col: e.sheetCol!,
         color,
-        fill: hexToRgba(color, 0.16) ?? 'rgba(41, 94, 255, 0.16)',
+        fill: blendWithWhite(color, 0.16),
       }
     }), [entities])
 
+  // True once the entity query settled (success or error) — the panel
+  // builds the workbook with baked-in fills, so it waits for this.
+  const entitiesReady = !taskFileId || !entitiesLoading
+
   const entityColorMap = useMemo(() => {
     const map = new Map<string, string>()
-    for (const ent of overlayEntities)
+    for (const ent of entityCells)
       map.set(ent.uid, ent.color)
     return map
-  }, [overlayEntities])
+  }, [entityCells])
 
   // Force the other panel onto the same sheet tab (multisheet workbooks).
   const handleSheetChange = useCallback((panel: 'left' | 'right', index: number) => {
@@ -837,7 +841,8 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
                     path={filePath}
                     rowLimit={rowLimit}
                     errorText={loadErrorText}
-                    entities={overlayEntities}
+                    entitiesReady={entitiesReady}
+                    entities={entityCells}
                     onActiveSheetChange={idx => handleSheetChange('left', idx)}
                     onReadyChange={setLeftReady}
                   />
@@ -883,7 +888,8 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
                     path={maskedPath}
                     rowLimit={rowLimit}
                     errorText={loadErrorText}
-                    entities={overlayEntities}
+                    entitiesReady={entitiesReady}
+                    entities={entityCells}
                     onActiveSheetChange={idx => handleSheetChange('right', idx)}
                     onReadyChange={setRightReady}
                   />
