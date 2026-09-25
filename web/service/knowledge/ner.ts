@@ -410,6 +410,7 @@ export async function saveXlsxSegmentSettings(
 
 export const WORDPDF_CODE_TYPE_BATCH_SPLIT = 'wpdfbatch'
 export const WORDPDF_CODE_TYPE_BATCH_MAX_CHARS = 'wpdfmaxchars'
+export const WORDPDF_CODE_TYPE_PARA_SPLIT = 'wpdfparasplit'
 
 export const WORDPDF_BATCH_MAX_CHARS_DEFAULT = 4100
 export const WORDPDF_BATCH_MAX_CHARS_MIN = 100
@@ -418,16 +419,22 @@ export const WORDPDF_BATCH_MAX_CHARS_MAX = 200000
 export type WordPdfSegmentSettings = {
   batchSplit: boolean
   batchMaxChars: number
+  paraSplit: boolean
 }
 
 export const WORDPDF_SEGMENT_DEFAULTS: WordPdfSegmentSettings = {
   batchSplit: true,
   batchMaxChars: WORDPDF_BATCH_MAX_CHARS_DEFAULT,
+  paraSplit: true,
 }
 
 /** Fetch the Word/PDF batch settings; falls back to defaults when rows are missing. */
 export async function fetchWordPdfSegmentSettings(): Promise<WordPdfSegmentSettings> {
-  const codes = [WORDPDF_CODE_TYPE_BATCH_SPLIT, WORDPDF_CODE_TYPE_BATCH_MAX_CHARS]
+  const codes = [
+    WORDPDF_CODE_TYPE_BATCH_SPLIT,
+    WORDPDF_CODE_TYPE_BATCH_MAX_CHARS,
+    WORDPDF_CODE_TYPE_PARA_SPLIT,
+  ]
   const map: EntriesMap = {}
   const results = await Promise.allSettled(codes.map(c => fetchCodeDictionary(c)))
   results.forEach((res, idx) => {
@@ -447,6 +454,7 @@ export async function fetchWordPdfSegmentSettings(): Promise<WordPdfSegmentSetti
       WORDPDF_BATCH_MAX_CHARS_MIN,
       WORDPDF_BATCH_MAX_CHARS_MAX,
     ),
+    paraSplit: _codeBool(map[WORDPDF_CODE_TYPE_PARA_SPLIT] ?? '', d.paraSplit),
   }
 }
 
@@ -467,6 +475,8 @@ export async function saveWordPdfSegmentSettings(
       String(Math.max(WORDPDF_BATCH_MAX_CHARS_MIN, Math.min(WORDPDF_BATCH_MAX_CHARS_MAX, Math.floor(payload.batchMaxChars)))),
     )
   }
+  if (payload.paraSplit !== undefined && payload.paraSplit !== original.paraSplit)
+    push(WORDPDF_CODE_TYPE_PARA_SPLIT, String(payload.paraSplit))
   await Promise.all(tasks)
   return tasks.length
 }

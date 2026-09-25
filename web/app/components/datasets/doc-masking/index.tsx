@@ -482,6 +482,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
                 )
               : (
                   <MaskingLocalFileList
+                    datasetId={datasetId}
                     files={localFiles}
                     selectedPaths={selectedPaths}
                     onSelectedPathsChange={handleSelectedPathsChange}

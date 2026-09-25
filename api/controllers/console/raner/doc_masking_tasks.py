@@ -633,6 +633,108 @@ class DocMaskingTaskByFileApi(Resource):
         return {"file": _serialize_task_file(row)}, 200
 
 
+@console_ns.route("/datasets/<uuid:dataset_id>/doc-masking-tasks/mappings")
+class DocMaskingTaskMappingsApi(Resource):
+    """Return ALL masked outputs for a batch of original file paths.
+
+    A green source file can be masked repeatedly across different tasks;
+    every successful run writes one ``masked`` task-file row with a
+    distinct timestamped ``output_path``.  This endpoint aggregates those
+    rows into a ``normalised source path -> outputs[]`` map (1:N), which
+    feeds the file list's version-count badge and expandable masked-copy
+    children.
+
+    The single matching key is the normalised absolute path, compared
+    case-insensitively on Windows (browse paths are normcase'd while
+    stored paths keep realpath casing) — the same convention as
+    ``by-file`` and the browse-local masked markers.  Response keys use
+    that same norm convention so the client can look rows up by
+    ``absolute_path`` without re-normalising.  Rows are tenant-scoped
+    (not dataset-scoped) because the output is a physical file visible
+    from any dataset browsing the same folder.
+    """
+
+    @console_ns.doc("get_doc_masking_task_mappings")
+    @console_ns.doc(description="List every masked output for a batch of original file paths")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "file_paths": "Absolute original file paths (repeatable)"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID):
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+
+        _check_dataset_permission(dataset_id_str, current_user)
+
+        # The client sends at most one page of file rows; cap defensively.
+        raw_paths = request.args.getlist("file_paths")[:200]
+        if not raw_paths:
+            return {"mappings": {}}, 200
+
+        # Validate each path against the browse-root whitelist (traversal,
+        # existence and extension — same checks as the by-file endpoint).
+        # A batch listing must not fail as a whole when one path went stale
+        # (deleted/renamed between browse and this call) — skip just that
+        # path so the rest of the page still gets its version badges.
+        from werkzeug.exceptions import HTTPException
+
+        normalized_paths: list[str] = []
+        for raw in raw_paths:
+            try:
+                normalized_paths.append(
+                    _validate_local_file_path(raw, DOC_MASKING_ALLOWED_EXTENSIONS)
+                )
+            except HTTPException:
+                logger.warning("Skipping invalid path in mappings batch: %s", raw)
+        if not normalized_paths:
+            return {"mappings": {}}, 200
+
+        rows = db.session.execute(
+            select(
+                DocMaskingTaskFile.file_path.label("file_path"),
+                DocMaskingTaskFile.id.label("task_file_id"),
+                DocMaskingTaskFile.task_id.label("task_id"),
+                DocMaskingTaskFile.output_path.label("output_path"),
+                DocMaskingTaskFile.output_file_name.label("output_file_name"),
+                DocMaskingTaskFile.masked_at.label("masked_at"),
+                DocMaskingTaskFile.text_entities_count.label("text_entities_count"),
+                DocMaskingTaskFile.image_entities_count.label("image_entities_count"),
+                DocMaskingTask.name.label("task_name"),
+                DocMaskingTask.mode.label("mode"),
+            )
+            .join(DocMaskingTask, DocMaskingTask.id == DocMaskingTaskFile.task_id)
+            .where(
+                DocMaskingTaskFile.tenant_id == current_tenant_id,
+                DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+                DocMaskingTaskFile.output_path.is_not(None),
+                func.lower(DocMaskingTaskFile.file_path).in_([p.lower() for p in normalized_paths]),
+            )
+            # Oldest first: the file list renders versions chronologically
+            # and marks the final entry as the latest version.
+            .order_by(DocMaskingTaskFile.masked_at.asc().nullslast(), DocMaskingTaskFile.id.asc())
+        ).all()
+
+        norm = (lambda p: p.lower()) if os.name == "nt" else (lambda p: p)
+        mappings: dict[str, list[dict]] = {}
+        for row in rows:
+            key = norm(row.file_path)
+            mappings.setdefault(key, []).append(
+                {
+                    "task_file_id": row.task_file_id,
+                    "task_id": row.task_id,
+                    "task_name": row.task_name,
+                    "mode": row.mode,
+                    "output_path": row.output_path,
+                    "output_file_name": row.output_file_name,
+                    "masked_at": row.masked_at.isoformat() if row.masked_at else None,
+                    "text_entities_count": row.text_entities_count,
+                    "image_entities_count": row.image_entities_count,
+                }
+            )
+
+        return {"mappings": mappings}, 200
+
+
 def _entity_list(value: Any) -> list[dict]:
     """Normalise a nullable JSON entity column to a list of dicts."""
     return value if isinstance(value, list) else []

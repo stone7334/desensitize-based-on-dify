@@ -272,6 +272,27 @@ def convert_xls_to_xlsx(file_path: str | Path, output_dir: str | Path) -> str:
     return _convert_with_soffice(file_path, output_dir, source_ext="xls", target_ext="xlsx")
 
 
+def convert_xlsx_to_xls(file_path: str | Path, output_dir: str | Path) -> str:
+    """Convert a .xlsx file to legacy .xls with LibreOffice headless.
+
+    Used by the Excel masking pipeline to write the masked output back as ``.xls``
+    when the source file was ``.xls``, so the on-disk artefact keeps the original
+    format (``.xls → .xlsx`` conversion → mask in memory → save masked ``.xlsx``
+    → convert back to ``.xls``).  This mirrors :func:`convert_docx_to_doc` for
+    the Word pipeline.
+
+    LibreOffice selects the "MS Excel 97" (BIFF8) filter from the target extension.
+
+    :param file_path: path to the source .xlsx file.
+    :param output_dir: caller-owned directory receiving the converted ``<input stem>.xls``.
+    :return: path to the converted .xls file inside ``output_dir``; the caller owns its
+        lifecycle.
+    :raises DocConversionError: when the source file is missing, the soffice binary cannot
+        be found, the conversion times out, or no .xls output is produced.
+    """
+    return _convert_with_soffice(file_path, output_dir, source_ext="xlsx", target_ext="xls")
+
+
 def convert_xls_bytes_to_xlsx_bytes(content: bytes) -> bytes:
     """Convert raw .xls bytes to .xlsx bytes."""
     return _convert_bytes_with_soffice(content, source_ext="xls", target_ext="xlsx")

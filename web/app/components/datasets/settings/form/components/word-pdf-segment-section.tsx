@@ -103,7 +103,7 @@ const WordPdfSegmentSection = () => {
                 step={100}
                 value={values.batchMaxChars}
                 onChange={e => merge('batchMaxChars', Number.parseInt(e.target.value || String(WORDPDF_BATCH_MAX_CHARS_DEFAULT), 10) || WORDPDF_BATCH_MAX_CHARS_DEFAULT)}
-                disabled={!values.batchSplit}
+                disabled={!values.batchSplit && !values.paraSplit}
                 className="h-7 w-28 text-xs"
               />
               <span className="text-[11px] text-text-tertiary">
@@ -119,6 +119,18 @@ const WordPdfSegmentSection = () => {
                 })}
               </p>
             )}
+          </div>
+        </div>
+
+        <div className={`${ROW_CLASS} mt-4`}>
+          <div className={LABEL_CLASS}>{t('form.wordPdfSegment.paraSplit.label', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Switch checked={values.paraSplit} onCheckedChange={v => merge('paraSplit', v)} />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.wordPdfSegment.paraSplit.desc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
           </div>
         </div>
 

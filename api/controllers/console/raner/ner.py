@@ -5,6 +5,7 @@ import operator
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -2608,6 +2609,9 @@ class LocalFileBrowseApi(Resource):
         # (lowercase on Windows), so match case-insensitively on nt.  The
         # masked-copy marker is a property of the physical file, so scope by
         # tenant only — visible from any dataset browsing the same folder.
+        # A source can have several masked outputs (repeated runs), so the
+        # time shown is the LATEST completion per file — aggregating here
+        # instead of letting the unordered result rows overwrite each other.
         if page_files:
             try:
                 rows = db.session.execute(
@@ -2621,19 +2625,29 @@ class LocalFileBrowseApi(Resource):
                     )
                 ).all()
                 norm = (lambda p: p.lower()) if os.name == "nt" else (lambda p: p)
-                path_to_masking_file = {norm(f["absolute_path"]): f for f in page_files}
+                page_by_path = {norm(f["absolute_path"]): f for f in page_files}
+                latest_masked_at: dict[str, datetime] = {}
                 for row in rows:
-                    src = path_to_masking_file.get(norm(row.file_path))
-                    if src is not None:
-                        src["masked"] = True
-                        if row.masked_at:
-                            src["masked_at"] = beijing_to_timestamp(row.masked_at)
+                    masked_at = row.masked_at
+                    for raw_path in (row.file_path, row.output_path):
+                        if not raw_path or masked_at is None:
+                            continue
+                        key = norm(raw_path)
+                        if key not in page_by_path:
+                            continue
+                        previous = latest_masked_at.get(key)
+                        if previous is None or masked_at > previous:
+                            latest_masked_at[key] = masked_at
+                    if row.file_path:
+                        src = page_by_path.get(norm(row.file_path))
+                        if src is not None:
+                            src["masked"] = True
                     if row.output_path:
-                        out = path_to_masking_file.get(norm(row.output_path))
+                        out = page_by_path.get(norm(row.output_path))
                         if out is not None:
                             out["masked_copy"] = True
-                            if row.masked_at:
-                                out["masked_at"] = beijing_to_timestamp(row.masked_at)
+                for key, masked_at in latest_masked_at.items():
+                    page_by_path[key]["masked_at"] = beijing_to_timestamp(masked_at)
             except Exception:
                 logger.exception("Failed to query doc masking task files")
 

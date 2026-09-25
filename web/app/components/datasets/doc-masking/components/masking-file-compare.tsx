@@ -180,12 +180,13 @@ const DocxPreview: FC<{
     return () => clearDocxImageOverlays(container)
   }, [docRendered, imageHighlightEntities])
 
-  // Sidebar click → scroll the target into view and pulse it.  In the
-  // original panel a text entity jumps to its highlight span; in the masked
-  // panel it jumps to the coloured star placeholder when one was matched,
-  // falling back to the recorded paragraph otherwise.  Image entities scroll
-  // to the correct <img> and pulse the specific bbox region (not the whole
-  // image) so users can tell which portion of a picture matched.
+  // Sidebar click → scroll the target into view and pulse it.  Text
+  // entities jump to their highlight span (original panel) / coloured star
+  // placeholder (masked panel) when one was matched, falling back to the
+  // recorded paragraph in BOTH panels otherwise so the click never dies
+  // silently.  Image entities scroll to the correct <img> and pulse the
+  // specific bbox region (not the whole image) so users can tell which
+  // portion of a picture matched.
   useEffect(() => {
     const container = containerRef.current
     if (!container || !docRendered || !jumpTarget)
@@ -199,15 +200,9 @@ const DocxPreview: FC<{
         imageBboxPulse(img, jumpTarget.imageBbox)
       return
     }
-    let el: Element | null = null
-    if (mode === 'original') {
-      el = container.querySelector(`[${HIGHLIGHT_ATTR}="${jumpTarget.uid}"]`)
-    }
-    else {
-      el = container.querySelector(`[${HIGHLIGHT_ATTR}="${jumpTarget.uid}"]`)
-      if (!el && jumpTarget.paragraphIndex != null)
-        el = getDocxParagraphElements(container)[jumpTarget.paragraphIndex] ?? null
-    }
+    let el: Element | null = container.querySelector(`[${HIGHLIGHT_ATTR}="${jumpTarget.uid}"]`)
+    if (!el && jumpTarget.paragraphIndex != null)
+      el = getDocxParagraphElements(container)[jumpTarget.paragraphIndex] ?? null
     if (el)
       scrollAndPulse(el)
   }, [jumpTarget, jumpNonce, docRendered, mode, fitToWidth])

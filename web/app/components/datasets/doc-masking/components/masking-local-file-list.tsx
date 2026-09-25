@@ -1,15 +1,18 @@
 'use client'
 import type { FC } from 'react'
+import type { MaskingMappingOutput } from '@/service/knowledge/doc-masking-tasks'
 import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
 import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { CheckboxGroup } from '@langgenius/dify-ui/checkbox-group'
 import { cn } from '@langgenius/dify-ui/cn'
 import { Pagination } from '@langgenius/dify-ui/pagination'
 import { StatusDot } from '@langgenius/dify-ui/status-dot'
-import { useCallback, useMemo } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Fragment, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
 import { FileAppearanceTypeEnum } from '@/app/components/base/file-uploader/types'
+import { getMaskingMappings } from '@/service/knowledge/doc-masking-tasks'
 import { formatTime } from '@/utils/time'
 
 type PaginationProps = {
@@ -48,6 +51,7 @@ function formatFileSize(bytes: number): string {
 }
 
 type MaskingLocalFileListProps = {
+  datasetId: string
   files: LocalFileInfo[]
   selectedPaths: string[]
   onSelectedPathsChange: (next: string[]) => void
@@ -57,6 +61,7 @@ type MaskingLocalFileListProps = {
 }
 
 const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
+  datasetId,
   files = [],
   selectedPaths,
   onSelectedPathsChange,
@@ -65,6 +70,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   onPreviewFile,
 }) => {
   const { t } = useTranslation()
+  const { t: tDataset } = useTranslation('dataset')
   const pageSize = pagination.limit ?? 10
   const totalPages = Math.max(Math.ceil(pagination.total / pageSize), 1)
 
@@ -75,6 +81,74 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   )
 
   const allPaths = useMemo(() => visibleFiles.map(f => f.absolute_path), [visibleFiles])
+
+  // Green source files on the current page — batch-fetch every masked
+  // version so each green row can show a version-count badge and fold its
+  // masked copies underneath (one source may be masked repeatedly).
+  const greenPaths = useMemo(
+    () => visibleFiles.filter(f => f.masked).map(f => f.absolute_path),
+    [visibleFiles],
+  )
+  const { data: mappingsData } = useQuery({
+    queryKey: ['doc-masking-mappings', datasetId, greenPaths.join('|')],
+    queryFn: () => getMaskingMappings(datasetId, greenPaths),
+    enabled: !!datasetId && greenPaths.length > 0,
+    staleTime: 30_000,
+  })
+  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set())
+  const toggleExpanded = useCallback((path: string) => {
+    setExpandedPaths((prev) => {
+      const next = new Set(prev)
+      if (next.has(path))
+        next.delete(path)
+      else
+        next.add(path)
+      return next
+    })
+  }, [])
+
+  // Backend keys mappings by the normcase'd path (lowercased on Windows);
+  // accept the exact key as well so non-Windows deployments keep matching.
+  const getVersions = useCallback((path: string): MaskingMappingOutput[] => {
+    const mappings = mappingsData?.mappings ?? {}
+    return mappings[path] ?? mappings[path.toLowerCase()] ?? []
+  }, [mappingsData])
+
+  // Orange flat rows whose green parent is on this page are always folded
+  // under that parent (visible only when expanded) and must not render
+  // again at their list position.
+  const foldedOutputPaths = useMemo(() => {
+    const folded = new Set<string>()
+    for (const path of greenPaths) {
+      for (const version of getVersions(path))
+        folded.add(version.output_path.toLowerCase())
+    }
+    return folded
+  }, [greenPaths, getVersions])
+
+  // Sequence numbers renumber continuously over actually rendered rows,
+  // skipping ones folded under their green parent.
+  const displayNumbers = useMemo(() => {
+    const numbers = new Map<string, number>()
+    let seq = 0
+    for (const f of visibleFiles) {
+      if (f.masked_copy && foldedOutputPaths.has(f.absolute_path.toLowerCase()))
+        continue
+      seq += 1
+      numbers.set(f.absolute_path, seq)
+    }
+    return numbers
+  }, [visibleFiles, foldedOutputPaths])
+
+  // Detection-mode labels shared with the detection task pages.
+  const modeLabel = useCallback((mode: string) => {
+    const key = mode === '2'
+      ? 'detectionTasks.mode.memprivacy4b'
+      : mode === '3'
+        ? 'detectionTasks.mode.memprivacy17b'
+        : 'detectionTasks.mode.raner'
+    return tDataset(key)
+  }, [tDataset])
 
   const handleSelectAll = useCallback((checked: boolean) => {
     if (checked) {
@@ -195,10 +269,17 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
             </tr>
           </thead>
           <tbody className="text-text-secondary">
-            {visibleFiles.map((file, index) => {
+            {visibleFiles.map((file) => {
               const isSelected = selectedPaths.includes(file.absolute_path)
               const canPreview = isPreviewable(file)
               const isMaskedCopy = !!file.masked_copy
+              // When its green parent is expanded this orange flat row is
+              // rendered as a child of that parent instead.
+              const isFolded = isMaskedCopy && foldedOutputPaths.has(file.absolute_path.toLowerCase())
+              if (isFolded)
+                return null
+              const versions = file.masked ? getVersions(file.absolute_path) : []
+              const isExpanded = expandedPaths.has(file.absolute_path)
               // Colour the whole row's text by masking status: masked source →
               // green, masked copy → orange, everything else keeps defaults.
               const rowTextColor = file.masked_copy
@@ -208,75 +289,151 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                   : ''
               const cellTextColor = rowTextColor ? '' : 'text-text-tertiary'
               return (
-                <tr
-                  key={file.absolute_path}
-                  className={cn(
-                    'h-8 border-b border-divider-subtle hover:bg-background-default-hover',
-                    canPreview ? 'cursor-pointer' : '',
-                    rowTextColor,
+                <Fragment key={file.absolute_path}>
+                  <tr
+                    className={cn(
+                      'h-8 border-b border-divider-subtle hover:bg-background-default-hover',
+                      canPreview ? 'cursor-pointer' : '',
+                      rowTextColor,
+                    )}
+                  >
+                    <td className={cn('text-left align-middle text-xs', cellTextColor)} onClick={e => e.stopPropagation()}>
+                      <div className="flex items-center">
+                        <Checkbox
+                          checked={isSelected}
+                          disabled={isMaskedCopy}
+                          onCheckedChange={checked => handleSelectOne(file.absolute_path, !!checked)}
+                          className={cn('mr-2 shrink-0', isMaskedCopy && 'opacity-40')}
+                          aria-label={t('operation.select', { ns: 'common' })}
+                        />
+                        {displayNumbers.get(file.absolute_path)}
+                      </div>
+                    </td>
+                    <td>
+                      <div
+                        className="mr-6 flex w-full min-w-0 items-center"
+                        onClick={() => canPreview && onPreviewFile(file)}
+                        title={file.absolute_path}
+                      >
+                        <FileTypeIcon
+                          type={EXT_TO_FILE_TYPE[file.extension] ?? FileAppearanceTypeEnum.document}
+                          size="sm"
+                        />
+                        <span className={`min-w-0 grow truncate text-sm ${canPreview ? 'cursor-pointer hover:underline' : ''}`}>
+                          {file.name}
+                        </span>
+                      </div>
+                    </td>
+                    <td className={cn('text-xs', cellTextColor)}>
+                      {formatFileSize(file.size)}
+                    </td>
+                    <td className="text-left">
+                      <div className="flex items-center">
+                        {renderStatus(file)}
+                        {versions.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toggleExpanded(file.absolute_path)
+                            }}
+                            aria-expanded={isExpanded}
+                            title={t('docMasking.toggleVersions', { ns: 'datasetDocuments' })}
+                            className="ml-2 inline-flex h-[18px] shrink-0 cursor-pointer items-center rounded-full bg-orange-50 px-1.5 text-[11px] font-medium text-orange-600 hover:bg-orange-100"
+                          >
+                            {t('docMasking.versionBadge', { ns: 'datasetDocuments', count: versions.length })}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td className={cn('text-xs', cellTextColor)}>
+                      {file.mtime
+                        ? formatTime({ date: file.mtime * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
+                        : '-'}
+                    </td>
+                    <td className={cn('text-xs', cellTextColor)}>
+                      {file.masked_at
+                        ? formatTime({ date: file.masked_at * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
+                        : '-'}
+                    </td>
+                    <td>
+                      <div className="flex items-center" onClick={e => e.stopPropagation()}>
+                        {canPreview && (
+                          <button
+                            type="button"
+                            disabled={isDetecting}
+                            aria-label={t('docMasking.previewCompare', { ns: 'datasetDocuments' })}
+                            title={t('docMasking.previewCompare', { ns: 'datasetDocuments' })}
+                            className="mr-1 h-6 w-6 cursor-pointer rounded-md border-none p-1 hover:bg-state-base-hover disabled:cursor-not-allowed disabled:opacity-50"
+                            onClick={() => onPreviewFile(file)}
+                          >
+                            <span className="i-ri-eye-line inline-block size-4 align-middle text-components-button-secondary-text" />
+                          </button>
+                        )}
+                        <span className="i-ri-more-fill inline-block size-4 align-middle text-components-button-secondary-text" />
+                      </div>
+                    </td>
+                  </tr>
+                  {isExpanded && versions.length > 0 && (
+                    <tr className="border-b border-divider-subtle bg-orange-50/50">
+                      <td colSpan={7} className="p-0">
+                        <div className="ml-3 border-l-2 border-orange-200">
+                          {versions.map((version, vIndex) => {
+                            const outExt = (version.output_file_name ?? '').split('.').pop()?.toLowerCase() ?? ''
+                            const outputFile = visibleFiles.find(
+                              f => f.absolute_path.toLowerCase() === version.output_path.toLowerCase(),
+                            )
+                            const isLatest = vIndex === versions.length - 1
+                            const entityTotal = version.text_entities_count + version.image_entities_count
+                            return (
+                              <div
+                                key={version.task_file_id}
+                                className="flex h-8 items-center gap-2 pr-3 pl-4"
+                              >
+                                <FileTypeIcon
+                                  type={EXT_TO_FILE_TYPE[outExt] ?? FileAppearanceTypeEnum.document}
+                                  size="sm"
+                                />
+                                <span
+                                  className="min-w-0 grow truncate text-sm text-util-colors-orange-orange-600"
+                                  title={version.output_file_name ?? version.output_path}
+                                >
+                                  {version.output_file_name
+                                    ?? version.output_path.split(/[\\/]/).pop()}
+                                </span>
+                                <span className="inline-flex h-[18px] shrink-0 items-center rounded bg-[#eff4ff] px-1.5 system-xs-medium text-[#1d4ed8]">
+                                  {modeLabel(version.mode)}
+                                </span>
+                                <span className="inline-flex h-[18px] shrink-0 items-center rounded bg-black/5 px-1.5 system-xs-medium text-text-tertiary">
+                                  {t('docMasking.entityCountBadge', {
+                                    ns: 'datasetDocuments',
+                                    count: entityTotal,
+                                  })}
+                                </span>
+                                {isLatest && (
+                                  <span className="inline-flex h-[18px] shrink-0 items-center rounded bg-green-50 px-1.5 system-xs-medium text-green-700">
+                                    {t('docMasking.latestVersion', { ns: 'datasetDocuments' })}
+                                  </span>
+                                )}
+                                <span className="w-20 shrink-0 text-right text-xs text-text-tertiary">
+                                  {outputFile ? formatFileSize(outputFile.size) : '-'}
+                                </span>
+                                <span className="w-32 shrink-0 text-xs text-text-tertiary">
+                                  {version.masked_at
+                                    ? formatTime({
+                                        date: new Date(version.masked_at).getTime(),
+                                        dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }),
+                                      })
+                                    : '-'}
+                                </span>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </td>
+                    </tr>
                   )}
-                >
-                  <td className={cn('text-left align-middle text-xs', cellTextColor)} onClick={e => e.stopPropagation()}>
-                    <div className="flex items-center">
-                      <Checkbox
-                        checked={isSelected}
-                        disabled={isMaskedCopy}
-                        onCheckedChange={checked => handleSelectOne(file.absolute_path, !!checked)}
-                        className={cn('mr-2 shrink-0', isMaskedCopy && 'opacity-40')}
-                        aria-label={t('operation.select', { ns: 'common' })}
-                      />
-                      {index + 1}
-                    </div>
-                  </td>
-                  <td>
-                    <div
-                      className="mr-6 flex w-full min-w-0 items-center"
-                      onClick={() => canPreview && onPreviewFile(file)}
-                      title={file.absolute_path}
-                    >
-                      <FileTypeIcon
-                        type={EXT_TO_FILE_TYPE[file.extension] ?? FileAppearanceTypeEnum.document}
-                        size="sm"
-                      />
-                      <span className={`min-w-0 grow truncate text-sm ${canPreview ? 'cursor-pointer hover:underline' : ''}`}>
-                        {file.name}
-                      </span>
-                    </div>
-                  </td>
-                  <td className={cn('text-xs', cellTextColor)}>
-                    {formatFileSize(file.size)}
-                  </td>
-                  <td className="text-left">
-                    {renderStatus(file)}
-                  </td>
-                  <td className={cn('text-xs', cellTextColor)}>
-                    {file.mtime
-                      ? formatTime({ date: file.mtime * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
-                      : '-'}
-                  </td>
-                  <td className={cn('text-xs', cellTextColor)}>
-                    {file.masked_at
-                      ? formatTime({ date: file.masked_at * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
-                      : '-'}
-                  </td>
-                  <td>
-                    <div className="flex items-center" onClick={e => e.stopPropagation()}>
-                      {canPreview && (
-                        <button
-                          type="button"
-                          disabled={isDetecting}
-                          aria-label={t('docMasking.previewCompare', { ns: 'datasetDocuments' })}
-                          title={t('docMasking.previewCompare', { ns: 'datasetDocuments' })}
-                          className="mr-1 h-6 w-6 cursor-pointer rounded-md border-none p-1 hover:bg-state-base-hover disabled:cursor-not-allowed disabled:opacity-50"
-                          onClick={() => onPreviewFile(file)}
-                        >
-                          <span className="i-ri-eye-line inline-block size-4 align-middle text-components-button-secondary-text" />
-                        </button>
-                      )}
-                      <span className="i-ri-more-fill inline-block size-4 align-middle text-components-button-secondary-text" />
-                    </div>
-                  </td>
-                </tr>
+                </Fragment>
               )
             })}
           </tbody>

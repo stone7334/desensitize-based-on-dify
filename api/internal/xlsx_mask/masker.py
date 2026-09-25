@@ -1,10 +1,14 @@
 """Core xlsx masking logic (批量文档脱敏 — Excel).
 
-Rewrites an ``.xlsx`` file into a masked copy stored NEXT TO the original
+Rewrites an Excel file into a masked copy stored NEXT TO the original
 file on local disk — the original file is never modified.  Legacy ``.xls``
 input is converted to ``.xlsx`` in a temp directory first (LibreOffice
 headless via ``doc_converter.convert_xls_to_xlsx``) before the pipeline
-runs, so the masked copy is always written as ``.xlsx``.
+runs, and the masked workbook is returned in memory as OOXML; the caller
+(``tasks/doc_masking_task.py``) converts it back to ``.xls`` via
+``doc_converter.convert_xlsx_to_xls`` when the source was ``.xls``, so the
+on-disk artefact keeps the original extension (same round-trip as the
+``.doc`` pipeline).
 
 - **Text cells**: every string cell value is scanned by the same underlying
   engines used by sensitive detection
@@ -1356,13 +1360,18 @@ def mask_workbook(
 
 
 def build_masked_output_path(file_path: str) -> str:
-    """Masked copy path next to the original:
-    ``<原名>_脱敏_<yyyyMMdd_HHmmss>.xlsx``.
+    """Masked copy path next to the original, preserving its extension.
+
+    ``<原名>_脱敏_<yyyyMMdd_HHmmss><原扩展名>`` — e.g. ``report.xls`` →
+    ``report_脱敏_20260924_153000.xls``; ``report.xlsx`` →
+    ``report_脱敏_20260924_153000.xlsx``.  For ``.xls`` sources the masked
+    OOXML workbook is converted back to ``.xls`` at the save site (see the
+    round-trip in ``tasks/doc_masking_task.py``).
     """
     directory = os.path.dirname(file_path)
-    stem = os.path.splitext(os.path.basename(file_path))[0]
+    stem, ext = os.path.splitext(os.path.basename(file_path))
     timestamp = beijing_now().strftime("%Y%m%d_%H%M%S")
-    return os.path.join(directory, f"{stem}_脱敏_{timestamp}.xlsx")
+    return os.path.join(directory, f"{stem}_脱敏_{timestamp}{ext}")
 
 
 def mask_xlsx_file(
@@ -1373,11 +1382,20 @@ def mask_xlsx_file(
     progress_cb: Callable[[int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
 ) -> tuple:
-    """Mask one xlsx file **in memory**. Does NOT write to disk — the caller
-    is responsible for ``wb.save(output_path)`` once DB state has been
+    """Mask one Excel file **in memory**. Does NOT write to disk — the caller
+    is responsible for saving the workbook once DB state has been
     prepared, so file write and DB commit stay in the same transactional
     boundary (if DB update fails after mask succeeds, no orphan masked file
     is left on disk).
+
+    Accepts both ``.xlsx`` and legacy ``.xls`` paths: a ``.xls`` is first
+    converted to ``.xlsx`` in a temp dir via LibreOffice headless
+    (``doc_converter.convert_xls_to_xlsx``), then the converted copy is
+    masked.  The returned workbook is always OOXML (``.xlsx``); for
+    ``.xls`` sources the caller (``tasks/doc_masking_task.py``) converts it
+    back to ``.xls`` (``doc_converter.convert_xlsx_to_xls``) so the on-disk
+    artefact keeps its original extension (see
+    :func:`build_masked_output_path`).
 
     Never modifies ``file_path``.  Raises :class:`MaskingInterruptedError`
     when ``should_stop_cb`` reports the task was halted mid-mask.  All other
@@ -1407,7 +1425,9 @@ def mask_xlsx_file(
     # are converted on the fly via LibreOffice headless — the exact same
     # conversion the dataset upload pipeline (FileService.upload_file) uses.
     # The converted .xlsx lives inside a per-call temp dir that Python
-    # cleans up on return, so nothing leaks.
+    # cleans up on return, so nothing leaks.  The save site
+    # (tasks/doc_masking_task.py) converts the masked workbook back to .xls
+    # so the output keeps the source extension.
     source_path = file_path
     temp_dir_for_xls = None
     if file_path.lower().endswith(".xls"):

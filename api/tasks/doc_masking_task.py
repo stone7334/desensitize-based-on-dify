@@ -32,7 +32,7 @@ from celery import shared_task
 from celery.exceptions import Retry
 from sqlalchemy import func, select
 
-from core.rag.extractor.doc_converter import convert_docx_to_doc
+from core.rag.extractor.doc_converter import convert_docx_to_doc, convert_xlsx_to_xls
 from extensions.ext_database import db
 from internal.masking_common import MaskingInterruptedError, ModelUnavailableError
 from libs.datetime_utils import beijing_now
@@ -218,11 +218,14 @@ def _run_doc_masking_task_impl(self, task_id: str):
         ext = os.path.splitext(file_name)[1].lower().lstrip(".")
         if ext in ("xlsx", "xls"):
             # Legacy .xls is converted to .xlsx inside mask_xlsx_file
-            # (core.rag.extractor.doc_converter, LibreOffice headless).
+            # (core.rag.extractor.doc_converter, LibreOffice headless); the
+            # masked workbook is converted back to .xls at the save site
+            # below so the output keeps the .xls extension.
             return build_xlsx_path, mask_xlsx_file
         # .docx and legacy .doc both route here; .doc is converted to .docx
         # inside mask_docx_file (core.rag.extractor.doc_converter, LibreOffice
-        # headless) before python-docx opens it.
+        # headless) before python-docx opens it, and converted back to .doc
+        # at the save site below.
         return build_docx_path, mask_docx_file
 
     while True:
@@ -325,16 +328,25 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 progress_cb=report_paragraph_progress,
                 should_stop_cb=should_stop,
             )
-            # masked_obj is a python-docx Document (OOXML in memory).  For
-            # .doc sources the on-disk artefact must be .doc, so we save the
-            # masked docx to a temp dir and convert it back to .doc before
-            # placing it at output_path.  For .docx sources we save directly.
-            if task_file.file_path.lower().endswith(".doc"):
+            # masked_obj is OOXML in memory (python-docx Document for Word,
+            # openpyxl Workbook for Excel).  For legacy .doc/.xls sources the
+            # on-disk artefact must keep the original binary format, so we
+            # save the OOXML object to a temp dir and convert it back
+            # (.docx→.doc / .xlsx→.xls) before placing it at output_path.
+            # Modern .docx/.xlsx sources are saved directly.
+            source_path_lower = task_file.file_path.lower()
+            if source_path_lower.endswith(".doc"):
                 with tempfile.TemporaryDirectory(prefix="dify_mask_doc_out_") as tmp_dir:
                     tmp_docx = os.path.join(tmp_dir, "masked.docx")
                     masked_obj.save(tmp_docx)
                     convert_docx_to_doc(tmp_docx, output_dir=tmp_dir)
                     shutil.move(os.path.join(tmp_dir, "masked.doc"), output_path)
+            elif source_path_lower.endswith(".xls"):
+                with tempfile.TemporaryDirectory(prefix="dify_mask_xls_out_") as tmp_dir:
+                    tmp_xlsx = os.path.join(tmp_dir, "masked.xlsx")
+                    masked_obj.save(tmp_xlsx)
+                    convert_xlsx_to_xls(tmp_xlsx, output_dir=tmp_dir)
+                    shutil.move(os.path.join(tmp_dir, "masked.xls"), output_path)
             else:
                 masked_obj.save(output_path)
 

@@ -156,6 +156,47 @@ export function getMaskedFileByOriginalPath(
   return get<{ file: DocMaskingTaskFile | null }>(`/datasets/${datasetId}/doc-masking-tasks/by-file?${sp.toString()}`)
 }
 
+/**
+ * One masked output of a green source file.  A source can be masked
+ * repeatedly across tasks, each successful run producing one version.
+ */
+export type MaskingMappingOutput = {
+  task_file_id: string
+  task_id: string
+  task_name: string
+  mode: string
+  output_path: string
+  output_file_name: string | null
+  masked_at: string | null
+  text_entities_count: number
+  image_entities_count: number
+}
+
+/**
+ * Map keyed by the normalised source file path (lowercased on Windows),
+ * each value being every masked version in chronological (oldest-first)
+ * order.
+ */
+export type MaskingMappingsResponse = {
+  mappings: Record<string, MaskingMappingOutput[]>
+}
+
+/**
+ * Batch-fetch every masked output for a list of green source file paths.
+ * Feeds the file list's version-count badge and expandable masked-copy
+ * children.
+ */
+export function getMaskingMappings(
+  datasetId: string,
+  filePaths: string[],
+): Promise<MaskingMappingsResponse> {
+  const sp = new URLSearchParams()
+  filePaths.forEach(p => sp.append('file_paths', p))
+  return get<MaskingMappingsResponse>(
+    `/datasets/${datasetId}/doc-masking-tasks/mappings?${sp.toString()}`,
+  )
+}
+
 // ---- Detected-entity detail (feeds the masking type sidebar) -----------
 
 /** docx location of a text entity (paragraph / table-row-column). */

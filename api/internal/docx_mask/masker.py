@@ -59,6 +59,8 @@ _HALFWIDTH_MASK_CHAR = "*"
 # code_dictionary keys for Word/PDF batch settings
 _CODE_TYPE_BATCH_SPLIT = "wpdfbatch"
 _CODE_TYPE_BATCH_MAX_CHARS = "wpdfmaxchars"
+# 段内切分送检：单个段落超过单批最大字符数时按软边界切片
+_CODE_TYPE_PARA_SPLIT = "wpdfparasplit"
 
 
 def _load_batch_split() -> bool:
@@ -71,6 +73,24 @@ def _load_batch_split() -> bool:
 
         entry = db.session.scalar(
             select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_BATCH_SPLIT)
+        )
+        if not entry:
+            return True
+        return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return True
+
+
+def _load_para_split() -> bool:
+    """从 code_dictionary 读取段内切分开关，默认 True（开启）。"""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_PARA_SPLIT)
         )
         if not entry:
             return True
@@ -325,22 +345,108 @@ def _resolve_and_apply_mask(
 
 _BATCH_SEPARATOR = "\n"
 
+# Intra-paragraph splitting (段内切分送检) soft-boundary classes, in priority
+# order: sentence endings > newlines > clause endings > whitespace.
+_SENTENCE_END_CHARS = "。！？!?…；;"
+# Closing quotes/brackets directly after a sentence ending stay attached
+# to the preceding piece.
+_CLOSING_AFTER_SENTENCE = "\"”’」』）)】》"
+_CLAUSE_END_CHARS = "，、,"
+_WHITESPACE_CHARS = " \t"
+
+
+def _find_soft_cut_offset(window: str) -> int | None:
+    """Return the exclusive cut offset inside ``window`` at a soft boundary.
+
+    Tries boundary classes in priority order (sentence ending → newline →
+    clause ending → whitespace), each time choosing the **last** occurrence
+    of that class within the window — a sentence break is preferred even
+    when a clause break sits closer to the window edge.  Closing
+    quotes/brackets directly after a sentence ending are kept with the
+    preceding piece.  Returns ``None`` when the window has no usable
+    boundary (caller hard-cuts at the cap).
+    """
+    n = len(window)
+
+    for i in range(n - 1, -1, -1):
+        if window[i] in _SENTENCE_END_CHARS:
+            cut = i + 1
+            while cut < n and window[cut] in _CLOSING_AFTER_SENTENCE:
+                cut += 1
+            return cut
+
+    for i in range(n - 1, -1, -1):
+        if window[i] == "\n":
+            return i + 1
+
+    for i in range(n - 1, -1, -1):
+        if window[i] in _CLAUSE_END_CHARS:
+            return i + 1
+
+    for i in range(n - 1, -1, -1):
+        if window[i] in _WHITESPACE_CHARS:
+            return i + 1
+
+    return None
+
+
+def _split_paragraph_text(text: str, max_chars: int) -> list[tuple[int, int]]:
+    """Split one paragraph into contiguous ``[start, end)`` spans.
+
+    Used when 段内切分送检 is enabled and a single paragraph is longer than
+    the per-batch character cap: every returned span is at most
+    ``max_chars`` long, spans are contiguous and cover ``text`` exactly,
+    so callers can map detected entity offsets back to absolute
+    paragraph-local offsets and mask runs as usual.
+
+    A paragraph at or under the cap is returned untouched (one span — zero
+    behavioural change for normal paragraphs).  Longer paragraphs are
+    greedily filled; inside each capped window the split prefers soft
+    boundaries (sentence punctuation → newline → clause punctuation →
+    whitespace) and keeps the boundary character with the preceding piece.
+    Windows without any soft boundary (e.g. one long unpunctuated token)
+    are hard-cut at exactly ``max_chars`` so splitting always terminates.
+    """
+    n = len(text)
+    if n <= max_chars:
+        return [(0, n)]
+
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    while pos < n:
+        if n - pos <= max_chars:
+            spans.append((pos, n))
+            break
+        window = text[pos:pos + max_chars]
+        cut = _find_soft_cut_offset(window) or max_chars
+        # Defensive: never emit an empty or over-long piece.
+        cut = max(1, min(cut, max_chars))
+        spans.append((pos, pos + cut))
+        pos += cut
+    return spans
+
 
 def _process_text_batch(
-    batch_items: list[tuple[Paragraph, int, dict, str]],
+    batch_items: list[tuple[Paragraph, int, dict, int, str]],
     mode: str,
     tenant_id: str,
     scope_ctx,
     char_rules: dict[str, str | None] | None,
     text_details: list[dict],
 ) -> None:
-    """一次模型调用处理一批纯文本段落，检测后将实体分发回各段落打码。
+    """一次模型调用处理一批段落切片，检测后将实体映射回原段落打码。
 
-    ``batch_items`` 为 ``(paragraph, paragraph_index, location, text)`` 列表。
-    各段落文本用 ``\\n`` 拼接后发给模型，返回的实体按偏移映射到所属段落，
-    调整为段落内局部坐标后逐段打码。跨段落实体仅记录审计不打码。
+    ``batch_items`` 为 ``(paragraph, paragraph_index, location,
+    slice_start, slice_text)`` 列表；同一段落可能出现多次——段内切分
+    送检会把超长段落切成多个连续切片，切片按 ``\\n`` 拼接后发给模型。
+    完全落在某一切片内的实体会加上该切片的段落内起始偏移，换算为段落内
+    绝对偏移，然后按段落分组调用 run 级打码（实体的 start/end 始终是
+    段落全文坐标）。同一段落的切片可能分散在多个批次（多次模型调用），
+    打码前直接读取段落 run 当前文本即可——打码是等长改写，绝对偏移在
+    各批次间保持稳定。跨切片实体——包括同一段落跨切分边界和跨段落的
+    实体——仅记录审计，不打码。
     """
-    merged_text = _BATCH_SEPARATOR.join(item[3] for item in batch_items)
+    merged_text = _BATCH_SEPARATOR.join(item[4] for item in batch_items)
     try:
         entities = get_all_sensitive_info(
             merged_text, mode=mode, tenant_id=tenant_id, scope_ctx=scope_ctx
@@ -348,22 +454,26 @@ def _process_text_batch(
     except ModelUnavailableError:
         raise
     except Exception:
-        logger.exception("Failed to detect batch of %d paragraphs", len(batch_items))
+        logger.exception("Failed to detect batch of %d paragraph slices", len(batch_items))
         return
     if not entities:
         return
 
-    # 各段落在合并文本中的 [start, end) 边界
+    # 各切片在合并文本中的 [start, end) 边界
     offset = 0
-    boundaries: list[tuple[int, int, Paragraph, int, dict, str]] = []
-    for para, idx, loc, text in batch_items:
-        end = offset + len(text)
-        boundaries.append((offset, end, para, idx, loc, text))
+    boundaries: list[tuple[int, int, Paragraph, int, dict, int, str]] = []
+    for para, idx, loc, slice_start, slice_text in batch_items:
+        end = offset + len(slice_text)
+        boundaries.append((offset, end, para, idx, loc, slice_start, slice_text))
         offset = end + len(_BATCH_SEPARATOR)
 
-    # 按段落分组实体
+    # 按段落（paragraph_index）收集元数据以及换算成段落内绝对偏移的实体。
+    para_meta: dict[int, tuple[Paragraph, dict]] = {}
     para_entities: dict[int, list[dict]] = {}
     cross_boundary: list[tuple[dict, int, dict]] = []
+
+    for _b_start, _b_end, para, idx, loc, _slice_start, _slice_text in boundaries:
+        para_meta.setdefault(idx, (para, loc))
 
     for ent in entities:
         try:
@@ -371,33 +481,38 @@ def _process_text_batch(
             ent_end = int(ent["end"])
         except (KeyError, TypeError, ValueError):
             continue
-        for i, (b_start, b_end, _para, _idx, _loc, _text) in enumerate(boundaries):
+        for b_start, b_end, _para, idx, _loc, slice_start, _slice_text in boundaries:
             if ent_start >= b_start and ent_end <= b_end:
                 local_ent = dict(ent)
-                local_ent["start"] = ent_start - b_start
-                local_ent["end"] = ent_end - b_start
-                para_entities.setdefault(i, []).append(local_ent)
+                local_ent["start"] = slice_start + (ent_start - b_start)
+                local_ent["end"] = slice_start + (ent_end - b_start)
+                para_entities.setdefault(idx, []).append(local_ent)
                 break
         else:
-            # 跨段落实体：记录到起始段落，不设 mask_start/mask_end
-            for b_start, b_end, _para, idx, loc, _text in boundaries:
+            # 跨切片/跨段落实体：挂到起始切片所属段落，仅审计不打码。
+            for _b_start, b_end, _para, idx, loc, _s, _t in boundaries:
                 if ent_start < b_end:
                     cross_boundary.append((ent, idx, loc))
                     break
 
-    # 逐段打码并持久化
-    for i, (b_start, b_end, para, idx, loc, text) in enumerate(boundaries):
-        ents = para_entities.get(i, [])
-        if ents:
-            _resolve_and_apply_mask(para, ents, char_rules, text)
-            for ent in ents:
-                text_details.append({
-                    **ent,
-                    "kind": "text",
-                    "location": {**loc, "paragraph_index": idx},
-                })
+    # 逐段打码：读取段落 run 当前文本作为绝对偏移基准。打码为等长改写，
+    # 本批次实体落在尚未处理的切片区间，先前批次的打码不影响这些偏移。
+    for idx, (para, loc) in para_meta.items():
+        ents = para_entities.get(idx)
+        if not ents:
+            continue
+        para_text = _get_paragraph_text(para)
+        if para_text is None:
+            continue
+        _resolve_and_apply_mask(para, ents, char_rules, para_text)
+        for ent in ents:
+            text_details.append({
+                **ent,
+                "kind": "text",
+                "location": {**loc, "paragraph_index": idx},
+            })
 
-    # 跨段落实体仅审计
+    # 跨边界实体仅审计
     for ent, idx, loc in cross_boundary:
         text_details.append({
             **ent,
@@ -661,12 +776,20 @@ def mask_document(
     should_stop_cb: Callable[[], bool] | None = None,
     batch_split: bool = False,
     batch_max_chars: int = 4100,
+    para_split: bool = True,
 ) -> tuple[list[dict], list[dict], int]:
     """Mask text and images of an open python-docx document in place.
 
     当 ``batch_split=True`` 时，连续的纯文本段落（无图片）会按
     ``batch_max_chars`` 贪心合并，一次模型调用处理多个段落，显著减少
     模型调用次数。含图片的段落始终单独处理（图片需独立 OCR/VL）。
+
+    当 ``para_split=True``（段内切分送检）时，单个纯文本段落本身超过
+    ``batch_max_chars`` 会先按句号/换行等软边界切成多个连续切片
+    （见 :func:`_split_paragraph_text`），再分别送检，避免超长段落超出
+    模型上下文；切片实体偏移映射回段落 run 打码，跨切片实体仅审计。
+    ``batch_split=False`` 时段落间不合并，但超长段落自身的切片仍逐片
+    送检。两个开关都关闭时，每个段落一次送检（历史行为）。
 
     Progress 以**处理单元**为单位：合并时每个批次计 1 个单元，
     单独处理的含图片段落各计 1 个单元，孤儿图片各计 1 个单元。
@@ -698,10 +821,12 @@ def mask_document(
     orphan_names = [name for name in part_order if name not in referenced_names]
 
     # ------------------------------------------------------------------
-    # 构建处理单元：纯文本段落合并为批次，含图片段落单独处理
+    # 构建处理单元：纯文本段落先按段内切分开关切成切片，再按合并开关
+    # 贪心跨段落累加为批次；含图片/无 run 文本的段落单独处理。
+    # batch item = (paragraph, paragraph_index, location, 段落内切片起点, 切片文本)
     # ------------------------------------------------------------------
     units: list[tuple] = []
-    batch: list[tuple[Paragraph, int, dict, str]] = []
+    batch: list[tuple[Paragraph, int, dict, int, str]] = []
     batch_chars = 0
 
     def _flush_batch():
@@ -713,22 +838,35 @@ def mask_document(
 
     for (para, idx, loc), image_names in zip(annotated, paragraph_image_names):
         is_text_only = _paragraph_has_text(para) and not image_names
+        text = _get_paragraph_text(para) if is_text_only else None
 
-        if batch_split and is_text_only:
-            text = _get_paragraph_text(para)
-            if text is not None:
-                sep_len = len(_BATCH_SEPARATOR) if batch else 0
-                if batch and batch_chars + sep_len + len(text) > batch_max_chars:
-                    _flush_batch()
-                    sep_len = 0
-                batch.append((para, idx, loc, text))
-                batch_chars += sep_len + len(text)
-            else:
-                _flush_batch()
-                units.append(("single", (para, idx, loc), image_names))
-        else:
+        if text is None:
+            # 含图片段落或无 run 文本段落：图片需独立 OCR/VL，维持单单元路径；
+            # 其中的文本仍在该路径内逐段检测打码。
             _flush_batch()
             units.append(("single", (para, idx, loc), image_names))
+            continue
+
+        # 段内切片：开启且超长时按软边界切成多片；关闭（或不超长）时一片，
+        # 此时切片起点恒为 0、切片即段落全文，与历史行为完全一致。
+        spans = (
+            _split_paragraph_text(text, batch_max_chars)
+            if para_split
+            else [(0, len(text))]
+        )
+
+        for slice_start, slice_end in spans:
+            slice_text = text[slice_start:slice_end]
+            if not batch_split:
+                # 不跨段落/切片合并：每片独占一个批次（普通段落恰好一批）。
+                units.append(("batch", [(para, idx, loc, slice_start, slice_text)]))
+                continue
+            sep_len = len(_BATCH_SEPARATOR) if batch else 0
+            if batch and batch_chars + sep_len + len(slice_text) > batch_max_chars:
+                _flush_batch()
+                sep_len = 0
+            batch.append((para, idx, loc, slice_start, slice_text))
+            batch_chars += sep_len + len(slice_text)
 
     _flush_batch()
 
@@ -765,7 +903,7 @@ def mask_document(
                 raise
             except Exception:
                 logger.exception(
-                    "Failed to process batch of %d paragraphs", len(batch_items)
+                    "Failed to process batch of %d paragraph slices", len(batch_items)
                 )
 
         elif unit_type == "single":
@@ -928,6 +1066,7 @@ def mask_docx_file(
         should_stop_cb=should_stop_cb,
         batch_split=_load_batch_split(),
         batch_max_chars=_load_batch_max_chars(),
+        para_split=_load_para_split(),
     )
 
     # NOTE: no doc.save() here — caller writes the file after DB bookkeeping.

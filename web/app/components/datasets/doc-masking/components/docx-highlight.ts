@@ -57,9 +57,11 @@ export function clearDocxHighlights(container: HTMLElement) {
  * Highlight exactly the recorded occurrence of each entity: scope the search
  * to the entity's recorded paragraph (same enumeration as the masking
  * pipeline) and pick the occurrence closest to the recorded char offset.
- * Falls back to the first occurrence in document order only when the
- * paragraph cannot be resolved at all (legacy rows without offsets, or
- * exotic structures the enumeration can't mirror).
+ * Falls back to the first occurrence in document order when the paragraph
+ * cannot be resolved at all (legacy rows without offsets) or does not
+ * contain the entity text (e.g. a LibreOffice round-trip shifting the DOM
+ * enumeration versus the recorded index) — an entity is never silently
+ * left unhighlighted.
  */
 export function applyDocxHighlights(container: HTMLElement, entities: HighlightEntityInput[]) {
   clearDocxHighlights(container)
@@ -71,10 +73,8 @@ export function applyDocxHighlights(container: HTMLElement, entities: HighlightE
       continue
     if (ent.paragraphIndex != null) {
       const paragraph = paragraphs[ent.paragraphIndex]
-      if (paragraph) {
-        wrapRecordedOccurrence(paragraph as HTMLElement, ent)
+      if (paragraph && wrapRecordedOccurrence(paragraph as HTMLElement, ent))
         continue
-      }
     }
     wrapFirstOccurrence(container, ent)
   }
@@ -302,9 +302,14 @@ function wrapRange(
 /**
  * Enumerate rendered body paragraphs in the same order as the masking
  * pipeline's ``paragraph_index`` (masker._iter_annotated_paragraphs):
- * top-level paragraphs first, then tables row by row, each row's grid
- * columns expanded (merged cells repeat, mirroring python-docx
- * ``row.cells``), cell paragraphs before nested tables.
+ * ALL top-level paragraphs first, then ALL tables row by row, each row's
+ * grid columns expanded (merged cells repeat, mirroring python-docx
+ * ``row.cells``), cell paragraphs before nested tables.  The paragraph and
+ * table passes must stay separate: pushing tables inline in document order
+ * would shift every table cell's index whenever a table is followed by
+ * body paragraphs (including the empty paragraph Word forces after a
+ * trailing table), so recorded indices would land on the wrong paragraph
+ * and table-cell entities would silently lose their highlight.
  */
 export function getDocxParagraphElements(container: HTMLElement): HTMLElement[] {
   const out: HTMLElement[] = []
@@ -322,19 +327,25 @@ export function getDocxParagraphElements(container: HTMLElement): HTMLElement[] 
     }
   }
   const roots = sections.length > 0 ? sections : [container]
+  // docx-preview 0.4.x renders body content inside an <article> under each
+  // page <section>; other layouts put paragraphs directly in the section.
+  const scopes: Element[] = []
   for (const root of roots) {
-    // docx-preview 0.4.x renders body content inside an <article> under each
-    // page <section>; other layouts put paragraphs directly in the section.
-    const scopes: Element[] = Array.from(root.children).filter(c => c.tagName === 'ARTICLE')
-    if (scopes.length === 0)
-      scopes.push(root)
-    for (const scope of scopes) {
-      for (const child of Array.from(scope.children)) {
-        if (child.tagName === 'P')
-          out.push(child as HTMLElement)
-        else if (child.tagName === 'TABLE')
-          pushTable(child as HTMLTableElement)
-      }
+    const articles = Array.from(root.children).filter(c => c.tagName === 'ARTICLE')
+    scopes.push(...(articles.length > 0 ? articles : [root]))
+  }
+  // Pass 1: every top-level paragraph across all scopes, in document order.
+  for (const scope of scopes) {
+    for (const child of Array.from(scope.children)) {
+      if (child.tagName === 'P')
+        out.push(child as HTMLElement)
+    }
+  }
+  // Pass 2: every top-level table across all scopes, in document order.
+  for (const scope of scopes) {
+    for (const child of Array.from(scope.children)) {
+      if (child.tagName === 'TABLE')
+        pushTable(child as HTMLTableElement)
     }
   }
   return out
