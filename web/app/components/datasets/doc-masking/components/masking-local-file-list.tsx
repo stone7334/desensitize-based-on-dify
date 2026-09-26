@@ -311,7 +311,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                     </td>
                     <td>
                       <div
-                        className="mr-6 flex w-full min-w-0 items-center"
+                        className={`mr-6 flex w-full min-w-0 items-center ${isMaskedCopy ? 'ml-6' : ''}`}
                         onClick={() => canPreview && onPreviewFile(file)}
                         title={file.absolute_path}
                       >
@@ -319,7 +319,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                           type={EXT_TO_FILE_TYPE[file.extension] ?? FileAppearanceTypeEnum.document}
                           size="sm"
                         />
-                        <span className={`min-w-0 grow truncate text-sm ${canPreview ? 'cursor-pointer hover:underline' : ''}`}>
+                        <span className={`min-w-0 grow truncate ${isMaskedCopy ? 'text-xs' : 'text-sm'} ${canPreview ? 'cursor-pointer hover:underline' : ''}`}>
                           {file.name}
                         </span>
                       </div>
@@ -367,7 +367,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                             className="mr-1 h-6 w-6 cursor-pointer rounded-md border-none p-1 hover:bg-state-base-hover disabled:cursor-not-allowed disabled:opacity-50"
                             onClick={() => onPreviewFile(file)}
                           >
-                            <span className="i-ri-eye-line inline-block size-4 align-middle text-components-button-secondary-text" />
+                            <span className="i-ri-find-replace-line inline-block size-4 align-middle text-components-button-secondary-text" />
                           </button>
                         )}
                         <span className="i-ri-more-fill inline-block size-4 align-middle text-components-button-secondary-text" />
@@ -393,28 +393,42 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                                 <FileTypeIcon
                                   type={EXT_TO_FILE_TYPE[outExt] ?? FileAppearanceTypeEnum.document}
                                   size="sm"
+                                  className="ml-6"
                                 />
                                 <span
-                                  className="min-w-0 grow truncate text-sm text-util-colors-orange-orange-600"
+                                  className="min-w-0 grow truncate text-xs text-util-colors-orange-orange-600"
                                   title={version.output_file_name ?? version.output_path}
                                 >
                                   {version.output_file_name
                                     ?? version.output_path.split(/[\\/]/).pop()}
                                 </span>
-                                <span className="inline-flex h-[18px] shrink-0 items-center rounded bg-[#eff4ff] px-1.5 system-xs-medium text-[#1d4ed8]">
-                                  {modeLabel(version.mode)}
-                                </span>
-                                <span className="inline-flex h-[18px] shrink-0 items-center rounded bg-black/5 px-1.5 system-xs-medium text-text-tertiary">
-                                  {t('docMasking.entityCountBadge', {
-                                    ns: 'datasetDocuments',
-                                    count: entityTotal,
-                                  })}
-                                </span>
-                                {isLatest && (
-                                  <span className="inline-flex h-[18px] shrink-0 items-center rounded bg-green-50 px-1.5 system-xs-medium text-green-700">
-                                    {t('docMasking.latestVersion', { ns: 'datasetDocuments' })}
+                                {/* Fixed-width slots keep the model badge's left edge
+                                    aligned across rows regardless of mode label length,
+                                    entity-count digits, or trailing elements. */}
+                                <span className="w-[104px] shrink-0">
+                                  <span className="inline-flex h-[18px] items-center rounded bg-[#eff4ff] px-1.5 system-xs-medium text-[#1d4ed8]">
+                                    {modeLabel(version.mode)}
                                   </span>
-                                )}
+                                </span>
+                                <span className="flex w-20 shrink-0 justify-end">
+                                  <span className="inline-flex h-[18px] items-center rounded bg-black/5 px-1.5 system-xs-medium text-text-tertiary">
+                                    {t('docMasking.entityCountBadge', {
+                                      ns: 'datasetDocuments',
+                                      count: entityTotal,
+                                    })}
+                                  </span>
+                                </span>
+                                {/* Always render so every version row keeps the same
+                                    badge stack width; non-latest rows reserve the space
+                                    invisibly, keeping the model badge vertically aligned. */}
+                                <span
+                                  className={cn(
+                                    'inline-flex h-[18px] shrink-0 items-center rounded bg-green-50 px-1.5 system-xs-medium text-green-700',
+                                    !isLatest && 'invisible',
+                                  )}
+                                >
+                                  {t('docMasking.latestVersion', { ns: 'datasetDocuments' })}
+                                </span>
                                 <span className="w-20 shrink-0 text-right text-xs text-text-tertiary">
                                   {outputFile ? formatFileSize(outputFile.size) : '-'}
                                 </span>
@@ -426,6 +440,26 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                                       })
                                     : '-'}
                                 </span>
+                                {/* Always reserve the button slot (invisible when the
+                                    output file is off-page or not previewable) so the
+                                    badge stack never shifts between rows. */}
+                                <button
+                                  type="button"
+                                  disabled={isDetecting}
+                                  aria-label={t('docMasking.previewCompare', { ns: 'datasetDocuments' })}
+                                  title={t('docMasking.previewCompare', { ns: 'datasetDocuments' })}
+                                  className={cn(
+                                    'h-6 w-6 shrink-0 cursor-pointer rounded-md border-none p-1 hover:bg-state-base-hover disabled:cursor-not-allowed disabled:opacity-50',
+                                    !(outputFile && isPreviewable(outputFile)) && 'invisible',
+                                  )}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    if (outputFile && isPreviewable(outputFile))
+                                      onPreviewFile(outputFile)
+                                  }}
+                                >
+                                  <span className="i-ri-find-replace-line inline-block size-4 align-middle text-components-button-secondary-text" />
+                                </button>
                               </div>
                             )
                           })}

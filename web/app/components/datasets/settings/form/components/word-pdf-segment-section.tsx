@@ -6,6 +6,7 @@ import { Switch } from '@langgenius/dify-ui/switch'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { SkeletonRectangle } from '@/app/components/base/skeleton'
 import {
   fetchWordPdfSegmentSettings,
   saveWordPdfSegmentSettings,
@@ -84,7 +85,9 @@ const WordPdfSegmentSection = () => {
           <div className={LABEL_CLASS}>{t('form.wordPdfSegment.batchSplit.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
-              <Switch checked={values.batchSplit} onCheckedChange={v => merge('batchSplit', v)} />
+              {loaded
+                ? <Switch checked={values.batchSplit} onCheckedChange={v => merge('batchSplit', v)} />
+                : <SkeletonRectangle className="h-5 w-9 rounded-full opacity-20" />}
               <span className="text-[11px] text-text-tertiary">
                 {t('form.wordPdfSegment.batchSplit.desc', { ns: 'datasetSettings' })}
               </span>
@@ -96,16 +99,20 @@ const WordPdfSegmentSection = () => {
           <div className={LABEL_CLASS}>{t('form.wordPdfSegment.batchMaxChars.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
-              <Input
-                type="number"
-                min={WORDPDF_BATCH_MAX_CHARS_MIN}
-                max={WORDPDF_BATCH_MAX_CHARS_MAX}
-                step={100}
-                value={values.batchMaxChars}
-                onChange={e => merge('batchMaxChars', Number.parseInt(e.target.value || String(WORDPDF_BATCH_MAX_CHARS_DEFAULT), 10) || WORDPDF_BATCH_MAX_CHARS_DEFAULT)}
-                disabled={!values.batchSplit && !values.paraSplit}
-                className="h-7 w-28 text-xs"
-              />
+              {loaded
+                ? (
+                    <Input
+                      type="number"
+                      min={WORDPDF_BATCH_MAX_CHARS_MIN}
+                      max={WORDPDF_BATCH_MAX_CHARS_MAX}
+                      step={100}
+                      value={values.batchMaxChars}
+                      onChange={e => merge('batchMaxChars', Number.parseInt(e.target.value || String(WORDPDF_BATCH_MAX_CHARS_DEFAULT), 10) || WORDPDF_BATCH_MAX_CHARS_DEFAULT)}
+                      disabled={!values.batchSplit && !values.paraSplit}
+                      className="h-7 w-28 text-xs"
+                    />
+                  )
+                : <SkeletonRectangle className="h-7 w-28 rounded-md opacity-20" />}
               <span className="text-[11px] text-text-tertiary">
                 {t('form.wordPdfSegment.batchMaxChars.desc', { ns: 'datasetSettings' })}
               </span>
@@ -126,7 +133,9 @@ const WordPdfSegmentSection = () => {
           <div className={LABEL_CLASS}>{t('form.wordPdfSegment.paraSplit.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
-              <Switch checked={values.paraSplit} onCheckedChange={v => merge('paraSplit', v)} />
+              {loaded
+                ? <Switch checked={values.paraSplit} onCheckedChange={v => merge('paraSplit', v)} />
+                : <SkeletonRectangle className="h-5 w-9 rounded-full opacity-20" />}
               <span className="text-[11px] text-text-tertiary">
                 {t('form.wordPdfSegment.paraSplit.desc', { ns: 'datasetSettings' })}
               </span>

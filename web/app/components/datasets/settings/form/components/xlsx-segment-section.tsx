@@ -7,6 +7,7 @@ import { Switch } from '@langgenius/dify-ui/switch'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { SkeletonRectangle } from '@/app/components/base/skeleton'
 import {
   fetchXlsxSegmentSettings,
   saveXlsxSegmentSettings,
@@ -100,15 +101,19 @@ const XlsxSegmentSection = () => {
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.rowLimit.title', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
-              <Input
-                type="number"
-                step="100"
-                min={XLSX_ROW_RENDER_LIMIT_MIN}
-                max={XLSX_ROW_RENDER_LIMIT_MAX}
-                value={rowLimitText}
-                onChange={e => setRowLimitText(e.target.value)}
-                className="h-7 w-32 text-xs"
-              />
+              {loaded
+                ? (
+                    <Input
+                      type="number"
+                      step="100"
+                      min={XLSX_ROW_RENDER_LIMIT_MIN}
+                      max={XLSX_ROW_RENDER_LIMIT_MAX}
+                      value={rowLimitText}
+                      onChange={e => setRowLimitText(e.target.value)}
+                      className="h-7 w-32 text-xs"
+                    />
+                  )
+                : <SkeletonRectangle className="h-7 w-32 rounded-md opacity-20" />}
               <span className="text-[11px] text-text-tertiary">
                 {t('form.xlsxSegment.rowLimit.rangeHint', {
                   ns: 'datasetSettings',
