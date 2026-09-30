@@ -34,7 +34,7 @@ from sqlalchemy import func, select
 
 from core.rag.extractor.doc_converter import convert_docx_to_doc, convert_xlsx_to_xls
 from extensions.ext_database import db
-from internal.masking_common import MaskingInterruptedError, ModelUnavailableError
+from internal.masking_common import MaskingInterruptedError
 from libs.datetime_utils import beijing_now
 from models.dataset import Dataset
 from models.doc_masking_task import (
@@ -211,6 +211,8 @@ def _run_doc_masking_task_impl(self, task_id: str):
     # code and vice versa).
     from internal.docx_mask.masker import build_masked_output_path as build_docx_path
     from internal.docx_mask.masker import mask_docx_file
+    from internal.pdf_mask.masker import build_masked_output_path as build_pdf_path
+    from internal.pdf_mask.masker import mask_pdf_file
     from internal.xlsx_mask.masker import build_masked_output_path as build_xlsx_path
     from internal.xlsx_mask.masker import mask_xlsx_file
 
@@ -222,6 +224,11 @@ def _run_doc_masking_task_impl(self, task_id: str):
             # masked workbook is converted back to .xls at the save site
             # below so the output keeps the .xls extension.
             return build_xlsx_path, mask_xlsx_file
+        if ext == "pdf":
+            # Image-based/scanned PDFs only (text-layer PDFs fail inside the
+            # masker with a clear business error); output keeps the .pdf
+            # extension and is saved directly at the save site below.
+            return build_pdf_path, mask_pdf_file
         # .docx and legacy .doc both route here; .doc is converted to .docx
         # inside mask_docx_file (core.rag.extractor.doc_converter, LibreOffice
         # headless) before python-docx opens it, and converted back to .doc
@@ -400,17 +407,26 @@ def _run_doc_masking_task_impl(self, task_id: str):
             )
             db.session.commit()
             return
-        except ModelUnavailableError as e:
-            # Detection backend unreachable (e.g. Ollama down).  Without this
-            # branch the masker's per-cell degradation would silently produce
-            # a masked copy with ZERO detected entities — a fake "already
-            # masked" file.  Mark the file FAILED, fail the task and leave
-            # the remaining files PENDING so the task can be re-run once the
-            # backend is back.
-            logger.exception(
-                "Doc masking task %s aborted: detection model unavailable",
-                task_id,
-            )
+        except Exception as e:
+            # Any terminal detection failure (model unavailable, timeout,
+            # save/DB error): persist the message on the file row, fail the
+            # whole task and stop.  Remaining files stay PENDING and are
+            # picked up when the task is re-run; we never skip a failed file
+            # to produce a zero-entity "fake success" masked copy.
+            logger.exception("Failed to mask file: %s", task_file.file_name)
+            # Clean up any orphan masked copy written if save() succeeded
+            # but the subsequent DB update raised (the save → DB update
+            # split makes that window possible).
+            try:
+                if output_path and os.path.exists(output_path):
+                    os.remove(output_path)
+                    logger.warning(
+                        "Removed orphan masked file %s after failure", output_path
+                    )
+            except OSError:
+                logger.exception(
+                    "Failed to clean up orphan masked file %s", output_path
+                )
             db.session.execute(
                 DocMaskingTaskFile.__table__.update()
                 .where(DocMaskingTaskFile.id == task_file.id)
@@ -432,33 +448,6 @@ def _run_doc_masking_task_impl(self, task_id: str):
             )
             db.session.commit()
             return
-        except Exception as e:
-            logger.exception("Failed to mask file: %s", task_file.file_name)
-            # Clean up any orphan masked copy that may have been written if
-            # save() succeeded but the subsequent DB update raised — this
-            # path cannot happen with the old design where save() lived
-            # inside masker() before DB bookkeeping, but the new split
-            # (save → DB update) makes the window possible.
-            try:
-                if output_path and os.path.exists(output_path):
-                    os.remove(output_path)
-                    logger.warning(
-                        "Removed orphan masked file %s after failure", output_path
-                    )
-            except OSError:
-                logger.exception(
-                    "Failed to clean up orphan masked file %s", output_path
-                )
-            db.session.execute(
-                DocMaskingTaskFile.__table__.update()
-                .where(DocMaskingTaskFile.id == task_file.id)
-                .values(
-                    status=DocMaskingTaskFileStatus.FAILED,
-                    error_message=str(e),
-                    completed_at=beijing_now(),
-                )
-            )
-            total_failed += 1
 
         db.session.execute(
             DocMaskingTask.__table__.update()
@@ -492,10 +481,13 @@ def _run_doc_masking_task_impl(self, task_id: str):
         logger.info("Doc masking task %s interrupted during finalisation", task_id)
         return
 
+    # Any failed file makes the task FAILED: a green "completed with
+    # failures" badge previously hid unmasked content behind a fake success
+    # (each failed row carries its message in ``error_message``).
     final_status = (
         DocMaskingTaskStatus.COMPLETED
         if final_failed == 0
-        else (DocMaskingTaskStatus.COMPLETED if final_completed > 0 else DocMaskingTaskStatus.FAILED)
+        else DocMaskingTaskStatus.FAILED
     )
     db.session.execute(
         DocMaskingTask.__table__.update()

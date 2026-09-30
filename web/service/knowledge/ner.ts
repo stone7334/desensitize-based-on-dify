@@ -172,14 +172,13 @@ export function savePiIDetectionMode(data: SavePIIDetectionModeRequest): Promise
 }
 
 // ---------------------------------------------------------------------------
-// Excel (xlsx) masking / render settings — 13 independent code_dictionary
+// Excel (xlsx) masking / render settings — 14 independent code_dictionary
 // rows, each addressed by a distinct code_type.  Each row holds one scalar
 // value so the masker can read / write without parsing / validating a JSON
 // blob, and callers only need to save the fields that actually changed.
 // ---------------------------------------------------------------------------
 
 export const XLSX_CODE_TYPE_ROW_LIMIT = 'xlsxrowlimit'
-export const XLSX_CODE_TYPE_ENABLE = 'xlsxenable'
 export const XLSX_CODE_TYPE_HEADER_ROWS = 'xlsxheaderrows'
 export const XLSX_CODE_TYPE_MERGED_CELL = 'xlsxmergedcell'
 export const XLSX_CODE_TYPE_DELIMITER = 'xlsxdelimiter'
@@ -238,7 +237,6 @@ export async function fetchXlsxRowRenderLimit(): Promise<number> {
 
 export type XlsxSegmentSettings = {
   rowRenderLimit: number
-  globalEnable: boolean
   headerRows: number
   mergedCell: 'top_left' | 'all'
   delimiter: string
@@ -256,7 +254,6 @@ export type XlsxSegmentSettings = {
 
 export const XLSX_SEGMENT_DEFAULTS: XlsxSegmentSettings = {
   rowRenderLimit: XLSX_ROW_RENDER_LIMIT_DEFAULT,
-  globalEnable: true,
   headerRows: 1,
   mergedCell: 'top_left',
   delimiter: '\n',
@@ -303,7 +300,6 @@ type EntriesMap = Record<string, string>
 export async function fetchXlsxSegmentSettings(): Promise<XlsxSegmentSettings> {
   const allCodes = [
     XLSX_CODE_TYPE_ROW_LIMIT,
-    XLSX_CODE_TYPE_ENABLE,
     XLSX_CODE_TYPE_HEADER_ROWS,
     XLSX_CODE_TYPE_MERGED_CELL,
     XLSX_CODE_TYPE_DELIMITER,
@@ -337,7 +333,6 @@ export async function fetchXlsxSegmentSettings(): Promise<XlsxSegmentSettings> {
       XLSX_ROW_RENDER_LIMIT_MIN,
       XLSX_ROW_RENDER_LIMIT_MAX,
     ),
-    globalEnable: _codeBool(map[XLSX_CODE_TYPE_ENABLE] ?? '', d.globalEnable),
     headerRows: _codeInt(map[XLSX_CODE_TYPE_HEADER_ROWS] ?? '', d.headerRows, 0, 20),
     mergedCell: (map[XLSX_CODE_TYPE_MERGED_CELL] as XlsxSegmentSettings['mergedCell'] | undefined) ?? d.mergedCell,
     delimiter: _codeStr(map[XLSX_CODE_TYPE_DELIMITER] ?? '', d.delimiter),
@@ -365,8 +360,6 @@ export async function saveXlsxSegmentSettings(
   }
   if (payload.rowRenderLimit !== undefined && payload.rowRenderLimit !== original.rowRenderLimit)
     push(XLSX_CODE_TYPE_ROW_LIMIT, String(normalizeXlsxRowRenderLimit(payload.rowRenderLimit)))
-  if (payload.globalEnable !== undefined && payload.globalEnable !== original.globalEnable)
-    push(XLSX_CODE_TYPE_ENABLE, String(payload.globalEnable))
   if (payload.headerRows !== undefined && payload.headerRows !== original.headerRows)
     push(XLSX_CODE_TYPE_HEADER_ROWS, String(Math.max(0, Math.min(20, Math.floor(payload.headerRows)))))
   if (payload.mergedCell !== undefined && payload.mergedCell !== original.mergedCell)

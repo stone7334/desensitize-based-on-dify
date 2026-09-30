@@ -30,7 +30,6 @@ import os
 import tempfile
 import unicodedata
 from collections.abc import Callable
-from typing import Any
 
 from docx import Document as DocxDocument
 from docx.oxml.ns import qn
@@ -38,13 +37,22 @@ from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
 from core.rag.extractor.doc_converter import convert_doc_to_docx
+from internal.image_detect import (
+    detect_image_entities as _detect_image_entities,
+)
+from internal.image_detect import (
+    get_image_engine as _get_image_engine,
+)
 from internal.image_mask.burn_in import (
     get_mask_mode,
     load_mask_char_rules,
     parse_mask_char_rule,
 )
-from internal.masking_common import MaskingInterruptedError, ModelUnavailableError
-from internal.qwen_vl.qwen_vl_infer import detect_image_sensitive_entities
+from internal.masking_common import (
+    MaskingDetectionError,
+    MaskingInterruptedError,
+    ModelUnavailableError,
+)
 from internal.raner_local.raner_infer import get_all_sensitive_info
 from libs.datetime_utils import beijing_now
 
@@ -71,9 +79,7 @@ def _load_batch_split() -> bool:
         from extensions.ext_database import db
         from models.code_dictionary import CodeDictionary
 
-        entry = db.session.scalar(
-            select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_BATCH_SPLIT)
-        )
+        entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_BATCH_SPLIT))
         if not entry:
             return True
         return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
@@ -89,9 +95,7 @@ def _load_para_split() -> bool:
         from extensions.ext_database import db
         from models.code_dictionary import CodeDictionary
 
-        entry = db.session.scalar(
-            select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_PARA_SPLIT)
-        )
+        entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_PARA_SPLIT))
         if not entry:
             return True
         return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
@@ -107,9 +111,7 @@ def _load_batch_max_chars() -> int:
         from extensions.ext_database import db
         from models.code_dictionary import CodeDictionary
 
-        entry = db.session.scalar(
-            select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_BATCH_MAX_CHARS)
-        )
+        entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_BATCH_MAX_CHARS))
         if not entry:
             return 4100
         n = int(entry.code_name)
@@ -129,9 +131,7 @@ def _mask_for(original: str) -> str:
     the masked document layout and the recorded char offsets stay stable.
     """
     return "".join(
-        _FULLWIDTH_MASK_CHAR
-        if unicodedata.east_asian_width(ch) in ("W", "F")
-        else _HALFWIDTH_MASK_CHAR
+        _FULLWIDTH_MASK_CHAR if unicodedata.east_asian_width(ch) in ("W", "F") else _HALFWIDTH_MASK_CHAR
         for ch in original
     )
 
@@ -316,9 +316,7 @@ def _resolve_and_apply_mask(
             ent["mask_start"] = ms[0]
             ent["mask_end"] = ms[1]
     raw_spans = [
-        (int(ent["mask_start"]), int(ent["mask_end"]))
-        for ent in entities
-        if "mask_start" in ent and "mask_end" in ent
+        (int(ent["mask_start"]), int(ent["mask_end"])) for ent in entities if "mask_start" in ent and "mask_end" in ent
     ]
     spans = _merge_spans_from_offsets(raw_spans)
     if not spans:
@@ -350,7 +348,7 @@ _BATCH_SEPARATOR = "\n"
 _SENTENCE_END_CHARS = "。！？!?…；;"
 # Closing quotes/brackets directly after a sentence ending stay attached
 # to the preceding piece.
-_CLOSING_AFTER_SENTENCE = "\"”’」』）)】》"
+_CLOSING_AFTER_SENTENCE = '"”’」』）)】》'
 _CLAUSE_END_CHARS = "，、,"
 _WHITESPACE_CHARS = " \t"
 
@@ -417,7 +415,7 @@ def _split_paragraph_text(text: str, max_chars: int) -> list[tuple[int, int]]:
         if n - pos <= max_chars:
             spans.append((pos, n))
             break
-        window = text[pos:pos + max_chars]
+        window = text[pos : pos + max_chars]
         cut = _find_soft_cut_offset(window) or max_chars
         # Defensive: never emit an empty or over-long piece.
         cut = max(1, min(cut, max_chars))
@@ -448,14 +446,12 @@ def _process_text_batch(
     """
     merged_text = _BATCH_SEPARATOR.join(item[4] for item in batch_items)
     try:
-        entities = get_all_sensitive_info(
-            merged_text, mode=mode, tenant_id=tenant_id, scope_ctx=scope_ctx
-        )
-    except ModelUnavailableError:
-        raise
+        entities = get_all_sensitive_info(merged_text, mode=mode, tenant_id=tenant_id, scope_ctx=scope_ctx)
     except Exception:
+        # Never swallow: a failed detection call leaves every slice in this
+        # batch unmasked while the file would still be reported as MASKED.
         logger.exception("Failed to detect batch of %d paragraph slices", len(batch_items))
-        return
+        raise
     if not entities:
         return
 
@@ -506,19 +502,23 @@ def _process_text_batch(
             continue
         _resolve_and_apply_mask(para, ents, char_rules, para_text)
         for ent in ents:
-            text_details.append({
-                **ent,
-                "kind": "text",
-                "location": {**loc, "paragraph_index": idx},
-            })
+            text_details.append(
+                {
+                    **ent,
+                    "kind": "text",
+                    "location": {**loc, "paragraph_index": idx},
+                }
+            )
 
     # 跨边界实体仅审计
     for ent, idx, loc in cross_boundary:
-        text_details.append({
-            **ent,
-            "kind": "text",
-            "location": {**loc, "paragraph_index": idx},
-        })
+        text_details.append(
+            {
+                **ent,
+                "kind": "text",
+                "location": {**loc, "paragraph_index": idx},
+            }
+        )
 
 
 def _mask_paragraph(
@@ -623,9 +623,7 @@ def _resolve_image_part(doc, rel_id: str | None):
 # ---------------------------------------------------------------------------
 
 
-_IMAGE_RELS = (
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
-)
+_IMAGE_RELS = ("http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",)
 
 
 def _document_image_parts(doc) -> list:
@@ -651,9 +649,7 @@ _BLIP_TAG = qn("a:blip")
 _VML_IMAGEDATA_TAG = "{urn:schemas-microsoft-com:vml}imagedata"
 # Legacy VML copies inside <mc:Fallback> are never rendered by docx-preview
 # (it renders the <mc:Choice> branch), so they must not consume an index.
-_MC_FALLBACK_TAG = (
-    "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
-)
+_MC_FALLBACK_TAG = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 
 
 def _document_image_part_order(doc) -> list[str]:
@@ -686,38 +682,6 @@ def _document_image_part_order(doc) -> list[str]:
     return names
 
 
-def _detect_image_entities(img_bytes: bytes, image_url: str, engine: str, mode: str, tenant_id: str) -> Any:
-    """Run the same engine selection as the detection pipeline.
-
-    ``"ocr"`` (PP-OCR + text-mode pipeline) when configured and available,
-    otherwise Qwen2-VL end-to-end.  Both return the project-wide entity
-    schema with ``image_bbox`` coordinates as consumed by
-    ``burn_masked_image``.
-    """
-    # Imported lazily so a missing optional paddleocr install never breaks
-    # the module import (mirrors the detection pipeline behaviour).
-    from internal.paddle_ocr.ocr_infer import (
-        detect_image_sensitive_entities_via_ocr,
-        is_ocr_available,
-    )
-
-    if engine == "ocr" and is_ocr_available():
-        return detect_image_sensitive_entities_via_ocr(img_bytes, image_url, mode=mode, tenant_id=tenant_id)
-    return detect_image_sensitive_entities(img_bytes, image_url)
-
-
-def _get_image_engine() -> str | None:
-    """Read the configured image detection engine (same source as detection)."""
-    try:
-        # Shared with the detection pipeline (controller-level helper).
-        from controllers.console.raner.ner import get_image_detection_engine
-
-        return get_image_detection_engine()
-    except Exception:
-        logger.warning("Failed to read image detection engine, falling back to Qwen2-VL")
-        return None
-
-
 def _process_image_part(
     part,
     image_index: int,
@@ -741,9 +705,11 @@ def _process_image_part(
         entities = _detect_image_entities(part.blob, image_url, engine or "vl", mode, tenant_id)
     except ModelUnavailableError:
         raise  # Backend down — abort the file (task aborts too).
-    except Exception:
-        logger.exception("Image detection failed for %s, image left unchanged", image_url)
-        return [], False
+    except Exception as e:
+        # Failing the whole file (rather than leaving this image unmasked)
+        # keeps image content consistent with the text-failure semantics.
+        logger.exception("Image detection failed for %s", image_url)
+        raise MaskingDetectionError(f"图片检测失败（{image_url}）：{e}") from e
     if not entities:
         return [], False
 
@@ -758,9 +724,9 @@ def _process_image_part(
     ]
     try:
         masked_bytes = burn_masked_image(part.blob, entities, mask_mode, char_rules)
-    except Exception:
-        logger.exception("Image mask burning failed for %s, image left unchanged", image_url)
-        return details, False
+    except Exception as e:
+        logger.exception("Image mask burning failed for %s", image_url)
+        raise MaskingDetectionError(f"图片打码失败（{image_url}）：{e}") from e
     if masked_bytes:
         part._blob = masked_bytes
         return details, True
@@ -793,11 +759,12 @@ def mask_document(
 
     Progress 以**处理单元**为单位：合并时每个批次计 1 个单元，
     单独处理的含图片段落各计 1 个单元，孤儿图片各计 1 个单元。
+
+    Failure semantics: 任何检测/打码调用失败都原样上抛（图片失败包成
+    :class:`MaskingDetectionError`），不跳过内容——调用方据此把文件标记
+    为 FAILED 并持久化错误信息，避免产出 0 实体的"假成功"文件。
     """
-    annotated = [
-        item for item in _iter_annotated_paragraphs(doc)
-        if _paragraph_has_content(item[0])
-    ]
+    annotated = [item for item in _iter_annotated_paragraphs(doc) if _paragraph_has_content(item[0])]
 
     # Global ordering of image parts
     all_parts = _document_image_parts(doc)
@@ -849,11 +816,7 @@ def mask_document(
 
         # 段内切片：开启且超长时按软边界切成多片；关闭（或不超长）时一片，
         # 此时切片起点恒为 0、切片即段落全文，与历史行为完全一致。
-        spans = (
-            _split_paragraph_text(text, batch_max_chars)
-            if para_split
-            else [(0, len(text))]
-        )
+        spans = _split_paragraph_text(text, batch_max_chars) if para_split else [(0, len(text))]
 
         for slice_start, slice_end in spans:
             slice_text = text[slice_start:slice_end]
@@ -894,17 +857,16 @@ def mask_document(
 
         if unit_type == "batch":
             batch_items = unit[1]
-            try:
-                _process_text_batch(
-                    batch_items, mode, tenant_id, scope_ctx,
-                    char_rules, text_details,
-                )
-            except ModelUnavailableError:
-                raise
-            except Exception:
-                logger.exception(
-                    "Failed to process batch of %d paragraph slices", len(batch_items)
-                )
+            # Terminal detection failures propagate: the task marks this
+            # file FAILED with the model error message.
+            _process_text_batch(
+                batch_items,
+                mode,
+                tenant_id,
+                scope_ctx,
+                char_rules,
+                text_details,
+            )
 
         elif unit_type == "single":
             para, paragraph_index, base_location = unit[1]
@@ -912,15 +874,7 @@ def mask_document(
 
             # 文本检测（单段落，向后兼容路径）
             if _paragraph_has_text(para):
-                try:
-                    entities = _mask_paragraph(
-                        para, mode, tenant_id, scope_ctx, char_rules
-                    )
-                except ModelUnavailableError:
-                    raise
-                except Exception:
-                    logger.exception("Failed to mask paragraph, skipping it")
-                    entities = []
+                entities = _mask_paragraph(para, mode, tenant_id, scope_ctx, char_rules)
                 location = {**base_location, "paragraph_index": paragraph_index}
                 for ent in entities:
                     text_details.append({**ent, "kind": "text", "location": location})
@@ -1013,8 +967,10 @@ def mask_docx_file(
     :func:`build_masked_output_path`).
 
     Never modifies ``file_path``.  Raises :class:`MaskingInterruptedError`
-    when ``should_stop_cb`` reports the task was halted mid-mask.  All other
-    per-paragraph / per-image failures are logged and skipped.
+    when ``should_stop_cb`` reports the task was halted mid-mask.  Any other
+    detection failure (text batch, single paragraph or image detection /
+    burning) propagates to the caller, which marks the file FAILED and
+    persists the error message — content is never skipped silently.
 
     ``progress_cb(processed, total)`` (optional) reports progress in
     **paragraph units** — every ``<w:p>`` element that has text or an
@@ -1061,7 +1017,10 @@ def mask_docx_file(
             temp_dir_for_doc.cleanup()
 
     text_entity_details, image_entity_details, images_masked = mask_document(
-        doc, mode, tenant_id, scope_ctx,
+        doc,
+        mode,
+        tenant_id,
+        scope_ctx,
         progress_cb=progress_cb,
         should_stop_cb=should_stop_cb,
         batch_split=_load_batch_split(),

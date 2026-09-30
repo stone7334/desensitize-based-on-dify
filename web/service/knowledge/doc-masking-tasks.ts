@@ -229,6 +229,13 @@ export type MaskedTextEntity = {
   source?: string | null
   privacy_level?: string | null
   location: MaskedTextEntityLocation
+  /** PDF text redaction: 0-based page index the entity was found on. */
+  image_index?: number
+  /**
+   * PDF text redaction: 0–1000 normalised bbox quad ([[x,y]×4]) so the
+   * compare view can highlight text entities the same way as image ones.
+   */
+  image_bbox?: number[] | number[][] | null
 }
 
 export type MaskedImageEntity = {

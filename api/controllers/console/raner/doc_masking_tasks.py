@@ -49,11 +49,12 @@ from .ner import (
 
 logger = logging.getLogger(__name__)
 
-# Masking supports Word (.docx + legacy .doc) and Excel (.xlsx + legacy .xls) documents.
+# Masking supports Word (.docx + legacy .doc), Excel (.xlsx + legacy .xls)
+# and PDF (.pdf, image-based/scanned files) documents.
 # Legacy .doc is converted to .docx on the fly by doc_converter.convert_doc_to_docx
 # (LibreOffice headless) before the python-docx-based masker touches it; likewise
 # .xls is converted to .xlsx by doc_converter.convert_xls_to_xlsx.
-DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {"docx", "doc", "xlsx", "xls"}
+DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {"docx", "doc", "xlsx", "xls", "pdf"}
 
 
 # ---------------------------------------------------------------------------
@@ -876,6 +877,16 @@ class LocalFileDownloadApi(Resource):
                 mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 as_attachment=False,
                 download_name=download_name,
+            )
+
+        if ext == "pdf":
+            # PDF is served as-is (no conversion); the frontend uses
+            # react-pdf-highlighter for both preview and compare.
+            return send_file(
+                normalized,
+                mimetype="application/pdf",
+                as_attachment=False,
+                download_name=file_name,
             )
 
         mimetype = (

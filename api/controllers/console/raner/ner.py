@@ -2410,7 +2410,9 @@ class LocalFileBrowseApi(Resource):
         Query parameters:
             - ``path``: absolute directory path to browse (required)
             - ``page``: 1-based page index for the file list (default 1)
-            - ``limit``: files per page (default 10, max 200)
+            - ``limit``: files per page (default 10, max 2000); pass ``0``
+              to return every matching file in one response without paging
+              (used by the doc-masking file list, which has no pager UI)
 
         Response ``files.data[]`` items:
             - ``name`` / ``absolute_path`` / ``extension`` / ``size`` / ``mtime``
@@ -2443,7 +2445,9 @@ class LocalFileBrowseApi(Resource):
             limit = int(request.args.get("limit", 10))
         except (TypeError, ValueError):
             limit = 10
-        limit = max(1, min(limit, 200))
+        # limit=0 disables file paging (single full listing); non-zero keeps
+        # the classic page slice with a sane ceiling.
+        limit = max(0, min(limit, 2000))
 
         # ---- Special case: root-level browsing (no path specified) ----------
         # Return the allowed browse roots (e.g. Windows drives) as folders so
@@ -2564,10 +2568,14 @@ class LocalFileBrowseApi(Resource):
         files.sort(key=lambda x: x["name"].lower())
 
         # ---- 2. paginate files --------------------------------------------
+        # With limit=0 the full listing is returned (no slicing).
         total = len(files)
-        start_idx = (page - 1) * limit
-        end_idx = start_idx + limit
-        page_files = files[start_idx:end_idx]
+        if limit > 0:
+            start_idx = (page - 1) * limit
+            end_idx = start_idx + limit
+            page_files = files[start_idx:end_idx]
+        else:
+            page_files = files
 
         # ---- 2.1 query documents that have been detected for these files -
         if page_files:

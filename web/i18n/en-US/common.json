@@ -151,6 +151,7 @@
   "dataSource.website.inactive": "Inactive",
   "dataSource.website.title": "Website",
   "dataSource.website.with": "With",
+  "datasetMenus.dashboard": "Overview",
   "datasetMenus.dataRelationViewer": "Data Relation Viewer",
   "datasetMenus.detectionTaskManagement": "Detection Tasks",
   "datasetMenus.docMasking": "Batch Local Document Masking",

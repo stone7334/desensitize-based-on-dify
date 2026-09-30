@@ -139,26 +139,7 @@ const XlsxSegmentSection = () => {
         </div>
       </div>
 
-      {/* 1. Masking strategy */}
-      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
-        <i className="i-ri-shield-check-line size-4 shrink-0 text-text-secondary" />
-        {t('form.xlsxSegment.globalEnable.title', { ns: 'datasetSettings' })}
-      </div>
-      <div className={CARD_CLASS}>
-        <div className={ROW_CLASS}>
-          <div className={LABEL_CLASS}>{t('form.xlsxSegment.globalEnable.label', { ns: 'datasetSettings' })}</div>
-          <div className="grow">
-            <div className="flex items-center gap-2">
-              <Switch checked={values.globalEnable} onCheckedChange={v => merge('globalEnable', v)} />
-              <span className="text-[11px] text-text-tertiary">
-                {t('form.xlsxSegment.globalEnable.desc', { ns: 'datasetSettings' })}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 2. Row-level parameters */}
+      {/* 1. Row-level parameters */}
       <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
         <i className="i-ri-table-line size-4 shrink-0 text-text-secondary" />
         {t('form.xlsxSegment.rowLevel.title', { ns: 'datasetSettings' })}
@@ -190,7 +171,6 @@ const XlsxSegmentSection = () => {
               value={values.multilevelHeader}
               onValueChange={v => merge('multilevelHeader', v as XlsxSegmentSettings['multilevelHeader'])}
               className="flex flex-col items-start gap-y-2"
-              disabled={!values.globalEnable}
             >
               <label className="flex cursor-pointer items-center gap-1.5">
                 <Radio value="join" />
@@ -261,7 +241,7 @@ const XlsxSegmentSection = () => {
         </div>
       </div>
 
-      {/* 3. Cell-fallback parameters */}
+      {/* 2. Cell-fallback parameters */}
       <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
         <i className="i-ri-cell size-4 shrink-0 text-text-secondary" />
         {t('form.xlsxSegment.cellFallback.title', { ns: 'datasetSettings' })}
@@ -309,7 +289,7 @@ const XlsxSegmentSection = () => {
         </div>
       </div>
 
-      {/* 4. Masking output */}
+      {/* 3. Masking output */}
       <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
         <i className="i-ri-output-line size-4 shrink-0 text-text-secondary" />
         {t('form.xlsxSegment.output.title', { ns: 'datasetSettings' })}

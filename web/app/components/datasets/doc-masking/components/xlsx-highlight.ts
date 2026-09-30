@@ -52,11 +52,37 @@ function listSheetFiles(entries: XlsxEntries): string[] {
 // packages (the project depends on the preset packages only).
 // ---------------------------------------------------------------------------
 
+/**
+ * Univer scroll tuple: first fully/partially visible row & column plus the
+ * sub-cell pixel offset inside it.  ``scrollX/Y`` are converted into this
+ * tuple via ``getOffsetRelativeToRowCol`` and the tuple round-trips through
+ * the ``sheet.operation.set-scroll`` command — it is the canonical,
+ * pixel-exact position shared between the two compare panels.
+ */
+export type XlsxScrollTuple = {
+  sheetViewStartRow: number
+  sheetViewStartColumn: number
+  offsetX: number
+  offsetY: number
+}
+
+type XlsxRowColOffset = {
+  row: number
+  column: number
+  columnOffset: number
+  rowOffset: number
+}
+
 export type XlsxSkeletonLike = {
   scrollX: number
   scrollY: number
   scaleX: number
   scaleY: number
+  /**
+   * Inverse-map pixel scroll positions back to { row, column, sub-cell
+   * offset } (native WorkbookSkeleton method, core 0.25).
+   */
+  getOffsetRelativeToRowCol: (scrollX: number, scrollY: number) => XlsxRowColOffset
   /**
    * Cumulative row heights in skeleton px: [h(row0), h(row0)+h(row1), …].
    * Backs the frozen-scroll pixel correction (Univer scroll math counts
@@ -91,6 +117,8 @@ export type XlsxSheetLike = {
 }
 
 export type XlsxWorkbookLike = {
+  /** Facade workbook id (FWorkbook.getId, equals the OOXML unit id). */
+  getId: () => string
   getSheets: () => XlsxSheetLike[]
   getActiveSheet: () => XlsxSheetLike
   setActiveSheet: (sheet: XlsxSheetLike | string) => XlsxSheetLike
@@ -290,6 +318,56 @@ export function clampWorkbookRows<T extends ImportedWorkbookData>(workbookData: 
     }
   }
   return workbookData
+}
+
+/** Minimal cell surface touched by fixFormulaObjectValues. */
+type ObjectValueCell = {
+  v?: unknown
+  t?: unknown
+  f?: string
+  si?: string
+}
+
+/**
+ * Repair formula cells imported from an openpyxl-resaved workbook.
+ *
+ * openpyxl drops every formula's cached result on save, so exceljs exposes
+ * the cell as ``{ formula: '...' }`` with no result.  univer-file-import
+ * then falls back to putting the formula DESCRIPTOR OBJECT itself into the
+ * cell's ``v`` field, which Univer renders as the literal text
+ * ``[object Object]``.
+ *
+ * Fix (before workbook creation): every cell whose ``v`` is an object loses
+ * ``v`` and any stale type marker.  With the formula (``f`` or shared id
+ * ``si``) preserved and no ``v``, Univer's default WHEN_EMPTY calculation
+ * mode (``initialFormulaComputing=1``) computes the cell automatically on
+ * workbook load — no manual recalculation command is needed.  A cell with
+ * neither value nor formula is meaningless and is removed entirely.
+ * Mutates in place; returns the number of repaired cells.
+ */
+export function fixFormulaObjectValues(workbookData: ImportedWorkbookData): number {
+  if (!workbookData.sheets)
+    return 0
+  let fixed = 0
+  for (const sheet of Object.values(workbookData.sheets)) {
+    const cellData = sheet.cellData as PrimitiveMatrix<ObjectValueCell> | undefined
+    if (!cellData)
+      continue
+    for (const row of Object.values(cellData)) {
+      if (!row)
+        continue
+      for (const [colKey, cell] of Object.entries(row)) {
+        if (!cell || cell.v === null || typeof cell.v !== 'object')
+          continue
+        delete cell.v
+        delete cell.t
+        fixed++
+        if (!cell.f && !cell.si)
+          delete row[colKey as unknown as number]
+      }
+    }
+  }
+  return fixed
 }
 
 // ---------------------------------------------------------------------------

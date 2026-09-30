@@ -90,9 +90,11 @@ const DocMaskingSidebar: FC<DocMaskingSidebarProps> = ({
   const totalFiles = task?.total_files ?? 0
   const currentFileIndex = task?.current_file_index ?? 0
   const completedFiles = task?.completed_files ?? 0
-  const progressPercent = totalFiles > 0
-    ? Math.round((currentFileIndex / totalFiles) * 100)
-    : 0
+  const progressPercent = taskStatus === 'completed'
+    ? 100
+    : totalFiles > 0
+      ? Math.round((completedFiles / totalFiles) * 100)
+      : 0
   const paragraphIndex = task?.current_paragraph_index ?? 0
   const paragraphTotal = task?.current_paragraph_total ?? 0
   const paragraphPercent = paragraphTotal > 0

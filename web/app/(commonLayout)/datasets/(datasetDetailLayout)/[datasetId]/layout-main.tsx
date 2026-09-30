@@ -3,6 +3,8 @@ import type { RemixiconComponentType } from '@remixicon/react'
 import type { FC } from 'react'
 import { cn } from '@langgenius/dify-ui/cn'
 import {
+  RiDashboardFill,
+  RiDashboardLine,
   RiEqualizer2Fill,
   RiEqualizer2Line,
   RiFileShield2Fill,
@@ -101,6 +103,13 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
   const navigation = useMemo(() => {
     const baseNavigation = [
       {
+        name: t('datasetMenus.dashboard', { ns: 'common' }),
+        href: `/datasets/${datasetId}/dashboard`,
+        icon: RiDashboardLine,
+        selectedIcon: RiDashboardFill,
+        disabled: false,
+      },
+      {
         name: t('datasetMenus.localDocDetection', { ns: 'common' }),
         href: `/datasets/${datasetId}/sensitiveDetection`,
         icon: RiShieldKeyholeLine,
@@ -167,7 +176,8 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
         selectedIcon: PipelineFill as RemixiconComponentType,
         disabled: false,
       })
-      baseNavigation.unshift({
+      // Insert after "概览首页" (dashboard) so the overview stays first.
+      baseNavigation.splice(1, 0, {
         name: t('datasetMenus.documentUploadCheck', { ns: 'common' }),
         href: `/datasets/${datasetId}/documents`,
         icon: RiFileTextLine,

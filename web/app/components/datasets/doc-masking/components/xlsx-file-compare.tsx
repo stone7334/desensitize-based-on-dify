@@ -1,8 +1,11 @@
 'use client'
 import type { FC, RefObject } from 'react'
 import type { UnifiedEntity } from './masking-entity-sidebar'
-import type { XlsxCellLocation, XlsxEntityCell, XlsxWorkbookLike } from './xlsx-highlight'
+import type { XlsxCellLocation, XlsxEntityCell, XlsxScrollTuple, XlsxWorkbookLike } from './xlsx-highlight'
 import type { MaskedImageEntity, MaskedTextEntity } from '@/service/knowledge/doc-masking-tasks'
+import { cn } from '@langgenius/dify-ui/cn'
+import { StatusDot } from '@langgenius/dify-ui/status-dot'
+import { Switch } from '@langgenius/dify-ui/switch'
 import { useQuery } from '@tanstack/react-query'
 import { LocaleType } from '@univerjs/core'
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core'
@@ -22,7 +25,7 @@ import { getMaskedFileByOriginalPath, getMaskedTaskFileEntities } from '@/servic
 import { fetchXlsxRowRenderLimit } from '@/service/knowledge/ner'
 import { fetchLocalDocxArrayBuffer } from '@/service/knowledge/sensitive-detection'
 import MaskingEntitySidebar from './masking-entity-sidebar'
-import { applyEntityCellFills, blendWithWhite, clampWorkbookRows, fixColumnWidthUnits, fixFloatingImageAnchors, fixRichTextBodyFormat, fixRowHeightUnits, getCellRectInHost, getSheetIndex, pulseXlsxCell, reshapeSheetDrawingResource } from './xlsx-highlight'
+import { applyEntityCellFills, blendWithWhite, clampWorkbookRows, fixColumnWidthUnits, fixFloatingImageAnchors, fixFormulaObjectValues, fixRichTextBodyFormat, fixRowHeightUnits, getCellRectInHost, getSheetIndex, pulseXlsxCell, reshapeSheetDrawingResource } from './xlsx-highlight'
 import '@univerjs/preset-sheets-core/lib/index.css'
 import '@univerjs/preset-sheets-drawing/lib/index.css'
 
@@ -153,11 +156,19 @@ function extractImageAnchors(
 
 export type XlsxPreviewHandle = {
   getActiveSheetIndex: () => number
-  activateSheet: (index: number) => void
+  /**
+   * Switch to ``index``; when ``scroll`` is provided the panel waits for the
+   * new sheet's skeleton and lands on the tuple with a smooth animation.
+   */
+  activateSheet: (index: number, scroll?: XlsxScrollTuple | null) => void
   jumpTo: (loc: XlsxCellLocation) => void
   /** Activate / scroll / pulse at a floating picture's anchor cell. */
   jumpToImage: (sheetIndex: number, imageIndex: number) => XlsxCellLocation | null
   getEntityRect: (loc: XlsxCellLocation) => DOMRect | null
+  /** Current scroll tuple of the active sheet (null if not ready). */
+  getScrollTuple: () => XlsxScrollTuple | null
+  /** Pixel-exact scroll; ``duration`` ms enables Univer's smooth scroll. */
+  applyScroll: (scroll: XlsxScrollTuple, duration?: number) => void
 }
 
 type XlsxUniverPreviewProps = {
@@ -172,12 +183,56 @@ type XlsxUniverPreviewProps = {
   entitiesReady: boolean
   entities: XlsxEntityCell[]
   onActiveSheetChange: (sheetIndex: number) => void
+  /** Fired (rAF-coalesced) for every local/user-driven scroll position change. */
+  onScrollChange: (scroll: XlsxScrollTuple) => void
   onReadyChange: (ready: boolean) => void
   /** React 19 style callback ref: receives the imperative handle on mount, null on unmount. */
   handleRef: (handle: XlsxPreviewHandle | null) => void
 }
 
 const fileNameOf = (path: string) => path.split(/[\\/]/).pop() || path
+
+/** Facade API surface of a live Univer instance. */
+type UniverAPIInstance = ReturnType<typeof createUniver>['univerAPI']
+
+const SET_SCROLL_COMMAND_ID = 'sheet.operation.set-scroll'
+// Smooth scroll duration (ms) when landing on a position after a sheet
+// switch — the only case with a large positional jump.
+const SHEET_SWITCH_SCROLL_MS = 200
+// Max frames to wait for the new sheet's skeleton after a forced switch.
+const SKELETON_WAIT_MAX_FRAMES = 40
+
+const tupleSame = (a: XlsxScrollTuple, b: XlsxScrollTuple): boolean =>
+  a.sheetViewStartRow === b.sheetViewStartRow
+  && a.sheetViewStartColumn === b.sheetViewStartColumn
+  && Math.abs(a.offsetX - b.offsetX) <= 0.1
+  && Math.abs(a.offsetY - b.offsetY) <= 0.1
+
+const tupleCloseTo = (a: XlsxScrollTuple, b: XlsxScrollTuple): boolean =>
+  a.sheetViewStartRow === b.sheetViewStartRow
+  && a.sheetViewStartColumn === b.sheetViewStartColumn
+  && Math.abs(a.offsetX - b.offsetX) <= 0.5
+  && Math.abs(a.offsetY - b.offsetY) <= 0.5
+
+/** Read the active sheet's current scroll tuple (null until the skeleton is ready). */
+const readScrollTuple = (workbook: XlsxWorkbookLike): XlsxScrollTuple | null => {
+  const sheet = workbook.getActiveSheet()
+  const skeleton = sheet?.getSkeleton()
+  if (!sheet || !skeleton)
+    return null
+  try {
+    const off = skeleton.getOffsetRelativeToRowCol(skeleton.scrollX, skeleton.scrollY)
+    return {
+      sheetViewStartRow: off.row,
+      sheetViewStartColumn: off.column,
+      offsetX: off.columnOffset,
+      offsetY: off.rowOffset,
+    }
+  }
+  catch {
+    return null
+  }
+}
 
 /**
  * One side of the xlsx compare view: a chrome-less Univer workbook whose
@@ -193,6 +248,7 @@ const XlsxUniverPreview = ({
   entitiesReady,
   entities,
   onActiveSheetChange,
+  onScrollChange,
   onReadyChange,
   handleRef,
 }: XlsxUniverPreviewProps) => {
@@ -200,6 +256,8 @@ const XlsxUniverPreview = ({
   const [containerId] = useState(() => `univer-xlsx-${Math.random().toString(36).slice(2)}`)
   const [failed, setFailed] = useState(false)
   const workbookRef = useRef<XlsxWorkbookLike | null>(null)
+  // Facade API of the live Univer instance (set-scroll command execution).
+  const univerAPIInstanceRef = useRef<UniverAPIInstance | null>(null)
   // Per-sheet floating-image anchor cells, indexed by backend image_index.
   const imageAnchorsRef = useRef<XlsxImageAnchorMap>(new Map())
   // Latest-prop refs so the one-time init effect always reads current values.
@@ -207,8 +265,20 @@ const XlsxUniverPreview = ({
   entitiesRef.current = entities
   const sheetChangeCbRef = useRef(onActiveSheetChange)
   sheetChangeCbRef.current = onActiveSheetChange
+  const scrollChangeCbRef = useRef(onScrollChange)
+  scrollChangeCbRef.current = onScrollChange
   const readyCbRef = useRef(onReadyChange)
   readyCbRef.current = onReadyChange
+  // Last scroll tuple observed/reported by the rAF watcher.  Null means
+  // "first frame of a fresh workbook" — swallowed (both panels start at 0).
+  const lastScrollRef = useRef<XlsxScrollTuple | null>(null)
+  // While set, the watcher treats scroll changes as the echo of an
+  // externally applied target and must not report them back.  Scoped to a
+  // sheet id so pre-switch frames on the old sheet never converge early.
+  const externalScrollRef = useRef<{ sheetId: string, scroll: XlsxScrollTuple } | null>(null)
+  // Timestamp (ms) until which locally observed scroll changes are treated
+  // as the panel's own sidebar-jump animation and must not be reported.
+  const suppressScrollUntilRef = useRef(0)
   const { i18n } = useTranslation()
 
   useEffect(() => {
@@ -249,6 +319,10 @@ const XlsxUniverPreview = ({
         // 但 Univer 期望 p={ body: { dataStream+'\r\n', textRuns, paragraphs, ... } }
         // 缺 body 层导致 Univer 读不到 textRuns,回退到单元格级样式,丢失 per-run 字体。
         fixRichTextBodyFormat(workbookData)
+        // openpyxl drops formula cached results; univer-file-import then
+        // puts the formula descriptor object into v ("[object Object]").
+        // Strip it so Univer's WHEN_EMPTY mode recalculates on load.
+        fixFormulaObjectValues(workbookData)
         clampWorkbookRows(workbookData, rowLimit)
         // Bake entity highlights into cell backgrounds BEFORE workbook
         // creation: entity cells get the type colour as their real cell
@@ -283,6 +357,7 @@ const XlsxUniverPreview = ({
             UniverSheetsDrawingPreset({}),
           ],
         })
+        univerAPIInstanceRef.current = univerAPI
         univerAPI.createWorkbook(workbookData)
         // univer-file-import 把浮动图片放进 SHEET_DRAWING_PLUGIN resource,但该
         // resource 的 onLoad 只把数据注册到 SheetDrawingService,渲染层不会据此
@@ -314,8 +389,50 @@ const XlsxUniverPreview = ({
           },
         )
 
+        // Per-frame scroll watcher.  Univer scrolls its canvas internally
+        // (no DOM scroll event), so positions are polled: local/user-driven
+        // changes are reported to the parent, echoes of externally applied
+        // scroll — and the brief jump animation from sidebar clicks — are
+        // suppressed so no feedback ping-pong occurs.
+        let scrollRaf = 0
+        const watchScroll = () => {
+          scrollRaf = requestAnimationFrame(watchScroll)
+          const wb = workbookRef.current
+          if (!wb)
+            return
+          const cur = readScrollTuple(wb)
+          if (!cur)
+            return
+          if (performance.now() < suppressScrollUntilRef.current) {
+            lastScrollRef.current = cur
+            externalScrollRef.current = null
+            return
+          }
+          const ext = externalScrollRef.current
+          if (ext) {
+            if (wb.getActiveSheet().getSheetId() === ext.sheetId) {
+              lastScrollRef.current = cur
+              if (tupleCloseTo(cur, ext.scroll))
+                externalScrollRef.current = null
+            }
+            return
+          }
+          const last = lastScrollRef.current
+          if (!last) {
+            // First frame of a fresh workbook — swallow; both panels open
+            // at their saved (0,0) position.
+            lastScrollRef.current = cur
+          }
+          else if (!tupleSame(last, cur)) {
+            lastScrollRef.current = cur
+            scrollChangeCbRef.current(cur)
+          }
+        }
+        scrollRaf = requestAnimationFrame(watchScroll)
+
         const unitId = workbookData.id
         disposeUniver = () => {
+          cancelAnimationFrame(scrollRaf)
           disposable.dispose()
           if (unitId != null)
             univerAPI.disposeUnit(unitId)
@@ -332,7 +449,11 @@ const XlsxUniverPreview = ({
       controller?.abort()
       readyCbRef.current(false)
       workbookRef.current = null
+      univerAPIInstanceRef.current = null
       imageAnchorsRef.current = new Map()
+      lastScrollRef.current = null
+      externalScrollRef.current = null
+      suppressScrollUntilRef.current = 0
       disposeUniver?.()
       document.getElementById(containerId)?.replaceChildren()
     }
@@ -342,45 +463,107 @@ const XlsxUniverPreview = ({
   }, [datasetId, path, rowLimit, i18n.language, containerId, entitiesReady])
 
   // Stable imperative handle (refs always read the live workbook).
-  const handle = useMemo<XlsxPreviewHandle>(() => ({
-    getActiveSheetIndex: () => {
+  const handle = useMemo<XlsxPreviewHandle>(() => {
+    // The panel's own jump (sidebar entity click) animates the view for
+    // ~200ms on BOTH panels independently; suppress reporting that window.
+    const armJumpSuppress = () => {
+      suppressScrollUntilRef.current = performance.now() + 300
+    }
+    const applyScrollLocal = (scroll: XlsxScrollTuple, duration?: number) => {
       const workbook = workbookRef.current
-      if (!workbook)
-        return 0
-      return getSheetIndex(workbook, workbook.getActiveSheet().getSheetId())
-    },
-    activateSheet: (index) => {
-      const workbook = workbookRef.current
-      const sheet = workbook?.getSheets()[index]
-      if (workbook && sheet && workbook.getActiveSheet().getSheetId() !== sheet.getSheetId())
+      const api = univerAPIInstanceRef.current
+      const sheet = workbook?.getActiveSheet()
+      if (!workbook || !api || !sheet)
+        return
+      // Arm echo suppression scoped to the sheet the command targets.
+      externalScrollRef.current = { sheetId: sheet.getSheetId(), scroll }
+      lastScrollRef.current = scroll
+      void api.executeCommand(SET_SCROLL_COMMAND_ID, {
+        unitId: workbook.getId(),
+        sheetId: sheet.getSheetId(),
+        sheetViewStartRow: scroll.sheetViewStartRow,
+        sheetViewStartColumn: scroll.sheetViewStartColumn,
+        offsetX: scroll.offsetX,
+        offsetY: scroll.offsetY,
+        duration,
+      })
+    }
+    return {
+      getActiveSheetIndex: () => {
+        const workbook = workbookRef.current
+        if (!workbook)
+          return 0
+        return getSheetIndex(workbook, workbook.getActiveSheet().getSheetId())
+      },
+      activateSheet: (index, scroll) => {
+        const workbook = workbookRef.current
+        const sheet = workbook?.getSheets()[index]
+        if (!workbook || !sheet)
+          return
+        if (workbook.getActiveSheet().getSheetId() === sheet.getSheetId()) {
+          if (scroll)
+            applyScrollLocal(scroll, SHEET_SWITCH_SCROLL_MS)
+          return
+        }
+        if (scroll) {
+        // Arm up-front: frames emitted while the switch animation runs
+        // (including old-sheet frames) must never be reported back.
+          externalScrollRef.current = { sheetId: sheet.getSheetId(), scroll }
+          lastScrollRef.current = scroll
+        }
         workbook.setActiveSheet(sheet)
-    },
-    jumpTo: (loc) => {
-      const host = hostRef.current
-      const workbook = workbookRef.current
-      if (host && workbook)
+        if (scroll) {
+        // Wait for the new sheet's skeleton, then land on the tuple with
+        // a smooth animation. Bounded fallback keeps state unstuck.
+          let frames = 0
+          const tryApply = () => {
+            frames++
+            const wb = workbookRef.current
+            const active = wb?.getActiveSheet()
+            const ready = active?.getSheetId() === sheet.getSheetId() && !!active?.getSkeleton()
+            if (ready || frames > SKELETON_WAIT_MAX_FRAMES)
+              applyScrollLocal(scroll, SHEET_SWITCH_SCROLL_MS)
+            else
+              requestAnimationFrame(tryApply)
+          }
+          requestAnimationFrame(tryApply)
+        }
+      },
+      jumpTo: (loc) => {
+        const host = hostRef.current
+        const workbook = workbookRef.current
+        if (host && workbook) {
+          armJumpSuppress()
+          pulseXlsxCell(host, workbook, loc)
+        }
+      },
+      jumpToImage: (sheetIndex, imageIndex) => {
+        const host = hostRef.current
+        const workbook = workbookRef.current
+        const anchor = imageAnchorsRef.current.get(sheetIndex)?.[imageIndex]
+        if (!host || !workbook || !anchor)
+          return null
+        const loc: XlsxCellLocation = {
+          sheet_index: sheetIndex,
+          row: anchor.row,
+          col: anchor.col,
+        }
+        armJumpSuppress()
         pulseXlsxCell(host, workbook, loc)
-    },
-    jumpToImage: (sheetIndex, imageIndex) => {
-      const host = hostRef.current
-      const workbook = workbookRef.current
-      const anchor = imageAnchorsRef.current.get(sheetIndex)?.[imageIndex]
-      if (!host || !workbook || !anchor)
-        return null
-      const loc: XlsxCellLocation = {
-        sheet_index: sheetIndex,
-        row: anchor.row,
-        col: anchor.col,
-      }
-      pulseXlsxCell(host, workbook, loc)
-      return loc
-    },
-    getEntityRect: (loc) => {
-      const host = hostRef.current
-      const workbook = workbookRef.current
-      return host && workbook ? getCellRectInHost(host, workbook, loc) : null
-    },
-  }), [])
+        return loc
+      },
+      getEntityRect: (loc) => {
+        const host = hostRef.current
+        const workbook = workbookRef.current
+        return host && workbook ? getCellRectInHost(host, workbook, loc) : null
+      },
+      getScrollTuple: () => {
+        const workbook = workbookRef.current
+        return workbook ? readScrollTuple(workbook) : null
+      },
+      applyScroll: applyScrollLocal,
+    }
+  }, [])
 
   useEffect(() => {
     handleRef(handle)
@@ -523,6 +706,9 @@ type XlsxFileCompareProps = {
   onBack: () => void
 }
 
+/** localStorage key for the linked-scrolling toggle (shared with docx compare). */
+const SCROLL_SYNC_STORAGE_KEY = 'doc-masking-compare-scroll-sync'
+
 const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack }) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
@@ -536,6 +722,13 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
   const [rightReady, setRightReady] = useState(false)
   // Per-sheet browser render limit (settings → Excel 分段策略).
   const [rowLimit, setRowLimit] = useState<number | null>(null)
+  // Linked scrolling of the two panels, on by default; same preference key
+  // as the docx compare page so the choice carries across both file kinds.
+  const [scrollSync, setScrollSync] = useState<boolean>(() => {
+    if (typeof window !== 'undefined')
+      return localStorage.getItem(SCROLL_SYNC_STORAGE_KEY) !== '0'
+    return true
+  })
 
   const leftHandleRef = useRef<XlsxPreviewHandle | null>(null)
   const rightHandleRef = useRef<XlsxPreviewHandle | null>(null)
@@ -543,9 +736,21 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
   const rightPanelRef = useRef<HTMLDivElement | null>(null)
   // Re-entrancy guard for forced left/right sheet-tab synchronisation.
   const syncingSheetRef = useRef(false)
+  // True during a sheet-switch settle window: per-frame scroll reports are
+  // replaced by the tuple carried with activateSheet (avoids mid-switch
+  // frame echoes); released on a bounded timeout so state cannot stick.
+  const sheetSwitchingRef = useRef(false)
 
   useEffect(() => {
     fetchXlsxRowRenderLimit().then(setRowLimit).catch(() => setRowLimit(5000))
+  }, [])
+
+  const toggleScrollSync = useCallback(() => {
+    setScrollSync((prev) => {
+      const next = !prev
+      localStorage.setItem(SCROLL_SYNC_STORAGE_KEY, next ? '1' : '0')
+      return next
+    })
   }, [])
 
   const { data: entitiesData, isLoading: entitiesLoading } = useQuery({
@@ -629,21 +834,56 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
     return map
   }, [entityCells])
 
-  // Force the other panel onto the same sheet tab (multisheet workbooks).
+  // Force the other panel onto the same sheet tab (multisheet workbooks),
+  // carrying the source panel's scroll tuple on the new sheet so the other
+  // panel lands on the identical row/column after the switch.
   const handleSheetChange = useCallback((panel: 'left' | 'right', index: number) => {
     if (syncingSheetRef.current)
       return
+    const sourceHandle = panel === 'left' ? leftHandleRef.current : rightHandleRef.current
     const other = panel === 'left' ? rightHandleRef.current : leftHandleRef.current
+    const sourceScroll = sourceHandle?.getScrollTuple() ?? null
     if (!other || other.getActiveSheetIndex() === index)
       return
     syncingSheetRef.current = true
-    other.activateSheet(index)
+    sheetSwitchingRef.current = true
+    other.activateSheet(index, sourceScroll)
     // Both Univer instances emit their ActiveSheetChanged asynchronously;
     // a short window swallows the echo regardless of which arrives first.
     window.setTimeout(() => {
       syncingSheetRef.current = false
     }, 120)
-  }, [])
+    // Release the per-frame blackout once the 200ms landing animation has
+    // finished, then catch up to the source's final position in case the
+    // user kept scrolling during the switch.
+    window.setTimeout(() => {
+      sheetSwitchingRef.current = false
+      if (scrollSync) {
+        const src = panel === 'left' ? leftHandleRef.current : rightHandleRef.current
+        const scroll = src?.getScrollTuple()
+        if (scroll)
+          other.applyScroll(scroll)
+      }
+    }, 350)
+  }, [scrollSync])
+
+  // Forward one panel's user-driven scroll position to the other. The
+  // receiving panel suppresses its own echo while it converges.
+  const handleScrollChange = useCallback((panel: 'left' | 'right', scroll: XlsxScrollTuple) => {
+    if (!scrollSync || sheetSwitchingRef.current)
+      return
+    const other = panel === 'left' ? rightHandleRef.current : leftHandleRef.current
+    other?.applyScroll(scroll)
+  }, [scrollSync])
+
+  // Re-align immediately after linking is switched on / both panels ready.
+  useEffect(() => {
+    if (!scrollSync || !leftReady || !rightReady)
+      return
+    const scroll = leftHandleRef.current?.getScrollTuple()
+    if (scroll)
+      rightHandleRef.current?.applyScroll(scroll)
+  }, [scrollSync, leftReady, rightReady])
 
   const handleEntityClick = useCallback((ent: UnifiedEntity) => {
     if (ent.kind === 'text' && ent.sheetIndex != null && ent.sheetRow != null && ent.sheetCol != null) {
@@ -796,20 +1036,44 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
             <span className="i-ri-file-excel-line size-4 shrink-0 text-text-tertiary" />
             <span className="truncate system-sm-semibold text-text-secondary" title={originalName}>{originalName}</span>
           </div>
-          {taskFileId && (
-            <button
-              type="button"
-              aria-label={t('docMasking.toggleEntitySidebar', { ns: 'datasetDocuments' })}
-              aria-pressed={showSidebar}
-              title={t('docMasking.toggleEntitySidebar', { ns: 'datasetDocuments' })}
-              onClick={() => setShowSidebar(v => !v)}
-              className="flex h-8 shrink-0 cursor-pointer items-center rounded-lg border-[0.5px] border-components-button-secondary-border bg-components-button-secondary-bg p-2 shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px] hover:border-components-button-secondary-border-hover hover:bg-components-button-secondary-bg-hover"
-            >
-              {showSidebar
-                ? <span className="i-ri-layout-left-2-line size-4 text-components-button-secondary-text" />
-                : <span className="i-ri-layout-right-2-line size-4 text-components-button-secondary-text" />}
-            </button>
-          )}
+          <div className="flex shrink-0 items-center">
+            {/* Linked-scroll status switch — same StatusDot + state text +
+                Switch pattern as the docx compare page. */}
+            {!loadingMasked && !maskedNotFound && maskedPath && (
+              <div
+                className="flex h-8 items-center gap-1.5 rounded-lg border-[0.5px] border-components-button-secondary-border bg-components-button-secondary-bg px-2.5 shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px]"
+                title={t('docMasking.toggleScrollSync', { ns: 'datasetDocuments' })}
+              >
+                <StatusDot status={scrollSync ? 'success' : 'disabled'} />
+                <span className={cn(
+                  'system-xs-semibold-uppercase whitespace-nowrap',
+                  scrollSync ? 'text-util-colors-green-green-600' : 'text-text-tertiary',
+                )}
+                >
+                  {t('docMasking.scrollSync', { ns: 'datasetDocuments' })}
+                </span>
+                <Switch
+                  className="ml-1"
+                  checked={scrollSync}
+                  onCheckedChange={toggleScrollSync}
+                />
+              </div>
+            )}
+            {taskFileId && (
+              <button
+                type="button"
+                aria-label={t('docMasking.toggleEntitySidebar', { ns: 'datasetDocuments' })}
+                aria-pressed={showSidebar}
+                title={t('docMasking.toggleEntitySidebar', { ns: 'datasetDocuments' })}
+                onClick={() => setShowSidebar(v => !v)}
+                className="flex h-8 shrink-0 cursor-pointer items-center rounded-lg border-[0.5px] border-components-button-secondary-border bg-components-button-secondary-bg p-2 shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px] hover:border-components-button-secondary-border-hover hover:bg-components-button-secondary-bg-hover"
+              >
+                {showSidebar
+                  ? <span className="i-ri-layout-left-2-line size-4 text-components-button-secondary-text" />
+                  : <span className="i-ri-layout-right-2-line size-4 text-components-button-secondary-text" />}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -844,6 +1108,7 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
                     entitiesReady={entitiesReady}
                     entities={entityCells}
                     onActiveSheetChange={idx => handleSheetChange('left', idx)}
+                    onScrollChange={scroll => handleScrollChange('left', scroll)}
                     onReadyChange={setLeftReady}
                   />
                 </div>
@@ -891,6 +1156,7 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
                     entitiesReady={entitiesReady}
                     entities={entityCells}
                     onActiveSheetChange={idx => handleSheetChange('right', idx)}
+                    onScrollChange={scroll => handleScrollChange('right', scroll)}
                     onReadyChange={setRightReady}
                   />
                 </div>

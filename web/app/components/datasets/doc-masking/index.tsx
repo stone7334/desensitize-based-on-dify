@@ -53,17 +53,13 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
   const {
     currentPath,
     setCurrentPath,
-    currPage: localCurrPage,
-    limit: localLimit,
-    handlePageChange: handleLocalPageChange,
-    handleLimitChange: handleLocalLimitChange,
     selectedPaths,
     setSelectedPaths,
     expandedFolders,
     toggleFolderExpanded,
     isDetecting: localIsDetectingFlag,
     setIsDetecting: setLocalIsDetecting,
-  } = useLocalFilePageState('', `doc-masking-state-${datasetId}`, 50)
+  } = useLocalFilePageState('', `doc-masking-state-${datasetId}`)
 
   // ---- Task state ----
   const [currentTask, setCurrentTask] = useState<DocMaskingTask | null>(null)
@@ -260,11 +256,13 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     error: localBrowseQueryError,
     refetch: refetchLocalBrowse,
   } = useQuery({
-    queryKey: ['localBrowse', datasetId, currentPath, localCurrPage, localLimit],
+    // No pager UI on the masking file list: limit=0 makes the browse
+    // endpoint return every file of the folder in one response.
+    queryKey: ['localBrowse', datasetId, currentPath],
     queryFn: () => browseLocalDirectory(datasetId, {
       path: currentPath,
-      page: localCurrPage,
-      limit: localLimit,
+      page: 1,
+      limit: 0,
     }),
     retry: false,
     placeholderData: keepPreviousData,
@@ -486,13 +484,6 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
                     files={localFiles}
                     selectedPaths={selectedPaths}
                     onSelectedPathsChange={handleSelectedPathsChange}
-                    pagination={{
-                      total: localTotal,
-                      current: localCurrPage,
-                      limit: localLimit,
-                      onChange: handleLocalPageChange,
-                      onLimitChange: handleLocalLimitChange,
-                    }}
                     isDetecting={localIsDetectingFlag}
                     onPreviewFile={handlePreviewFile}
                   />

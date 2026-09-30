@@ -5,7 +5,6 @@ import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
 import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { CheckboxGroup } from '@langgenius/dify-ui/checkbox-group'
 import { cn } from '@langgenius/dify-ui/cn'
-import { Pagination } from '@langgenius/dify-ui/pagination'
 import { StatusDot } from '@langgenius/dify-ui/status-dot'
 import { useQuery } from '@tanstack/react-query'
 import { Fragment, useCallback, useMemo, useState } from 'react'
@@ -14,15 +13,6 @@ import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
 import { FileAppearanceTypeEnum } from '@/app/components/base/file-uploader/types'
 import { getMaskingMappings } from '@/service/knowledge/doc-masking-tasks'
 import { formatTime } from '@/utils/time'
-
-type PaginationProps = {
-  className?: string
-  current: number
-  total: number
-  limit?: number
-  onChange: (page: number) => void
-  onLimitChange?: (limit: number) => void
-}
 
 const EXT_TO_FILE_TYPE: Record<string, FileAppearanceTypeEnum> = {
   pdf: FileAppearanceTypeEnum.pdf,
@@ -55,7 +45,6 @@ type MaskingLocalFileListProps = {
   files: LocalFileInfo[]
   selectedPaths: string[]
   onSelectedPathsChange: (next: string[]) => void
-  pagination: PaginationProps
   isDetecting: boolean
   onPreviewFile: (file: LocalFileInfo) => void
 }
@@ -65,14 +54,11 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   files = [],
   selectedPaths,
   onSelectedPathsChange,
-  pagination,
   isDetecting,
   onPreviewFile,
 }) => {
   const { t } = useTranslation()
   const { t: tDataset } = useTranslation('dataset')
-  const pageSize = pagination.limit ?? 10
-  const totalPages = Math.max(Math.ceil(pagination.total / pageSize), 1)
 
   // Filter out Word temp lock files (~$...)
   const visibleFiles = useMemo(
@@ -82,9 +68,9 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
 
   const allPaths = useMemo(() => visibleFiles.map(f => f.absolute_path), [visibleFiles])
 
-  // Green source files on the current page — batch-fetch every masked
-  // version so each green row can show a version-count badge and fold its
-  // masked copies underneath (one source may be masked repeatedly).
+  // Green source files in the list — batch-fetch every masked version so
+  // each green row can show a version-count badge and fold its masked
+  // copies underneath (one source may be masked repeatedly).
   const greenPaths = useMemo(
     () => visibleFiles.filter(f => f.masked).map(f => f.absolute_path),
     [visibleFiles],
@@ -114,7 +100,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
     return mappings[path] ?? mappings[path.toLowerCase()] ?? []
   }, [mappingsData])
 
-  // Orange flat rows whose green parent is on this page are always folded
+  // Orange flat rows whose green parent is in the list are always folded
   // under that parent (visible only when expanded) and must not render
   // again at their list position.
   const foldedOutputPaths = useMemo(() => {
@@ -174,7 +160,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   // .xls to .xlsx on the fly by the backend download endpoint.
   const isPreviewable = (file: LocalFileInfo) => {
     const ext = file.extension?.toLowerCase()
-    return ext === 'docx' || ext === 'doc' || ext === 'xlsx' || ext === 'xls'
+    return ext === 'docx' || ext === 'doc' || ext === 'xlsx' || ext === 'xls' || ext === 'pdf'
   }
 
   const renderStatus = (file: LocalFileInfo) => {
@@ -441,7 +427,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                                     : '-'}
                                 </span>
                                 {/* Always reserve the button slot (invisible when the
-                                    output file is off-page or not previewable) so the
+                                    output file is missing or not previewable) so the
                                     badge stack never shifts between rows. */}
                                 <button
                                   type="button"
@@ -473,30 +459,6 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
           </tbody>
         </table>
       </CheckboxGroup>
-
-      {!!pagination.total && (
-        <Pagination
-          className="shrink-0"
-          page={pagination.current + 1}
-          totalPages={totalPages}
-          onPageChange={page => pagination.onChange(page - 1)}
-          labels={{
-            previous: t('pagination.previous', { ns: 'common' }),
-            next: t('pagination.next', { ns: 'common' }),
-            editPageNumber: (page, totalPages) => t('pagination.editPageNumber', { ns: 'common', page, totalPages }),
-            pageNumberInput: t('pagination.pageNumber', { ns: 'common' }),
-          }}
-          pageSize={pagination.onLimitChange
-            ? {
-                value: pageSize,
-                options: [10, 25, 50],
-                onValueChange: pagination.onLimitChange,
-                label: t('pagination.perPage', { ns: 'common' }),
-                ariaLabel: t('pagination.perPage', { ns: 'common' }),
-              }
-            : undefined}
-        />
-      )}
     </div>
   )
 }

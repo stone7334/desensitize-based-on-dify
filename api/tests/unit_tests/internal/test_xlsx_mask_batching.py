@@ -2,8 +2,8 @@
 
 The real detector is replaced by a fake that finds Chinese mobile numbers
 in the submitted batch text and records every call, so batching decisions
-(call counts, batch boundaries), row-boundary entity dropping, failure
-bisection and per-cell masking can all be asserted without models.
+(call counts, batch boundaries), row-boundary entity dropping and
+immediate failure propagation can all be asserted without models.
 """
 
 import re
@@ -33,7 +33,6 @@ def _phone_entities(text: str) -> list[dict]:
 
 def _make_settings(**overrides) -> XlsxSegmentSettings:
     base = {
-        "global_enable": True,
         "header_rows": 0,
         "merged_cell": "top_left",
         "delimiter": "\n",
@@ -232,51 +231,52 @@ def test_entities_report_own_row_and_col(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_failed_batch_bisects_on_row_boundaries(monkeypatch):
-    # First call (4 rows merged) fails; the two half-batches then succeed.
+def test_failed_batch_propagates_without_retry(monkeypatch):
+    # The single merged batch fails: no bisection, no second call — the
+    # error propagates immediately and no cell is rewritten.
     calls = _install_fake_detector(
         monkeypatch,
-        lambda text, n: (_ for _ in ()).throw(RuntimeError("boom")) if n == 0
-        else _phone_entities(text),
+        lambda text, n: (_ for _ in ()).throw(RuntimeError("boom")),
     )
     wb = _make_workbook([[
         ["13811111111"], ["13822222222"], ["13833333333"], ["13844444444"],
     ]])
 
-    details, ticks = _run(wb, _make_settings(batch_max_chars=50000))
+    with pytest.raises(RuntimeError, match="boom"):
+        _run(wb, _make_settings(batch_max_chars=50000))
 
-    assert len(calls) == 3  # 1 failed whole batch + 2 successful halves
-    assert len(details) == 4
+    assert len(calls) == 1  # exactly one attempt, no fallback retries
     ws = wb.active
-    assert [ws.cell(row=i, column=1).value for i in range(1, 5)] == [_MASKED_PHONE] * 4
-    assert ticks[-1] == (1, 1)  # one batch = one detection unit
+    assert [ws.cell(row=i, column=1).value for i in range(1, 5)] == [
+        "13811111111", "13822222222", "13833333333", "13844444444",
+    ]
 
 
-def test_oversize_row_detected_whole_then_split(monkeypatch):
-    # One row of three ~4000-char cells (12k total) exceeds the 5000 cap:
-    # the whole-row attempt fails, then internal cell-boundary splitting
-    # produces three one-cell sub-batches (a unit is never cut in half).
-    def behavior(text, call_no):
-        if call_no == 0:
-            raise RuntimeError("boom")
-        return _phone_entities(text)
-
-    calls = _install_fake_detector(monkeypatch, behavior)
+def test_oversize_row_failure_propagates_as_single_batch(monkeypatch):
+    # One row of three ~4000-char cells (12k total) exceeds the 5000 cap,
+    # so it occupies a batch on its own.  A failure propagates with no
+    # internal cell-boundary splitting.
+    calls = _install_fake_detector(
+        monkeypatch,
+        lambda text, n: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
     cell = "13812345678" + "x" * 3989
     assert len(cell) == 4000
     wb = _make_workbook([[[cell, cell, cell]]])
 
-    details, _ticks = _run(wb, _make_settings(batch_max_chars=5000))
+    with pytest.raises(RuntimeError, match="boom"):
+        _run(wb, _make_settings(batch_max_chars=5000))
 
-    assert len(calls) == 4  # 1 whole + 3 cell-boundary sub-batches
-    assert len(details) == 3
+    assert len(calls) == 1  # one whole-row attempt only
     ws = wb.active
     for col in range(1, 4):
-        assert ws.cell(row=1, column=col).value.startswith(_MASKED_PHONE)
+        assert ws.cell(row=1, column=col).value == cell
 
 
-def test_total_detector_failure_does_not_abort_file(monkeypatch):
-    _install_fake_detector(
+def test_total_detector_failure_aborts_file(monkeypatch):
+    # Every call fails: the file aborts on the first batch instead of
+    # finishing with silently unmasked content.
+    calls = _install_fake_detector(
         monkeypatch,
         lambda text, n: (_ for _ in ()).throw(RuntimeError("always boom")),
     )
@@ -284,13 +284,11 @@ def test_total_detector_failure_does_not_abort_file(monkeypatch):
         ["13811111111"], ["13822222222"],
     ]])
 
-    # Every level fails (batch → bisect → row split → per-cell); the file
-    # must still finish with original values and full progress.
-    details, ticks = _run(wb, _make_settings(batch_max_chars=50000))
+    with pytest.raises(RuntimeError, match="always boom"):
+        _run(wb, _make_settings(batch_max_chars=50000))
 
-    assert details == []
+    assert len(calls) == 1
     assert wb.active.cell(row=1, column=1).value == "13811111111"
-    assert ticks[-1] == (1, 1)  # one batch = one detection unit
 
 
 # ---------------------------------------------------------------------------

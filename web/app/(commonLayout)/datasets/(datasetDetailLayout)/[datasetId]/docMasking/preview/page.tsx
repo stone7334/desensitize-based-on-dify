@@ -2,6 +2,7 @@
 import { use } from 'react'
 import { useTranslation } from 'react-i18next'
 import MaskingFileCompare from '@/app/components/datasets/doc-masking/components/masking-file-compare'
+import PdfFileCompare from '@/app/components/datasets/doc-masking/components/pdf-file-compare'
 import XlsxFileCompare from '@/app/components/datasets/doc-masking/components/xlsx-file-compare'
 import { useRouter, useSearchParams } from '@/next/navigation'
 
@@ -30,12 +31,22 @@ const DocMaskingPreviewPage = (props: IProps) => {
   }
 
   // Dispatch by extension: xlsx files render in the Univer-based compare
-  // view; everything else keeps the docx-preview pipeline.  The entry URL
-  // is unchanged (only ``?path=``), so all existing navigation keeps working.
+  // view, pdf files in the react-pdf-highlighter-based view; everything
+  // else keeps the docx-preview pipeline.  The entry URL is unchanged
+  // (only ``?path=``), so all existing navigation keeps working.
   const extension = filePath.split('.').pop()?.toLowerCase() ?? ''
   if (extension === 'xlsx' || extension === 'xls') {
     return (
       <XlsxFileCompare
+        datasetId={datasetId}
+        filePath={filePath}
+        onBack={handleBack}
+      />
+    )
+  }
+  if (extension === 'pdf') {
+    return (
+      <PdfFileCompare
         datasetId={datasetId}
         filePath={filePath}
         onBack={handleBack}
