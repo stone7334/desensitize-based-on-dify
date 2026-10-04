@@ -75,6 +75,13 @@ def image_pdf(tmp_path):
     return path
 
 
+@pytest.fixture(autouse=True)
+def _mask_chars(monkeypatch):
+    """Production loads replacement chars strictly from code_dictionary;
+    tests run without a DB so pin the pair (full-width space, ASCII space)."""
+    monkeypatch.setattr(pdf_masker, "load_text_mask_chars", lambda: ("　", " "))
+
+
 def _patch_detector(monkeypatch, entities):
     def fake_detect(png_bytes, image_url, engine, mode, tenant_id):
         return entities
@@ -167,12 +174,31 @@ def test_text_pdf_redacted(tmp_path, monkeypatch):
     extracted = out_pdf[0].get_textpage().get_text_range() or ""
     assert target not in extracted
 
-    # Sensitive region is visually black.
-    after = np.asarray(out_pdf[0].render(scale=2).to_pil())
-    # Char boxes for "extractable": the text starts at x=50, y=700, font 14.
-    # Find the black region by scanning the rendered page around the text line.
-    black_rows = np.all(after < 30, axis=2)
-    assert black_rows.any()
+    # Text pages are replacement-only: NO black rectangle is painted.
+    # Locate the target region via the ORIGINAL page's char boxes. Note the
+    # equal-length overwrite is not equal-WIDTH: half-width spaces are
+    # narrower than letters, so the following text reflows a few px left
+    # into the box — assert on the overall dark-pixel fraction (a burned
+    # bar fills ~100% of the box; glyph strokes only a small share), not
+    # on the region being perfectly white.
+    orig_boxes = pdf_masker._char_bboxes(
+        pdfium.PdfDocument(path)[0].get_textpage(),
+        len(full_text),
+    )
+    target_boxes = orig_boxes[start:end]
+    scale = 2
+    x0 = int(min(b[0] for b in target_boxes) * scale)
+    x1 = int(max(b[2] for b in target_boxes) * scale)
+    # Char boxes use PDF coords (origin bottom-left); flip for the PIL array.
+    y0 = int((PAGE_H - max(b[3] for b in target_boxes)) * scale)
+    y1 = int((PAGE_H - min(b[1] for b in target_boxes)) * scale)
+    after = np.asarray(out_pdf[0].render(scale=scale).to_pil())
+    region = after[max(y0, 0) : y1, max(x0, 0) : x1]
+    dark = np.all(region < 60, axis=2)
+    # A burned black bar fills nearly 100% of the region; ordinary glyph
+    # strokes (including reflowed neighbours with tall ascenders) occupy
+    # only a small fraction of the box.
+    assert dark.mean() < 0.3, "text-page redaction must not paint a black rectangle"
 
 
 def test_vector_only_pdf_rejected(tmp_path):

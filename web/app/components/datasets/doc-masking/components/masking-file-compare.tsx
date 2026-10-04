@@ -630,9 +630,9 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
     // Re-bind once the masked panel finishes loading and mounts its ref.
   }, [scrollSync, loadingMasked, maskedPath])
 
-  // Masked-panel input: colour the star placeholders.  Cluster-overlap and
-  // star-run anchoring are handled inside applyDocxMaskHighlights; pass the
-  // raw recorded spans.
+  // Masked-panel input: colour the placeholders the masker wrote.  Entities
+  // carry the exact rewritten offsets (mask_start/mask_end) — no inference
+  // from the replacement characters is involved anywhere.
   const maskedHighlightEntities = useMemo<MaskEntityInput[]>(() => entities
     .filter(e =>
       e.kind === 'text'
@@ -643,9 +643,8 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
     .map(e => ({
       uid: e.key,
       paragraphIndex: e.location!.paragraph_index,
-      // Use actual masked offsets if available (sub-range when a type has
-      // a mask_char_rule), else fall back to the full entity span so old
-      // masked files keep working.
+      // Actual masked offsets (sub-range when a type has a mask_char_rule);
+      // fall back to the full entity span so old masked files keep working.
       start: e.mask_start ?? e.start!,
       end: e.mask_end ?? e.end!,
       style: entityTokenStyle(e.code, e.entity_type),

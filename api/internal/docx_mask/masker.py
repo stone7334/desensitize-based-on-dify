@@ -7,11 +7,15 @@ file on local disk — the original file is never modified:
   span detected by the same underlying engines used by sensitive
   detection (``internal.raner_local.raner_infer.get_all_sensitive_info``,
   which dispatches RaNER+regex / MemPrivacy by mode) is replaced with an
-  equal-length star mask — one star per original character, full-width
-  ``＊`` for CJK/full-width characters and half-width ``*`` otherwise.
-  Each type's configurable ``mask_char_rule`` (settings UI → type edit
-  modal) is honoured: when set, only the configured sub-range of each
-  entity is masked; no rule → mask the whole entity (historical default).
+  equal-length mask — one configured replacement character per original
+  character. The two replacement characters (one for CJK/full-width
+  characters, one for half-width characters) are read strictly from
+  ``code_dictionary`` (settings UI → 文本检测模型设置 → 文本类脱敏后样式)
+  via ``internal.masking_common.load_text_mask_chars``; there is no
+  in-memory default — missing/invalid config fails the file. Each type's
+  configurable ``mask_char_rule`` (settings UI → type edit modal) is
+  honoured: when set, only the configured sub-range of each entity is
+  masked; no rule → mask the whole entity (historical default).
 - Embedded images: each image part of the document body is analysed with
   the same image-detection engines used by sensitive detection
   (Qwen2-VL / PP-OCR fallback), then burned with the configured mask
@@ -28,7 +32,6 @@ low-level modules.
 import logging
 import os
 import tempfile
-import unicodedata
 from collections.abc import Callable
 
 from docx import Document as DocxDocument
@@ -52,17 +55,13 @@ from internal.masking_common import (
     MaskingDetectionError,
     MaskingInterruptedError,
     ModelUnavailableError,
+    build_mask_text,
+    load_text_mask_chars,
 )
 from internal.raner_local.raner_infer import get_all_sensitive_info
 from libs.datetime_utils import beijing_now
 
 logger = logging.getLogger(__name__)
-
-# Mask characters: the full-width star keeps the visual width of CJK /
-# full-width characters; the half-width star is used for ASCII and other
-# narrow characters.
-_FULLWIDTH_MASK_CHAR = "＊"
-_HALFWIDTH_MASK_CHAR = "*"
 
 # code_dictionary keys for Word/PDF batch settings
 _CODE_TYPE_BATCH_SPLIT = "wpdfbatch"
@@ -118,22 +117,6 @@ def _load_batch_max_chars() -> int:
         return max(100, min(200000, n))
     except Exception:
         return 4100
-
-
-def _mask_for(original: str) -> str:
-    """Build the equal-length mask written over ``original``.
-
-    Each character is replaced by one star: full-width ``＊`` for
-    East-Asian wide/full-width characters (CJK ideographs, CJK
-    punctuation, full-width letters/digits, …) so the masked text keeps
-    roughly the original visual width, half-width ``*`` for everything
-    else. The result is always exactly ``len(original)`` characters, so
-    the masked document layout and the recorded char offsets stay stable.
-    """
-    return "".join(
-        _FULLWIDTH_MASK_CHAR if unicodedata.east_asian_width(ch) in ("W", "F") else _HALFWIDTH_MASK_CHAR
-        for ch in original
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -289,6 +272,7 @@ def _resolve_and_apply_mask(
     entities: list[dict],
     char_rules: dict[str, str | None] | None,
     text: str,
+    mask_chars: tuple[str, str],
 ) -> list[dict]:
     """对预检测实体解析 mask 范围并重写 run 文本。
 
@@ -296,6 +280,9 @@ def _resolve_and_apply_mask(
     逐个解析 ``mask_char_rule``、校验 ``entity_text``，然后将不重叠的
     mask 范围按降序写入段落的 run。校验失败的实体不会被赋值
     ``mask_start``/``mask_end``，但仍保留在返回列表中供审计。
+
+    ``mask_chars`` 为 ``(全角替换符, 半角替换符)``，来自
+    ``code_dictionary``（见 :func:`load_text_mask_chars`）。
 
     与批量检测路径配合：先合并多个段落做一次模型调用，再把实体分发
     回各段落，对每个段落调用本函数完成打码。
@@ -324,7 +311,7 @@ def _resolve_and_apply_mask(
 
     run_spans = _run_offsets(runs)
     for span_start, span_end in sorted(spans, reverse=True):
-        mask_text = _mask_for(text[span_start:span_end])
+        mask_text = build_mask_text(text[span_start:span_end], mask_chars[0], mask_chars[1])
         marker_written = False
         for run, (run_start, run_end) in zip(runs, run_spans):
             if run_end <= span_start or run_start >= span_end:
@@ -430,6 +417,7 @@ def _process_text_batch(
     tenant_id: str,
     scope_ctx,
     char_rules: dict[str, str | None] | None,
+    mask_chars: tuple[str, str],
     text_details: list[dict],
 ) -> None:
     """一次模型调用处理一批段落切片，检测后将实体映射回原段落打码。
@@ -500,7 +488,7 @@ def _process_text_batch(
         para_text = _get_paragraph_text(para)
         if para_text is None:
             continue
-        _resolve_and_apply_mask(para, ents, char_rules, para_text)
+        _resolve_and_apply_mask(para, ents, char_rules, para_text, mask_chars)
         for ent in ents:
             text_details.append(
                 {
@@ -526,7 +514,8 @@ def _mask_paragraph(
     mode: str,
     tenant_id: str,
     scope_ctx,
-    char_rules: dict[str, str | None] | None = None,
+    char_rules: dict[str, str | None] | None,
+    mask_chars: tuple[str, str],
 ) -> list[dict]:
     """单段落检测+打码（关闭合并时的向后兼容路径）。"""
     text = _get_paragraph_text(para)
@@ -535,7 +524,7 @@ def _mask_paragraph(
     entities = get_all_sensitive_info(text, mode=mode, tenant_id=tenant_id, scope_ctx=scope_ctx)
     if not entities:
         return []
-    return _resolve_and_apply_mask(para, entities, char_rules, text)
+    return _resolve_and_apply_mask(para, entities, char_rules, text, mask_chars)
 
 
 def _paragraph_has_content(para: Paragraph) -> bool:
@@ -840,6 +829,9 @@ def mask_document(
     engine = _get_image_engine()
     mask_mode = get_mask_mode()
     char_rules = load_mask_char_rules()
+    # Strictly configured replacement characters (code_dictionary); raises
+    # TextMaskConfigError when missing/invalid — file is marked FAILED.
+    mask_chars = load_text_mask_chars()
 
     text_details: list[dict] = []
     image_details: list[dict] = []
@@ -865,6 +857,7 @@ def mask_document(
                 tenant_id,
                 scope_ctx,
                 char_rules,
+                mask_chars,
                 text_details,
             )
 
@@ -874,7 +867,7 @@ def mask_document(
 
             # 文本检测（单段落，向后兼容路径）
             if _paragraph_has_text(para):
-                entities = _mask_paragraph(para, mode, tenant_id, scope_ctx, char_rules)
+                entities = _mask_paragraph(para, mode, tenant_id, scope_ctx, char_rules, mask_chars)
                 location = {**base_location, "paragraph_index": paragraph_index}
                 for ent in entities:
                     text_details.append({**ent, "kind": "text", "location": location})

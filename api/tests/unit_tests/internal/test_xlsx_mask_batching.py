@@ -33,6 +33,10 @@ def _phone_entities(text: str) -> list[dict]:
 
 def _make_settings(**overrides) -> XlsxSegmentSettings:
     base = {
+        # Strictly-loaded replacement chars (production loads these from
+        # code_dictionary); ASCII phone assertions expect half-width "*".
+        "mask_full_char": "＊",
+        "mask_half_char": "*",
         "header_rows": 0,
         "merged_cell": "top_left",
         "delimiter": "\n",

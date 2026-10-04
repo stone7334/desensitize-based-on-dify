@@ -7,6 +7,7 @@ import Form from '@/app/components/datasets/settings/form'
 import ImageDetectionSection from '@/app/components/datasets/settings/form/components/image-detection-section'
 import MemprivacyScopeSection from '@/app/components/datasets/settings/form/components/memprivacy-scope-section'
 import SensitiveModelSection from '@/app/components/datasets/settings/form/components/sensitive-model-section'
+import TextMaskStyleSection from '@/app/components/datasets/settings/form/components/text-mask-style-section'
 import WordPdfSegmentSection from '@/app/components/datasets/settings/form/components/word-pdf-segment-section'
 import XlsxSegmentSection from '@/app/components/datasets/settings/form/components/xlsx-segment-section'
 
@@ -16,8 +17,8 @@ const Settings = () => {
 
   const tabs = [
     { key: 'settings1', label: '基础参数' },
-    { key: 'settings2', label: '文本检测模型设置' },
     { key: 'settings4', label: '模型敏感信息范围' },
+    { key: 'settings2', label: '文本检测模型设置' },
     { key: 'settings3', label: '图像检测模型设置' },
     { key: 'settings5', label: t('form.xlsxSegment.tabLabel') },
     { key: 'settings6', label: t('form.wordPdfSegment.tabLabel') },
@@ -58,6 +59,9 @@ const Settings = () => {
         {activeTab === 'settings2' && (
           <div className="px-20 pt-4 pb-8">
             <SensitiveModelSection />
+            <div className="mt-6">
+              <TextMaskStyleSection />
+            </div>
           </div>
         )}
         {activeTab === 'settings4' && (

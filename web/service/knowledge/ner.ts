@@ -474,6 +474,97 @@ export async function saveWordPdfSegmentSettings(
   return tasks.length
 }
 
+// ---------------------------------------------------------------------------
+// Text mask style — single replacement characters used when masking text
+// documents. Two independent code_dictionary rows store one character each:
+// full-width (default ideographic space U+3000, used for CJK text) and
+// half-width (default ASCII space U+0020). Whitespace values are valid and
+// must not be trimmed; the backend preserves whitespace-only code_name rows.
+// ---------------------------------------------------------------------------
+
+export const TEXT_MASK_CODE_TYPE_FULL_CHAR = 'textmaskfullchar'
+export const TEXT_MASK_CODE_TYPE_HALF_CHAR = 'textmaskhalfchar'
+
+export const TEXT_MASK_FULL_CHAR_DEFAULT = '\u3000'
+export const TEXT_MASK_HALF_CHAR_DEFAULT = ' '
+
+export type TextMaskStyleSettings = {
+  fullChar: string
+  halfChar: string
+}
+
+export const TEXT_MASK_STYLE_DEFAULTS: TextMaskStyleSettings = {
+  fullChar: TEXT_MASK_FULL_CHAR_DEFAULT,
+  halfChar: TEXT_MASK_HALF_CHAR_DEFAULT,
+}
+
+/** Split a string into Unicode code points (handles surrogate pairs). */
+function toCodePoints(value: string): string[] {
+  return Array.from(value)
+}
+
+/** Read the first code point of a stored row; fall back when the row is missing or empty. */
+function firstCodePoint(raw: string | null | undefined, fallback: string): string {
+  const chars = toCodePoints(raw ?? '')
+  return chars[0] ?? fallback
+}
+
+/** Human-readable code point label for the settings UI, e.g. "U+3000". */
+export function formatCodePointLabel(ch: string): string {
+  const cp = ch.codePointAt(0)
+  if (cp === undefined)
+    return ''
+  return `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`
+}
+
+/** Fetch the text-mask replacement characters; missing rows fall back to defaults. */
+export async function fetchTextMaskStyleSettings(): Promise<TextMaskStyleSettings> {
+  const codes = [
+    TEXT_MASK_CODE_TYPE_FULL_CHAR,
+    TEXT_MASK_CODE_TYPE_HALF_CHAR,
+  ]
+  const map: EntriesMap = {}
+  const results = await Promise.allSettled(codes.map(c => fetchCodeDictionary(c)))
+  results.forEach((res, idx) => {
+    const codeType = codes[idx]
+    if (codeType && res.status === 'fulfilled') {
+      const first = res.value.entries[0]
+      if (first)
+        map[codeType] = first.code_name
+    }
+  })
+  const d = TEXT_MASK_STYLE_DEFAULTS
+  return {
+    fullChar: firstCodePoint(map[TEXT_MASK_CODE_TYPE_FULL_CHAR], d.fullChar),
+    halfChar: firstCodePoint(map[TEXT_MASK_CODE_TYPE_HALF_CHAR], d.halfChar),
+  }
+}
+
+/**
+ * Upsert the text-mask replacement character rows; each value must contain
+ * exactly one Unicode code point. Only fields that changed are written back.
+ */
+export async function saveTextMaskStyleSettings(
+  payload: Partial<TextMaskStyleSettings>,
+  original: TextMaskStyleSettings,
+): Promise<number> {
+  const tasks: Promise<unknown>[] = []
+  const pushSingle = (codeType: string, value: string | undefined) => {
+    if (value === undefined)
+      return
+    const chars = toCodePoints(value)
+    if (chars.length !== 1)
+      throw new Error('replacement character must be a single code point')
+    tasks.push(savePiIDetectionMode({ code_type: codeType, code_name: chars[0]! }))
+  }
+  if (payload.fullChar !== undefined && payload.fullChar !== original.fullChar)
+    pushSingle(TEXT_MASK_CODE_TYPE_FULL_CHAR, payload.fullChar)
+  if (payload.halfChar !== undefined && payload.halfChar !== original.halfChar)
+    pushSingle(TEXT_MASK_CODE_TYPE_HALF_CHAR, payload.halfChar)
+  await Promise.all(tasks)
+  return tasks.length
+}
+
 export type VlPromptResponse = {
   content: string
   default_content: string

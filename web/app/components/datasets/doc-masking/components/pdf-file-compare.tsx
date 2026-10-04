@@ -77,7 +77,8 @@ const PdfReady: FC<{
   const [built, setBuilt] = useState<IHighlight[] | null>(mode === 'masked' ? [] : null)
 
   // Only the original panel shows injected highlights; the masked panel
-  // relies on the black boxes burned into the PDF itself.
+  // renders the backend PDF as-is (replacement text on text pages, black
+  // boxes on scanned/image pages).
   // Uses a string key so the effect only re-runs when entity content
   // actually changes — not when the parent re-renders with a new array
   // reference containing the same data.
@@ -181,7 +182,7 @@ const PdfReady: FC<{
 /**
  * One PDF panel: local bytes -> blob URL -> PdfLoader + PdfHighlighter.
  * The original (left) panel carries colour highlights; the masked (right)
- * panel renders the backend-burned PDF with no injected data.
+ * panel renders the backend-masked PDF with no injected data.
  */
 const PdfPreview: FC<{
   datasetId: string

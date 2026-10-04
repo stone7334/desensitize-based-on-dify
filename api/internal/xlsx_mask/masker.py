@@ -14,11 +14,15 @@ on-disk artefact keeps the original extension (same round-trip as the
   engines used by sensitive detection
   (``internal.raner_local.raner_infer.get_all_sensitive_info``, which
   dispatches RaNER+regex / MemPrivacy by mode) and replaced with an
-  equal-length star mask — one star per original character, full-width
-  ``＊`` for CJK/full-width characters and half-width ``*`` otherwise.
-  Each type's configurable ``mask_char_rule`` (settings UI → type edit
-  modal) is honoured: when set, only the configured sub-range of each
-  entity is masked; no rule → mask the whole entity (historical default).
+  equal-length mask — one configured replacement character per original
+  character. The two replacement characters (one for CJK/full-width
+  characters, one for half-width characters) are read strictly from
+  ``code_dictionary`` (settings UI → 文本检测模型设置 → 文本类脱敏后样式)
+  via ``internal.masking_common.load_text_mask_chars``; there is no
+  in-memory default — missing/invalid config fails the file. Each type's
+  configurable ``mask_char_rule`` (settings UI → type edit modal) is
+  honoured: when set, only the configured sub-range of each entity is
+  masked; no rule → mask the whole entity (historical default).
 
   Detection runs at **row granularity** (行级分段): all string cells of a
   row are concatenated, the model is called once, and the resulting
@@ -49,7 +53,6 @@ import io
 import logging
 import os
 import tempfile
-import unicodedata
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -69,6 +72,8 @@ from internal.masking_common import (
     MaskingDetectionError,
     MaskingInterruptedError,
     ModelUnavailableError,
+    build_mask_text,
+    load_text_mask_chars,
 )
 from internal.qwen_vl.qwen_vl_infer import detect_image_sensitive_entities
 from internal.raner_local.raner_infer import get_all_sensitive_info
@@ -104,12 +109,19 @@ CODE_TYPE_BATCH_MAX_CHARS = "xlsxmaxchars"
 class XlsxSegmentSettings:
     """All xlsx masking parameters read from code_dictionary.
 
-    Only the fields chosen by the product team feed into masker behaviour;
-    the rest are UI-only.  Back-end callers receive defaults when no rows
-    exist (fresh install, pre-migration) so the masker keeps its original
-    hard-coded behaviour.
+    ``mask_full_char`` / ``mask_half_char`` are REQUIRED and have no
+    default: they are loaded strictly from ``code_dictionary`` by
+    :func:`load_xlsx_segment_settings` (which raises on missing/invalid
+    config), so a mask built with an arbitrary character is impossible.
+    Construct instances in production only via that loader.
+
+    The remaining fields fall back to their documented default when their
+    row is missing, so the masker keeps its historical behaviour for the
+    non-critical switches.
     """
 
+    mask_full_char: str
+    mask_half_char: str
     row_render_limit: int = 5000
     header_rows: int = 1
     merged_cell: str = "top_left"
@@ -179,8 +191,17 @@ def _code_str(name: str, default: str) -> str:
 
 
 def load_xlsx_segment_settings() -> XlsxSegmentSettings:
-    """Read all xlsx masking parameters from code_dictionary once."""
+    """Read all xlsx masking parameters from code_dictionary once.
+
+    The two text replacement characters are read strictly (no fallback):
+    :func:`load_text_mask_chars` raises :class:`TextMaskConfigError` when
+    their rows are missing or malformed, and that propagates to the task
+    layer (file FAILED).
+    """
+    mask_full_char, mask_half_char = load_text_mask_chars()
     return XlsxSegmentSettings(
+        mask_full_char=mask_full_char,
+        mask_half_char=mask_half_char,
         row_render_limit=_code_int(CODE_TYPE_ROW_LIMIT, 5000, 100, 50000),
         header_rows=_code_int(CODE_TYPE_HEADER_ROWS, 1, 0, 20),
         merged_cell=_code_str(CODE_TYPE_MERGED_CELL, "top_left") or "top_left",
@@ -195,29 +216,6 @@ def load_xlsx_segment_settings() -> XlsxSegmentSettings:
         col_name_placeholder=_code_bool(CODE_TYPE_COL_PLACEHOLDER, True),
         batch_split=_code_bool(CODE_TYPE_BATCH_SPLIT, False),
         batch_max_chars=_code_int(CODE_TYPE_BATCH_MAX_CHARS, 4000, 100, 200000),
-    )
-
-
-# Mask characters: the full-width star keeps the visual width of CJK /
-# full-width characters; the half-width star is used for ASCII and other
-# narrow characters.  Duplicated (not imported) from docx_mask so the two
-# maskers stay decoupled.
-_FULLWIDTH_MASK_CHAR = "＊"
-_HALFWIDTH_MASK_CHAR = "*"
-
-
-def _mask_for(original: str) -> str:
-    """Build the equal-length mask written over ``original``.
-
-    Each character is replaced by one star: full-width ``＊`` for
-    East-Asian wide/full-width characters so the masked text keeps roughly
-    the original visual width, half-width ``*`` for everything else.  The
-    result is always exactly ``len(original)`` characters, so the recorded
-    char offsets stay stable.
-    """
-    return "".join(
-        _FULLWIDTH_MASK_CHAR if unicodedata.east_asian_width(ch) in ("W", "F") else _HALFWIDTH_MASK_CHAR
-        for ch in original
     )
 
 
@@ -630,30 +628,36 @@ def _coerce_cell_text(
         return None
 
 
-def _mask_cell_value(cell: Cell, spans: list[tuple[int, int]], settings: XlsxSegmentSettings | None = None) -> None:
+def _mask_cell_value(cell: Cell, spans: list[tuple[int, int]], settings: XlsxSegmentSettings) -> None:
     """Apply merged non-overlapping ``[start, end)`` spans to one cell's text.
 
     Spans are applied in descending order so earlier spans' offsets stay
-    valid.  Each span is replaced by an equal-length star mask built from
-    the span's original text (full-width star for wide chars, half-width
-    otherwise).  The cell value is replaced in place.
+    valid.  Each span is replaced by an equal-length mask built from the
+    span's original text using the configured replacement characters
+    (``settings.mask_full_char`` / ``settings.mask_half_char``).  The cell
+    value is replaced in place.
 
     When ``formula_cell == "to_stellar"`` and the cell carries a formula
-    (``data_type == "f"``) we replace the entire formula string with a
-    star-shaped text mask so the formula is lost — matching the UI option
+    (``data_type == "f"``) we replace the entire formula string with the
+    configured text mask so the formula is lost — matching the UI option
     "改为星号文本".
     """
     text = cell.value
     if not isinstance(text, str):
         return
-    # Formula cell → replace the whole formula string with stars; we cannot
-    # patch part of a formula safely and keep a valid formula.
+    # Formula cell → replace the whole formula string with the mask; we
+    # cannot patch part of a formula safely and keep a valid formula.
     is_formula = getattr(cell, "data_type", None) == "f" or text.startswith("=")
-    if is_formula and settings and settings.formula_cell == "to_stellar":
-        cell.value = _mask_for(text)
+    if is_formula and settings.formula_cell == "to_stellar":
+        cell.value = build_mask_text(text, settings.mask_full_char, settings.mask_half_char)
         return
     for span_start, span_end in sorted(spans, reverse=True):
-        text = text[:span_start] + _mask_for(text[span_start:span_end]) + text[span_end:]
+        replacement = build_mask_text(
+            text[span_start:span_end],
+            settings.mask_full_char,
+            settings.mask_half_char,
+        )
+        text = text[:span_start] + replacement + text[span_end:]
     cell.value = text
 
 

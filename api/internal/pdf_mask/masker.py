@@ -13,22 +13,22 @@ the same NER pipeline used for docx (``get_all_sensitive_info``), which
 returns entity ``start``/``end`` character offsets. Those offsets map onto
 per-character bounding boxes from the textpage.
 
-For redaction we use a split-and-recreate strategy:
+For redaction of text pages we modify the original text objects in place
+via ``FPDFText_SetText``:
 
-* the original text object's text is replaced with spaces (sensitive text is
-  gone from the content stream — not extractable, not copyable);
-* non-sensitive text segments are recreated as new text objects positioned at
-  their original first-character coordinates, so layout does not shift and
-  non-sensitive text stays selectable;
-* black filled rectangles overlay the sensitive character bboxes.
+* every sensitive character is overwritten in the content stream with the
+  configured replacement character (read strictly from ``code_dictionary``
+  via ``internal.masking_common.load_text_mask_chars`` — one char for
+  CJK/full-width characters, one for half-width; no in-memory default), so
+  the sensitive text is gone — not extractable, not copyable;
+* the original font, size and positioning are untouched, which works for
+  both the 14 standard fonts and embedded CJK fonts.
 
-This works cleanly for the 14 standard PDF fonts (which
-``FPDFPageObj_NewTextObj`` can recreate by name). For pages that use
-non-standard / CJK / embedded fonts we fall back to full-page rasterization:
-the page is rendered, black rectangles are painted at the sensitive bboxes,
-and the page content is replaced by the resulting image. Sensitive text is
-still removed (the original text layer is discarded) at the cost of losing
-text selectability for that page.
+Text pages are replacement-only: **no black rectangles are drawn** — the
+masked page reads like ordinary text with the sensitive spans replaced
+(blank when the configured char is a space).  Black rectangles are used
+only on image (scanned) pages and on embedded images, where there is no
+text object whose content can be overwritten.
 
 The returned :class:`PdfMaskedOutput` follows the same ``.save(path)``
 contract as the docx/xlsx masked objects.
@@ -44,7 +44,12 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 
 from internal.image_detect import detect_image_entities, get_image_engine
-from internal.masking_common import MaskingDetectionError, MaskingInterruptedError
+from internal.masking_common import (
+    MaskingDetectionError,
+    MaskingInterruptedError,
+    load_text_mask_chars,
+    pick_mask_char,
+)
 from internal.raner_local.raner_infer import get_all_sensitive_info
 from libs.datetime_utils import beijing_now
 
@@ -198,20 +203,22 @@ def _entities_overlapping(
 
 
 def _redact_text_object(
-    pdf, page, text_obj, textpage, full_text: str,
-    char_boxes: list[tuple[float, float, float, float]],
+    text_obj, textpage, full_text: str,
     entities: list[dict],
+    mask_chars: tuple[str, str],
 ) -> None:
-    """Redact sensitive spans within a text object **in-place**.
+    """Overwrite sensitive spans within a text object **in-place**.
 
-    Instead of the previous split-and-recreate approach (which only worked
-    for standard 14 fonts), this modifies the original text object's string
-    directly: sensitive characters are replaced with width-matched spaces
-    (U+3000 full-width space for CJK/wide characters, U+0020 regular space
-    for ASCII) so layout is preserved.  The original font, size and
-    positioning remain untouched, so embedded CJK fonts work seamlessly.
+    This modifies the original text object's string directly: sensitive
+    characters are replaced with the configured replacement characters
+    (``mask_chars`` = full-width char, half-width char, loaded from
+    ``code_dictionary``; width classification is shared with the docx/xlsx
+    maskers).  The original font, size and positioning remain untouched,
+    so embedded CJK fonts work seamlessly.
 
-    Black filled rectangles are drawn over every sensitive char bbox.
+    Replacement-only — no black rectangle is painted (text pages read like
+    ordinary masked text; black rectangles are reserved for image pages
+    and embedded images).
     """
     obj_start, obj_end = _text_object_char_range(text_obj, textpage, full_text)
     if obj_end <= obj_start:
@@ -224,41 +231,20 @@ def _redact_text_object(
     # Sensitive ranges clamped to this object.
     sens_ranges = [(max(es, obj_start), min(ee, obj_end)) for es, ee, _ in overlapping]
 
-    # Collect sensitive rects from pre-captured char bboxes.
-    sensitive_rects: list[tuple[float, float, float, float]] = []
-    for ss, se in sens_ranges:
-        boxes = char_boxes[ss:se]
-        if not boxes:
-            continue
-        sensitive_rects.append((
-            min(b[0] for b in boxes), min(b[1] for b in boxes),
-            max(b[2] for b in boxes), max(b[3] for b in boxes),
-        ))
-
-    # Build replacement string: sensitive chars → width-matched space.
+    # Build replacement string: sensitive chars → configured replacement
+    # character (same width classification as docx/xlsx).
+    full_char, half_char = mask_chars
     obj_text = full_text[obj_start:obj_end]
     chars = list(obj_text)
     for i in range(len(chars)):
         abs_idx = obj_start + i
         is_sensitive = any(ss <= abs_idx < se for ss, se in sens_ranges)
         if is_sensitive:
-            # Full-width space for CJK/wide chars, regular space for ASCII.
-            chars[i] = "\u3000" if ord(chars[i]) >= 0x2000 else " "
+            chars[i] = pick_mask_char(chars[i], full_char, half_char)
     replacement = "".join(chars)
 
     # Write back — preserves font, size, and positioning of the original object.
     _set_text_obj_text(text_obj, replacement)
-
-    # Draw black rectangles over sensitive char bboxes.
-    for x0, y0, x1, y1 in sensitive_rects:
-        path_obj = pdfium_c.FPDFPageObj_CreateNewPath(x0, y0)
-        pdfium_c.FPDFPath_LineTo(path_obj, x1, y0)
-        pdfium_c.FPDFPath_LineTo(path_obj, x1, y1)
-        pdfium_c.FPDFPath_LineTo(path_obj, x0, y1)
-        pdfium_c.FPDFPath_Close(path_obj)
-        pdfium_c.FPDFPath_SetDrawMode(path_obj, pdfium_c.FPDF_FILLMODE_WINDING, 0)
-        pdfium_c.FPDFPageObj_SetFillColor(path_obj, 0, 0, 0, 255)
-        page.insert_obj(pdfium.PdfObject(path_obj))
 
 
 def mask_pdf_file(
@@ -285,6 +271,11 @@ def mask_pdf_file(
 
     pages = [pdf[i] for i in range(page_count)]
 
+    # Strictly configured text replacement characters (code_dictionary);
+    # raises TextMaskConfigError when missing/invalid — the file is marked
+    # FAILED rather than masked with an arbitrary character.
+    mask_chars = load_text_mask_chars()
+
     image_engine = get_image_engine()
     text_entity_details: list[dict] = []
     image_entity_details: list[dict] = []
@@ -300,7 +291,7 @@ def mask_pdf_file(
         if is_text_page:
             _mask_text_page(
                 pdf, page, page_index, tenant_id, mode, scope_ctx,
-                text_entity_details,
+                text_entity_details, mask_chars,
             )
         else:
             images_masked = _mask_image_page(
@@ -324,8 +315,13 @@ def mask_pdf_file(
 def _mask_text_page(
     pdf, page, page_index: int, tenant_id: str, mode: str, scope_ctx,
     entity_details: list[dict],
+    mask_chars: tuple[str, str],
 ) -> None:
-    """Detect + redact sensitive text on a text page."""
+    """Detect + redact sensitive text on a text page.
+
+    ``mask_chars`` is the configured ``(full-width, half-width)``
+    replacement tuple passed through to each text-object redaction.
+    """
     textpage = page.get_textpage()
     page_text = textpage.get_text_range() or ""
     page_width, page_height = page.get_size()
@@ -337,19 +333,18 @@ def _mask_text_page(
     if not entities:
         return
 
-    # Capture ALL char bboxes before modifying any text object.
+    # Capture ALL char bboxes before modifying any text object. The bboxes
+    # are used only for the frontend highlight details — text pages are
+    # replacement-only and paint no black rectangles.
     char_boxes = _char_bboxes(textpage, len(page_text))
 
     text_objects = [o for o in page.get_objects() if isinstance(o, pdfium.PdfTextObj)]
 
-    # In-place redaction works for ALL fonts (standard and CJK embedded):
-    # sensitive chars are replaced with width-matched spaces, preserving
-    # the original font, size, and layout.  No font-name check or
-    # rasterization fallback needed.
+    # In-place overwrite works for ALL fonts (standard and CJK embedded):
+    # sensitive chars are overwritten with the configured replacement
+    # characters, preserving the original font, size, and layout.
     for text_obj in text_objects:
-        _redact_text_object(
-            pdf, page, text_obj, textpage, page_text, char_boxes, entities,
-        )
+        _redact_text_object(text_obj, textpage, page_text, entities, mask_chars)
     page.gen_content()
 
     # Record entity details for the frontend highlight sidebar.
@@ -396,7 +391,16 @@ def _mask_image_page(
     )
 
     page_width, page_height = page.get_size()
-    page_entities_used = [False] * len(entities)
+    # Entities without any bbox (OCR row-alignment failed, e.g. multi-row
+    # entities) are intentionally NOT drawn — same convention as
+    # ``burn_in._entity_polygon`` returning None. They are still listed in
+    # entity_details so the frontend can show them, but they don't count
+    # toward the coverage check below.
+    drawable_indices = [
+        i for i, e in enumerate(entities)
+        if e.get("image_char_bboxes") or e.get("image_bbox")
+    ]
+    page_entities_used = dict.fromkeys(drawable_indices, False)
 
     for image_object in image_objects:
         bitmap = image_object.get_bitmap(render=False)
@@ -410,7 +414,8 @@ def _mask_image_page(
         bounds = image_object.get_bounds()
 
         local_boxes: list[tuple[int, int, int, int]] = []
-        for entity_index, entity in enumerate(entities):
+        for entity_index in drawable_indices:
+            entity = entities[entity_index]
             char_boxes = _entity_local_char_boxes(
                 entity, bounds, page_width, page_height, pixel_width, pixel_height,
             )
@@ -439,10 +444,10 @@ def _mask_image_page(
         page.gen_content()
         images_masked += 1
 
-    if not all(page_entities_used):
+    if not all(page_entities_used.values()):
         uncovered = [
             entities[i].get("entity_text") or entities[i].get("text")
-            for i, used in enumerate(page_entities_used)
+            for i, used in page_entities_used.items()
             if not used
         ]
         raise MaskingDetectionError(

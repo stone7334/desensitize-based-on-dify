@@ -1129,7 +1129,7 @@ class CodeDictionaryApi(Resource):
     @login_required
     @account_initialization_required
     def post(self):
-        """Save the PII detection mode to code_dictionary table.
+        """Save a scalar setting row to code_dictionary table.
 
         If an entry with the given code_type already exists, updates its code_name.
         Otherwise creates a new entry. The special code_type 'piimodeselect'
@@ -1137,14 +1137,24 @@ class CodeDictionaryApi(Resource):
         - ``"1"``: RaNER + regex
         - ``"2"``: Qwen3-4B-MemPrivacy-4B-RL
         - ``"3"``: Qwen3-1.7B-MemPrivacy-1.7B-RL
+
+        Generic scalar settings (xlsx/word-pdf segmentation, text mask style)
+        use dedicated code_type values and store their raw value in code_name.
+
+        code_name whitespace policy: values containing non-whitespace content
+        are trimmed as before; whitespace-only values are preserved verbatim
+        because the text-mask replacement characters are spaces (full-width
+        U+3000 / ASCII U+0020), which ``str.strip()`` would erase.
         """
         from models.code_dictionary import CodeDictionary
 
         data = request.json
         code_type = data.get("code_type", "").strip()
-        code_name = data.get("code_name", "").strip()
+        raw_code_name = data.get("code_name", "")
+        stripped_code_name = raw_code_name.strip()
+        code_name = stripped_code_name or raw_code_name
 
-        if not code_type or not code_name:
+        if not code_type or code_name == "":
             return {"error": "code_type and code_name are required"}, 400
 
         existing = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == code_type))
