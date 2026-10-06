@@ -14,6 +14,7 @@ from core.indexing_runner import DocumentIsPausedError, IndexingRunner
 from core.rag.index_processor.constant.index_type import IndexStructureType, IndexTechniqueType
 from core.rag.pipeline.queue import TenantIsolatedTaskQueue
 from enums.cloud_plan import CloudPlan
+from internal.masking_common import is_segment_only_document
 from libs.datetime_utils import naive_utc_now
 from models.dataset import Dataset, Document
 from models.enums import IndexingStatus
@@ -156,6 +157,7 @@ def _document_indexing(dataset_id: str, document_ids: Sequence[str]):
                                 document.indexing_status == IndexingStatus.COMPLETED
                                 and document.doc_form != IndexStructureType.QA_INDEX
                                 and document.need_summary is True
+                                and not is_segment_only_document(document.doc_metadata)
                             ):
                                 try:
                                     generate_summary_index_task.delay(dataset.id, document.id, None)

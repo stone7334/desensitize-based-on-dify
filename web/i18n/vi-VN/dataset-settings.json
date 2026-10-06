@@ -19,6 +19,8 @@
   "form.indexMethodEconomyTip": "Sử dụng {{count}} từ khóa mỗi đoạn để truy xuất, không tiêu tốn token nhưng giảm độ chính xác.",
   "form.indexMethodHighQuality": "Chất lượng cao",
   "form.indexMethodHighQualityTip": "Sử dụng mô hình Embedding để xử lý, cung cấp độ chính xác cao hơn khi người dùng truy vấn.",
+  "form.indexMethodSegmentOnly": "Segments only (no index)",
+  "form.indexMethodSegmentOnlyTip": "Only parse, clean and persist segments, without embedding calls or any vector/keyword index. For detection-only workflows; these documents cannot be retrieved from the knowledge base.",
   "form.me": "(Bạn)",
   "form.name": "Tên Kiến thức",
   "form.nameAndIcon": "Tên & Biểu tượng",

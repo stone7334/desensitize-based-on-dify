@@ -572,13 +572,12 @@ _R_EMBED_ATTR = qn("r:embed")
 
 
 def _iter_shape_picture_parts(shapes) -> list:
-    """Return ``(image_part, shape_or_None)`` for every PICTURE shape.
+    """Return ``(image_part, picture_shape, group_chain)`` for every PICTURE.
 
-    Group-recursive.  The shape object is kept so the entity bbox can later
-    be re-projected into slide-page coordinates for the pptx→PDF preview
-    overlay; group children keep group-relative coordinates (their bboxes
-    cannot be page-projected without full group transform math), so they
-    are recorded with ``None`` — still burned, just without the overlay.
+    Group-recursive.  ``group_chain`` lists the enclosing group shapes from
+    the innermost parent outwards (empty for top-level pictures); it lets
+    the bbox projection map the picture's child-space geometry back onto
+    slide coordinates via each group's ``chOff/chExt → off/ext`` mapping.
     """
     out: list = []
     for shape in shapes:
@@ -587,32 +586,38 @@ def _iter_shape_picture_parts(shapes) -> list:
         except Exception:
             shape_type = None
         if shape_type == MSO_SHAPE_TYPE.GROUP:
-            out.extend(_walk_group_pictures(shape))
+            out.extend(_walk_group_pictures(shape, ()))
             continue
         if shape_type != MSO_SHAPE_TYPE.PICTURE:
             continue
         part = _picture_shape_image_part(shape)
         if part is not None:
-            out.append((part, shape))
+            out.append((part, shape, ()))
     return out
 
 
-def _walk_group_pictures(group_shape) -> list:
-    """``(image_part, None)`` for every PICTURE inside a group (recursive)."""
+def _walk_group_pictures(group_shape, group_chain: tuple) -> list:
+    """``(image_part, picture_shape, chain)`` for every PICTURE in a group.
+
+    Recurses through nested groups, extending the chain. Group children
+    live in the parent group's child coordinate space (``chOff/chExt``),
+    not on the slide — the chain is what makes their geometry projectable.
+    """
     found: list = []
+    chain = group_chain + (group_shape,)
     for shape in group_shape.shapes:
         try:
             shape_type = shape.shape_type
         except Exception:
             shape_type = None
         if shape_type == MSO_SHAPE_TYPE.GROUP:
-            found.extend(_walk_group_pictures(shape))
+            found.extend(_walk_group_pictures(shape, chain))
             continue
         if shape_type != MSO_SHAPE_TYPE.PICTURE:
             continue
         part = _picture_shape_image_part(shape)
         if part is not None:
-            found.append((part, None))
+            found.append((part, shape, chain))
     return found
 
 
@@ -695,7 +700,61 @@ def _axis_align_entity_bbox(bbox) -> tuple[float, float, float, float] | None:
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _project_bbox_to_page(entity: dict, shape, slide_width: int, slide_height: int) -> list | None:
+def _group_chain_transforms(group_chain: tuple) -> list[tuple] | None:
+    """Extract child→parent affine parameters of every enclosing group.
+
+    Each entry is ``(off_x, off_y, ext_cx, ext_cy, choff_x, choff_y,
+    chext_cx, chext_cy)`` in EMU: a point in the group's child coordinate
+    space maps to the parent space via
+    ``parent = off + (child - chOff) * ext / chExt``. Chains are applied
+    innermost-first. Returns ``None`` when any group uses rotation/flips
+    (rare for pasted certificate/logo groups; affine translation+scale
+    alone cannot express those) or carries degenerate/missing transforms
+    — callers then skip the overlay as before.
+    """
+    transforms: list[tuple] = []
+    for grp in group_chain:
+        xfrm = grp._element.find(qn("p:grpSpPr") + "/" + qn("a:xfrm"))
+        if xfrm is None:
+            return None
+        if (
+            xfrm.get("rot") not in (None, "0")
+            or xfrm.get("flipH") in ("1", "true")
+            or xfrm.get("flipV") in ("1", "true")
+        ):
+            return None
+        off = xfrm.find(qn("a:off"))
+        ext = xfrm.find(qn("a:ext"))
+        choff = xfrm.find(qn("a:chOff"))
+        chext = xfrm.find(qn("a:chExt"))
+        if off is None or ext is None or choff is None or chext is None:
+            return None
+        try:
+            t = (
+                int(off.get("x")),
+                int(off.get("y")),
+                int(ext.get("cx")),
+                int(ext.get("cy")),
+                int(choff.get("x")),
+                int(choff.get("y")),
+                int(chext.get("cx")),
+                int(chext.get("cy")),
+            )
+        except (TypeError, ValueError):
+            return None
+        if t[2] <= 0 or t[3] <= 0 or t[6] <= 0 or t[7] <= 0:
+            return None
+        transforms.append(t)
+    return transforms
+
+
+def _project_bbox_to_page(
+    entity: dict,
+    shape,
+    slide_width: int,
+    slide_height: int,
+    group_chain: tuple = (),
+) -> list | None:
     """Re-project an image-relative 0-1000 bbox into slide-page 0-1000 coords.
 
     The pptx preview renders slides as PDF pages (slide N → page N), so the
@@ -704,9 +763,12 @@ def _project_bbox_to_page(entity: dict, shape, slide_width: int, slide_height: i
     correctly.  Both the Qwen-VL flat box and the PaddleOCR four-point row
     polygon are accepted (polygon vertices are projected individually and
     the result collapses to an axis-aligned box — the preview overlay is a
-    rectangle anyway).  Returns ``None`` when projection is impossible
-    (group-child coordinates, degenerate geometry) — the entity is still
-    listed in the sidebar, just without a highlight overlay.
+    rectangle anyway).  Pictures nested in groups are supported: their
+    child-space geometry is mapped outwards through every enclosing
+    group's ``chOff/chExt → off/ext`` transform.  Returns ``None`` when
+    projection is impossible (rotated/flipped groups, degenerate geometry)
+    — the entity is still listed in the sidebar, just without a highlight
+    overlay.
     """
     axis = _axis_align_entity_bbox(entity.get("image_bbox"))
     if axis is None:
@@ -725,6 +787,11 @@ def _project_bbox_to_page(entity: dict, shape, slide_width: int, slide_height: i
         return None
     if width <= 0 or height <= 0 or slide_width <= 0 or slide_height <= 0:
         return None
+    # Empty chain for top-level pictures; None when a group cannot be
+    # mapped (rotation/flips/degenerate) — drop the overlay in that case.
+    group_transforms = _group_chain_transforms(group_chain)
+    if group_transforms is None:
+        return None
     try:
         crop_left = float(getattr(shape, "crop_left", 0.0) or 0.0)
         crop_right = float(getattr(shape, "crop_right", 0.0) or 0.0)
@@ -738,9 +805,17 @@ def _project_bbox_to_page(entity: dict, shape, slide_width: int, slide_height: i
         return None
 
     def _project_point(px: float, py: float) -> tuple[float, float]:
-        page_x = (left + (crop_left + px / 1000.0 * visible_w) * width) / slide_width * 1000.0
-        page_y = (top + (crop_top + py / 1000.0 * visible_h) * height) / slide_height * 1000.0
-        return page_x, page_y
+        # Point in the picture's own coordinate space (slide space for a
+        # top-level picture; the direct parent group's child space for a
+        # grouped picture).
+        emu_x = left + (crop_left + px / 1000.0 * visible_w) * width
+        emu_y = top + (crop_top + py / 1000.0 * visible_h) * height
+        # Walk the enclosing groups innermost-first: child → parent → …
+        # → slide.
+        for off_x, off_y, ext_cx, ext_cy, ch_x, ch_y, ch_cx, ch_cy in group_transforms:
+            emu_x = off_x + (emu_x - ch_x) * ext_cx / ch_cx
+            emu_y = off_y + (emu_y - ch_y) * ext_cy / ch_cy
+        return emu_x / slide_width * 1000.0, emu_y / slide_height * 1000.0
 
     if polygon_points is not None:
         projected: list[tuple[float, float]] = []
@@ -766,6 +841,7 @@ def _process_image_part(
     tenant_id: str,
     mask_mode: str,
     char_rules,
+    group_chain: tuple = (),
 ) -> tuple[list[dict], bool]:
     """Detect entities in one image part and burn the mask back into it.
 
@@ -776,19 +852,27 @@ def _process_image_part(
     ordinal (slide N → PDF page N), NOT the global image-part enumeration
     ordinal — the frontend renders ``getPage(image_index + 1)`` and an
     ordinal beyond the page count aborts the whole highlight build ("Invalid
-    page request").  Only a top-level PICTURE shape provides projectable
-    geometry; entities on group shapes or slide master/layout parts carry no
-    page-referenced bbox (their detection-native, image-relative bbox would
-    be misplaced) and are therefore omitted from the overlay but still
-    listed as detected/masked.
+    page request").  Top-level PICTURE shapes and (non-rotated) pictures
+    nested in groups provide projectable geometry; entities reachable only
+    via blip fills or on slide master/layout parts carry no page-referenced
+    bbox (their detection-native, image-relative bbox would be misplaced)
+    and are therefore omitted from the overlay but still listed as
+    detected/masked.
     """
     from internal.image_mask.burn_in import burn_masked_image
+    from internal.paddle_ocr.ocr_infer import UnsupportedImageFormatError
 
     image_url = str(part.partname)
     try:
         entities = _detect_image_entities(part.blob, image_url, engine or "vl", mode, tenant_id)
     except ModelUnavailableError:
         raise  # Backend down — abort the file (task aborts too).
+    except UnsupportedImageFormatError:
+        # EMF/WMF/GIF/ICO embeds (and corrupt bytes) cannot be decoded by
+        # the OCR reader — leave this image untouched and keep masking the
+        # rest of the file.
+        logger.warning("Skipping image %s: format not decodable by OCR", image_url)
+        return [], False
     except Exception as e:
         logger.exception("Image detection failed for %s", image_url)
         raise MaskingDetectionError(f"图片检测失败（{image_url}）：{e}") from e
@@ -807,7 +891,7 @@ def _process_image_part(
             # Preview PDF page ordinal (1:1 with slide order).
             detail["image_index"] = slide_index
             if first_shape is not None:
-                projected = _project_bbox_to_page(ent, first_shape, slide_width, slide_height)
+                projected = _project_bbox_to_page(ent, first_shape, slide_width, slide_height, group_chain)
         if projected is not None:
             detail["image_bbox"] = projected
         else:
@@ -1128,26 +1212,37 @@ def mask_presentation(
     _flush_batch()
 
     # ------------------------------------------------------------------
-    # Enumerate image parts (deduped by partname, first occurrence wins).
+    # Enumerate image parts (deduped by partname; a projectable
+    # occurrence always wins over one without usable geometry).
     # ------------------------------------------------------------------
     image_entries: dict[str, dict] = {}
     image_order: list[str] = []
 
-    def _register_image(part, shape, slide_index: int | None) -> None:
+    def _register_image(part, shape, slide_index: int | None, chain: tuple = ()) -> None:
         name = str(part.partname)
+        projectable = shape is not None and (
+            not chain or _group_chain_transforms(chain) is not None
+        )
         if name in image_entries:
-            # Prefer an occurrence WITH projectable geometry over one without.
+            # A later projectable occurrence (e.g. the same image pasted
+            # inside a rotated group first and placed top-level later) wins
+            # over an earlier occurrence whose group chain cannot project;
+            # already-projectable entries are never replaced.
             entry = image_entries[name]
-            if entry["shape"] is None and shape is not None:
+            entry_projectable = entry["shape"] is not None and (
+                not entry["chain"] or _group_chain_transforms(entry["chain"]) is not None
+            )
+            if projectable and not entry_projectable:
                 entry["shape"] = shape
                 entry["slide_index"] = slide_index
+                entry["chain"] = chain
             return
-        image_entries[name] = {"part": part, "shape": shape, "slide_index": slide_index}
+        image_entries[name] = {"part": part, "shape": shape, "slide_index": slide_index, "chain": chain}
         image_order.append(name)
 
     for slide_index, slide in enumerate(prs.slides):
-        for part, shape in _iter_shape_picture_parts(slide.shapes):
-            _register_image(part, shape, slide_index)
+        for part, shape, chain in _iter_shape_picture_parts(slide.shapes):
+            _register_image(part, shape, slide_index, chain)
         # Non-picture-shape references (fills, backgrounds) on the slide part.
         for part in _iter_part_blip_image_parts(slide.part):
             _register_image(part, None, slide_index)
@@ -1249,6 +1344,7 @@ def mask_presentation(
             tenant_id,
             mask_mode,
             char_rules,
+            entry.get("chain", ()),
         )
         image_details.extend(details)
         if burned:

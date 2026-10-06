@@ -210,6 +210,10 @@ const PdfReady: FC<{
   // page rectangle instead of searching in vain.
   textGeometry: Map<string, TextGeometry>
   onTextGeometryResolved?: (entries: Array<[string, TextGeometry]>) => void
+  // Called whenever this panel programmatically scrolls during an entity
+  // jump, so the parent can briefly suspend linked scrolling and stop the
+  // two panels fighting over scrollTop.
+  onJumpScroll?: () => void
 }> = ({
   pdfDocument,
   mode,
@@ -221,6 +225,7 @@ const PdfReady: FC<{
   rootRef,
   textGeometry,
   onTextGeometryResolved,
+  onJumpScroll,
 }) => {
   const [built, setBuilt] = useState<IHighlight[] | null>(null)
   // Bumped whenever the highlight layer is missing but the pdfjs text
@@ -484,10 +489,11 @@ const PdfReady: FC<{
   }, [built, rootRef])
 
   // Sidebar click -> scroll the highlight into view (library scrollTo,
-  // left panel only — the right panel follows via linked scrolling), then
-  // pulse the block/anchor inside THIS panel. A target page may still be
-  // rendering in pdfjs after cross-page jumps, so poll briefly until the
-  // node appears instead of querying the DOM once on a fixed timer.
+  // left panel only — it also drives pdfjs to fetch/render the target
+  // page), then pulse the block/anchor inside THIS panel. A target page
+  // may still be rendering in pdfjs after cross-page jumps, and pptx text
+  // geometry may arrive later via the shared map, so poll briefly until
+  // the node appears instead of querying the DOM once on a fixed timer.
   // Pulse mirrors the docx compare page (masking-jump-pulse): a 0 -> 6px
   // -> 10px box-shadow ring in the entity colour, 1.2s ease-in-out twice,
   // with the fill strengthening while the ring spreads.
@@ -508,13 +514,84 @@ const PdfReady: FC<{
     ]
     let cancelled = false
     let timer = 0
+    let correctTimer = 0
     let tries = 0
+    let corrected = false
+
+    // Centre THIS panel's own highlight node (vertical centre; horizontal
+    // only adjusted when the node is off-screen). The library scrollTo
+    // aligns its block 10px below the top with a hard-coded x=0, and the
+    // masked panel never scrolls itself — relying on linked scrolling
+    // alone leaves the entity out of view whenever the two separately
+    // converted PDFs differ in page geometry. Computing from the real
+    // node rect (not scrollIntoView, which would also scroll ancestor
+    // containers) fixes both axes in both panels.
+    const centerNode = (node: HTMLElement) => {
+      const viewer = rootRef.current?.querySelector<HTMLElement>('.pdfViewer')
+      const container = viewer?.parentElement
+      if (!container)
+        return
+      const cRect = container.getBoundingClientRect()
+      const nRect = node.getBoundingClientRect()
+      if (cRect.height < 2 || nRect.height < 1)
+        return
+      onJumpScroll?.()
+      const dy = (nRect.top + nRect.bottom) / 2 - (cRect.top + cRect.height / 2)
+      if (Math.abs(dy) > 1)
+        container.scrollTop += dy
+      if (nRect.right > cRect.right || nRect.left < cRect.left) {
+        const dx = (nRect.left + nRect.right) / 2 - (cRect.left + cRect.width / 2)
+        if (Math.abs(dx) > 1)
+          container.scrollLeft += dx
+      }
+    }
+
+    // The highlight node only exists AFTER pdfjs renders the target page
+    // (highlights are rendered per rendered page). Linked scrolling is
+    // suspended during a jump, so this panel must reach the page under
+    // its own power first — the bare .page node always exists from
+    // pages-init regardless of render state. Scrolling it into view
+    // triggers pdfjs lazy rendering; the highlight node appears on a
+    // later tick and centreNode() refines onto the entity itself.
+    const coarseCenterPage = () => {
+      if (!target)
+        return
+      const pageNode = rootRef.current?.querySelector<HTMLElement>(
+        `.page[data-page-number="${target.position.pageNumber}"]`,
+      )
+      if (pageNode)
+        centerNode(pageNode)
+    }
+
+    // Bring the page into view immediately — do not wait for the first
+    // 150ms tick, so lazy rendering (esp. in the masked panel, which gets
+    // no library scrollTo) starts now.
+    coarseCenterPage()
+
     const pulse = () => {
-      const node = rootRef.current?.querySelector(`[data-pdf-uid="${jumpUid}"]`)
+      const node = rootRef.current?.querySelector<HTMLElement>(`[data-pdf-uid="${jumpUid}"]`)
       if (node) {
         node.animate(pulseKeyframes, { duration: 1200, easing: 'ease-in-out', iterations: 2 })
+        centerNode(node)
+        // After a cross-page jump pdfjs may still correct the target
+        // page's laid-out height (pages-init lays placeholders out from
+        // page 1's viewport until the page's own getPage() resolves),
+        // which shifts the node after centring — correct once more.
+        if (!corrected) {
+          corrected = true
+          correctTimer = window.setTimeout(() => {
+            if (cancelled)
+              return
+            const n = rootRef.current?.querySelector<HTMLElement>(`[data-pdf-uid="${jumpUid}"]`)
+            if (n)
+              centerNode(n)
+          }, 220)
+        }
         return true
       }
+      // Node not rendered yet: keep the target page in view so pdfjs
+      // renders it.
+      coarseCenterPage()
       return false
     }
     const tick = () => {
@@ -528,8 +605,9 @@ const PdfReady: FC<{
     return () => {
       cancelled = true
       window.clearTimeout(timer)
+      window.clearTimeout(correctTimer)
     }
-  }, [jumpUid, jumpNonce, built, colorMap, scrollToRef, rootRef, mode])
+  }, [jumpUid, jumpNonce, built, colorMap, scrollToRef, rootRef, mode, onJumpScroll])
 
   if (!built)
     return <Loading type="area" />
@@ -554,6 +632,9 @@ const PdfReady: FC<{
         const isOriginal = mode === 'original'
         return (
           <div
+            // Key for the library's HighlightLayer map (it renders our
+            // highlightTransform output without supplying a key itself).
+            key={highlight.id}
             data-pdf-uid={highlight.id}
             style={{
               position: 'absolute',
@@ -595,6 +676,7 @@ const PdfPreview: FC<{
   onScrollContainer: (el: HTMLElement | null) => void
   textGeometry: Map<string, TextGeometry>
   onTextGeometryResolved?: (entries: Array<[string, TextGeometry]>) => void
+  onJumpScroll?: () => void
 }> = ({
   datasetId,
   path,
@@ -607,6 +689,7 @@ const PdfPreview: FC<{
   onScrollContainer,
   textGeometry,
   onTextGeometryResolved,
+  onJumpScroll,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null)
   const scrollToRef = useRef<((highlight: IHighlight) => void) | null>(null)
@@ -709,6 +792,7 @@ const PdfPreview: FC<{
               rootRef={rootRef}
               textGeometry={textGeometry}
               onTextGeometryResolved={onTextGeometryResolved}
+              onJumpScroll={onJumpScroll}
             />
           )}
         </PdfLoader>
@@ -877,6 +961,16 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
   const [leftContainer, setLeftContainer] = useState<HTMLElement | null>(null)
   const [rightContainer, setRightContainer] = useState<HTMLElement | null>(null)
 
+  // While an entity-jump is positioning BOTH panels independently, linked
+  // scrolling must ignore their programmatic scroll events — otherwise the
+  // page-anchor mapping fights the centring and drags the other panel off
+  // the entity. A timestamp (not a boolean) lets every centring pass
+  // extend the window cheaply; read live by the linked-scroll listener.
+  const linkSuspendUntilRef = useRef(0)
+  const handleJumpScroll = useCallback(() => {
+    linkSuspendUntilRef.current = Date.now() + 300
+  }, [])
+
   const { data: entitiesData, isLoading: entitiesLoading } = useQuery({
     queryKey: ['doc-masking-file-entities', datasetId, taskFileId],
     queryFn: () => getMaskedTaskFileEntities(datasetId, taskFileId as string),
@@ -949,9 +1043,22 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
     }
   }, [datasetId, filePath])
 
-  // Linked scrolling. Both panels render the same PDF (identical page sizes),
-  // so scrollTop / scrollLeft map 1:1 — rAF coalesced with a guard flag so
-  // programmatic scrolls do not ping-pong.
+  // Linked scrolling. The two panels are NOT pixel-identical documents:
+  // PPTX/Word previews are converted to PDF separately by LibreOffice (the
+  // masked file is converted a second time), and masked PDF pages can
+  // differ slightly too — so equal per-page pixel heights cannot be
+  // assumed. A raw scrollTop copy accumulates the rounding difference of
+  // every page until the panels end up on different pages.
+  //
+  // Anchor on PAGE NUMBER + in-page fraction instead: page k in the source
+  // maps to page k in the target (same source document, same page count),
+  // and the mapping error is confined to a single page instead of stacking
+  // across all previous ones. Inter-page gaps are mapped proportionally as
+  // part of the span leading into the next page; top/bottom overscroll
+  // snaps both panels to 0 / max. When the two viewers do not expose the
+  // same complete, contiguous set of pages yet (or ever), fall back to
+  // scroll-ratio mapping. rAF-coalesced with a guard flag so programmatic
+  // scrolls do not ping-pong.
   useEffect(() => {
     const left = leftContainer
     const right = rightContainer
@@ -960,45 +1067,172 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
 
     let applying = false
     let rafId = 0
+    let settleTimer = 0
     let source: HTMLElement = left
+
+    type PageMark = { num: number, top: number, bottom: number }
+
+    // pdfjs appends every `.page` node (with laid-out width/height) at
+    // pages-init; canvas content is lazy but the node geometry exists.
+    // Page 2..N nodes initially inherit page 1's viewport until their own
+    // getPage() resolves, hence the resize observer below.
+    const buildPageMarks = (container: HTMLElement): PageMark[] | null => {
+      const viewer = container.querySelector<HTMLElement>('.pdfViewer')
+      if (!viewer)
+        return null
+      const nodes = Array.from(viewer.querySelectorAll<HTMLElement>(':scope > .page'))
+      if (nodes.length === 0)
+        return null
+      const containerTop = container.getBoundingClientRect().top
+      const marks: PageMark[] = []
+      for (const node of nodes) {
+        const num = Number(node.dataset.pageNumber)
+        if (!Number.isFinite(num))
+          return null
+        const rect = node.getBoundingClientRect()
+        if (rect.height < 1)
+          return null // pages-init/zoom layout has not settled yet
+        marks.push({
+          num,
+          top: rect.top - containerTop + container.scrollTop,
+          bottom: rect.bottom - containerTop + container.scrollTop,
+        })
+      }
+      marks.sort((a, b) => a.num - b.num)
+      // Require a complete, contiguous 1..N set: a missing (not-yet-created)
+      // page would make array index != page-number pairing wrong.
+      if (marks[0]?.num !== 1 || marks.some((m, i) => m.num !== i + 1))
+        return null
+      return marks
+    }
 
     const syncFrom = (src: HTMLElement) => {
       const tgt = src === left ? right : left
+      const srcMax = src.scrollHeight - src.clientHeight
+      const tgtMax = tgt.scrollHeight - tgt.clientHeight
+      if (tgtMax <= 0)
+        return
+      let nextTop: number
+      const srcPages = buildPageMarks(src)
+      const tgtPages = buildPageMarks(tgt)
+      const firstSrc = srcPages?.[0]
+      const lastSrc = srcPages?.[srcPages.length - 1]
+      if (srcPages && tgtPages && firstSrc && lastSrc && srcPages.length === tgtPages.length) {
+        const anchor = src.scrollTop + src.clientHeight * 0.25
+        if (anchor <= firstSrc.top) {
+          nextTop = 0
+        }
+        else if (anchor >= lastSrc.bottom) {
+          nextTop = tgtMax
+        }
+        else {
+          // Page whose span (itself + the gap to the next page) contains
+          // the anchor. Spanning into the next page's top maps the
+          // inter-page gap proportionally too.
+          let k = 0
+          while (k < srcPages.length - 1 && anchor >= (srcPages[k + 1]?.top ?? Number.POSITIVE_INFINITY))
+            k++
+          const sp = srcPages[k]
+          const tp = tgtPages[k]
+          if (!sp || !tp) {
+            nextTop = srcMax > 0 ? (src.scrollTop / srcMax) * tgtMax : 0
+          }
+          else {
+            const srcEnd = srcPages[k + 1]?.top ?? sp.bottom
+            const tgtEnd = tgtPages[k + 1]?.top ?? tp.bottom
+            const span = srcEnd - sp.top
+            const fraction = span > 0 ? Math.min(1, Math.max(0, (anchor - sp.top) / span)) : 0
+            const targetAnchor = tp.top + fraction * (tgtEnd - tp.top)
+            nextTop = targetAnchor - tgt.clientHeight * 0.25
+          }
+        }
+      }
+      else {
+        // Viewers not ready, or page counts differ: ratio fallback.
+        nextTop = srcMax > 0 ? (src.scrollTop / srcMax) * tgtMax : 0
+      }
       applying = true
-      tgt.scrollTop = src.scrollTop
+      tgt.scrollTop = Math.min(tgtMax, Math.max(0, nextTop))
       tgt.scrollLeft = src.scrollLeft
+      // The programmatic scroll event is dispatched before the next frame.
       requestAnimationFrame(() => {
         applying = false
       })
     }
+
     const schedule = (src: HTMLElement) => {
       source = src
       if (rafId)
         return
       rafId = requestAnimationFrame(() => {
         rafId = 0
+        // Observer-driven re-anchors (lazy page geometry corrections) must
+        // also respect the entity-jump suspension window: otherwise they
+        // fight the panels' own centring and drag the target off-centre
+        // while it is flashing. The jump poll/220ms correction re-centres
+        // both panels after the geometry has settled.
+        if (Date.now() < linkSuspendUntilRef.current)
+          return
         syncFrom(source)
       })
     }
+
     const onScroll = (e: Event) => {
-      if (applying)
+      if (applying || Date.now() < linkSuspendUntilRef.current)
         return
-      schedule(e.target as HTMLElement)
+      schedule(e.target === right ? right : left)
+    }
+
+    // Re-anchor when page nodes are added asynchronously (pages-init) and
+    // when their geometry is corrected/zoomed (fit-to-width re-layout,
+    // divider drag). A subtree-less childList observer ignores lazy canvas
+    // inserts inside existing page nodes; the resize observer covers the
+    // geometry corrections that do not change the node set.
+    let knownPageTotal = -1
+    const settle = () => {
+      window.clearTimeout(settleTimer)
+      settleTimer = window.setTimeout(() => schedule(left), 120)
+    }
+    const onViewerMutation: MutationCallback = () => {
+      const total = left.querySelectorAll('.pdfViewer > .page').length
+        + right.querySelectorAll('.pdfViewer > .page').length
+      if (total !== knownPageTotal) {
+        knownPageTotal = total
+        settle()
+      }
     }
 
     left.addEventListener('scroll', onScroll, { passive: true })
     right.addEventListener('scroll', onScroll, { passive: true })
+    const resizeObserver = new ResizeObserver(settle)
+    const mutationObserver = new MutationObserver(onViewerMutation)
+    for (const panel of [left, right]) {
+      const viewer = panel.querySelector<HTMLElement>('.pdfViewer')
+      if (viewer) {
+        resizeObserver.observe(viewer)
+        mutationObserver.observe(viewer, { childList: true })
+      }
+    }
+
+    // Align immediately (ratio fallback while pages are still building;
+    // the observers re-anchor as soon as the page set is complete).
     schedule(left)
 
     return () => {
       left.removeEventListener('scroll', onScroll)
       right.removeEventListener('scroll', onScroll)
+      resizeObserver.disconnect()
+      mutationObserver.disconnect()
       if (rafId)
         cancelAnimationFrame(rafId)
+      window.clearTimeout(settleTimer)
     }
   }, [scrollSync, leftContainer, rightContainer])
 
   const handleEntityClick = useCallback((ent: UnifiedEntity) => {
+    // Suspend linked scrolling up front: the library scrollTo and the
+    // panels' own centring run before the first onJumpScroll extension.
+    linkSuspendUntilRef.current = Date.now() + 500
     setJumpUid(ent.key)
     setJumpNonce(n => n + 1)
   }, [])
@@ -1166,6 +1400,7 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
                 onScrollContainer={setLeftContainer}
                 textGeometry={textGeometry}
                 onTextGeometryResolved={handleTextGeometryResolved}
+                onJumpScroll={handleJumpScroll}
               />
             </div>
           </div>
@@ -1210,6 +1445,7 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
                   colorMap={colorMap}
                   onScrollContainer={setRightContainer}
                   textGeometry={textGeometry}
+                  onJumpScroll={handleJumpScroll}
                 />
               )}
             </div>

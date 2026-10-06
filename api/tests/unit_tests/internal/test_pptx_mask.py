@@ -388,7 +388,9 @@ def test_image_entity_page_index_follows_slide_ordinal(tmp_path, monkeypatch):
     add_full_bleed(slide0, (255, 0, 0))  # part ordinal 0, slide 0, no entity
     add_full_bleed(slide0, (255, 128, 0))  # part ordinal 1, slide 0, no entity
     add_full_bleed(slide1, (0, 0, 255))  # part ordinal 2, slide 1, ENTITY
-    # Group-shape picture: same slide but no projectable geometry.
+    # Group-shape picture: same slide; its child-space geometry is mapped
+    # back to slide coordinates via the group's chOff/chExt → off/ext
+    # transform, so it also carries a page overlay box.
     group = slide1.shapes.add_group_shape()
     group.shapes.add_picture(io.BytesIO(_png_bytes((255, 255, 0))),
                              Inches(1), Inches(4), Inches(1), Inches(1))
@@ -432,15 +434,18 @@ def test_image_entity_page_index_follows_slide_ordinal(tmp_path, monkeypatch):
     assert all(d["image_index"] < 2 for d in details)
 
     geometric = [d for d in details if "image_bbox" in d]
-    assert len(geometric) == 1
-    assert geometric[0]["image_index"] == 1  # slide ordinal, not part ordinal 2
-    assert geometric[0]["image_bbox"] == [10.0, 20.0, 30.0, 40.0]
+    assert len(geometric) == 2
+    full_bleed = next(d for d in geometric if d["image_bbox"] == [10.0, 20.0, 30.0, 40.0])
+    assert full_bleed["image_index"] == 1  # slide ordinal, not part ordinal 2
 
-    # Group picture: slide ordinal kept for the list, but no page overlay box.
-    no_box = [d for d in details if "image_bbox" not in d]
-    assert len(no_box) == 1
-    assert no_box[0]["image_index"] == 1
-    assert "image_char_bboxes" not in no_box[0]
+    # Group picture keeps the slide ordinal AND now projects onto the page:
+    # identity group transform; picture at Inches(1,4), size 1in on a
+    # 10x7.5in slide → x≈100‰, y≈533.3‰.
+    grouped = next(d for d in geometric if d is not full_bleed)
+    assert grouped["image_index"] == 1
+    assert grouped["image_bbox"] == pytest.approx([100.1, 533.6, 100.3, 533.87], abs=0.05)
+    assert all(0.0 <= c <= 1000.0 for c in grouped["image_bbox"])
+    assert "image_char_bboxes" not in grouped  # detector did not return any
 
 
 def test_process_image_part_master_layout_has_no_page_mapping(monkeypatch):

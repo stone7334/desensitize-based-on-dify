@@ -1,0 +1,276 @@
+﻿app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/client.tsx(391,22): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/FieldsPanel.tsx(115,25): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/FieldsPanel.tsx(170,17): error TS2345: Argument of type '["common.operation.copySuccess", { ns: "common"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "common"; } & $Dictionary & { defaultValue: string; }] | [key: "about.changeLog" | "about.latestAvailable" | "about.nowAvailable" | ... 698 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '["common.operation.copySuccess", { ns: "common"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "common"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "common"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/FieldsPanel.tsx(222,13): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(73,11): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(97,20): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(107,20): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(122,22): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(132,24): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(146,20): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(157,22): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(169,22): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(181,22): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(197,22): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(206,22): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(221,22): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(236,22): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(247,22): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelatedTablesPanel.tsx(258,22): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelationTree.tsx(287,13): error TS2322: Type 'string | null' is not assignable to type 'string | undefined'.
+  Type 'null' is not assignable to type 'string | undefined'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/shared/RelationTree.tsx(382,55): error TS2503: Cannot find namespace 'JSX'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/tabs/ConfigTab.tsx(54,65): error TS2503: Cannot find namespace 'JSX'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/tabs/ConfigTab.tsx(106,42): error TS2345: Argument of type 'TFunction<"translation", undefined>' is not assignable to parameter of type '(k: string, o?: unknown) => string'.
+  Types of parameters 'args' and 'k' are incompatible.
+    Type '[k: string, o?: unknown]' is not assignable to type '[key: string | string[], options: TOptionsBase & $Dictionary & { defaultValue: string; }] | [key: string | string[], options?: (Omit<TOptions, "context"> & { ...; }) | undefined] | [key: ...]'.
+      Type '[k: string, o?: unknown]' is not assignable to type '[key: string | string[], defaultValue: string, options?: (TOptionsBase & $Dictionary) | undefined]'.
+        Source provides no match for required element at position 1 in target.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/tabs/ConfigTab.tsx(161,71): error TS2345: Argument of type 'TFunction<"translation", undefined>' is not assignable to parameter of type '(k: string, o?: unknown) => string'.
+  Types of parameters 'args' and 'k' are incompatible.
+    Type '[k: string, o?: unknown]' is not assignable to type '[key: string | string[], options: TOptionsBase & $Dictionary & { defaultValue: string; }] | [key: string | string[], options?: (Omit<TOptions, "context"> & { ...; }) | undefined] | [key: ...]'.
+      Type '[k: string, o?: unknown]' is not assignable to type '[key: string | string[], defaultValue: string, options?: (TOptionsBase & $Dictionary) | undefined]'.
+        Source provides no match for required element at position 1 in target.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/tabs/ConfigTab.tsx(213,95): error TS2345: Argument of type 'TFunction<"translation", undefined>' is not assignable to parameter of type '(k: string, o?: unknown) => string'.
+  Types of parameters 'args' and 'k' are incompatible.
+    Type '[k: string, o?: unknown]' is not assignable to type '[key: string | string[], options: TOptionsBase & $Dictionary & { defaultValue: string; }] | [key: string | string[], options?: (Omit<TOptions, "context"> & { ...; }) | undefined] | [key: ...]'.
+      Type '[k: string, o?: unknown]' is not assignable to type '[key: string | string[], defaultValue: string, options?: (TOptionsBase & $Dictionary) | undefined]'.
+        Source provides no match for required element at position 1 in target.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/tabs/ConfigTab.tsx(307,57): error TS2345: Argument of type 'TFunction<"translation", undefined>' is not assignable to parameter of type '(k: string, o?: unknown) => string'.
+  Types of parameters 'args' and 'k' are incompatible.
+    Type '[k: string, o?: unknown]' is not assignable to type '[key: string | string[], options: TOptionsBase & $Dictionary & { defaultValue: string; }] | [key: string | string[], options?: (Omit<TOptions, "context"> & { ...; }) | undefined] | [key: ...]'.
+      Type '[k: string, o?: unknown]' is not assignable to type '[key: string | string[], defaultValue: string, options?: (TOptionsBase & $Dictionary) | undefined]'.
+        Source provides no match for required element at position 1 in target.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/tabs/OverviewTab.tsx(102,28): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/dataRelationViewer/tabs/OverviewTab.tsx(178,32): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(206,12): error TS2345: Argument of type '[string, { ns: "datasetDocuments"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetDocuments"; } & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetDocuments"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetDocuments"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetDocuments"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(225,24): error TS2345: Argument of type '[string, { ns: "dataset"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "dataset"; } & $Dictionary & { defaultValue: string; }] | [key: "allExternalTip" | "allKnowledge" | "allKnowledgeDescription" | ... 270 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "dataset"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "dataset"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "dataset"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(384,88): error TS2532: Object is possibly 'undefined'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(490,46): error TS18048: 'last' is possibly 'undefined'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(490,56): error TS18048: 'first' is possibly 'undefined'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(491,34): error TS18048: 'last' is possibly 'undefined'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(491,48): error TS18048: 'first' is possibly 'undefined'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(784,16): error TS18048: 'badge' is possibly 'undefined'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(786,29): error TS18048: 'badge' is possibly 'undefined'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(787,42): error TS18048: 'badge' is possibly 'undefined'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(787,57): error TS18048: 'badge' is possibly 'undefined'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(1008,51): error TS2345: Argument of type '["operation.select", { ns: "common"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "common"; } & $Dictionary & { defaultValue: string; }] | [key: "about.changeLog" | "about.latestAvailable" | "about.nowAvailable" | ... 698 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '["operation.select", { ns: "common"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "common"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "common"; }' is not assignable to type 'string'.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(1381,50): error TS2367: This comparison appears to be unintentional because the types 'TaskFileStatus' and '"running"' have no overlap.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(1397,42): error TS2367: This comparison appears to be unintentional because the types 'TaskFileStatus' and '"running"' have no overlap.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/detectionTasks/client.tsx(1456,43): error TS2367: This comparison appears to be unintentional because the types 'TaskFileStatus' and '"running"' have no overlap.
+app/(commonLayout)/datasets/(datasetDetailLayout)/[datasetId]/documents/[documentId]/model-comparison/client.tsx(395,60): error TS18048: 'c' is possibly 'undefined'.
+app/(commonLayout)/model-reference/page.tsx(177,28): error TS2345: Argument of type '[`modelReference.vllm.desc${string}${string}`, { ns: "datasetSettings"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetSettings"; } & $Dictionary & { defaultValue: string; }] | [key: "desc" | "form.basicInfoParams.title" | "form.chunkParams.title" | ... 364 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[`modelReference.vllm.desc${string}${string}`, { ns: "datasetSettings"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetSettings"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetSettings"; }' is not assignable to type 'string'.
+app/components/app-sidebar/dataset-info/index.tsx(77,59): error TS2345: Argument of type 'IndexingType' is not assignable to parameter of type '"economy" | "high_quality"'.
+app/components/app-sidebar/dataset-sidebar-dropdown.tsx(108,65): error TS2345: Argument of type 'IndexingType' is not assignable to parameter of type '"economy" | "high_quality"'.
+app/components/app/configuration/dataset-config/card-item/index.tsx(110,52): error TS2345: Argument of type 'IndexingType' is not assignable to parameter of type '"economy" | "high_quality"'.
+app/components/app/configuration/dataset-config/select-dataset/index.tsx(151,64): error TS2345: Argument of type 'IndexingType' is not assignable to parameter of type '"economy" | "high_quality"'.
+app/components/base/image-gallery/bbox-utils.ts(26,5): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+app/components/base/image-gallery/bbox-utils.ts(33,14): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+app/components/base/image-gallery/bbox-utils.ts(153,22): error TS2345: Argument of type 'number | undefined' is not assignable to parameter of type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+app/components/base/image-gallery/bbox-utils.ts(153,39): error TS2345: Argument of type 'number | undefined' is not assignable to parameter of type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+app/components/base/image-gallery/bbox-utils.ts(153,56): error TS2345: Argument of type 'number | undefined' is not assignable to parameter of type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+app/components/base/image-gallery/bbox-utils.ts(153,73): error TS2345: Argument of type 'number | undefined' is not assignable to parameter of type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+app/components/datasets/doc-masking/components/masking-entity-sidebar.tsx(307,47): error TS2345: Argument of type '[`ner.privacyLevel.${string}`]' is not assignable to parameter of type '[key: string | string[], options: TOptionsBase & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: (TOptionsBase & ... 1 more ... & { ...; }) | undefined] | [key: ...]'.
+  Type '[`ner.privacyLevel.${string}`]' is not assignable to type '[key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | "dashboard.failedTasks" | "dashboard.failureRate" | "dashboard.files" | "dashboard.filesDone" | ... 705 more ... | TemplateStringsArray, options?: (TOptionsBase & ... 1 more ... & { ...; }) | undefined]'.
+    Type at position 0 in source is not compatible with type at position 0 in target.
+      Type '`ner.privacyLevel.${string}`' is not assignable to type '"dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | "dashboard.failedTasks" | "dashboard.failureRate" | "dashboard.files" | "dashboard.filesDone" | ... 705 more ... | TemplateStringsArray'.
+app/components/datasets/doc-masking/components/masking-file-compare.tsx(893,13): error TS2322: Type 'RefObject<HTMLDivElement | null>' is not assignable to type 'RefObject<HTMLDivElement>'.
+  Type 'HTMLDivElement | null' is not assignable to type 'HTMLDivElement'.
+    Type 'null' is not assignable to type 'HTMLDivElement'.
+app/components/datasets/doc-masking/components/masking-file-compare.tsx(894,13): error TS2322: Type 'RefObject<HTMLDivElement | null>' is not assignable to type 'RefObject<HTMLDivElement>'.
+  Type 'HTMLDivElement | null' is not assignable to type 'HTMLDivElement'.
+    Type 'null' is not assignable to type 'HTMLDivElement'.
+app/components/datasets/doc-masking/components/masking-file-compare.tsx(895,13): error TS2322: Type 'RefObject<HTMLDivElement | null>' is not assignable to type 'RefObject<HTMLDivElement>'.
+  Type 'HTMLDivElement | null' is not assignable to type 'HTMLDivElement'.
+    Type 'null' is not assignable to type 'HTMLDivElement'.
+app/components/datasets/doc-masking/components/masking-local-file-list.tsx(295,41): error TS2345: Argument of type '["operation.select", { ns: "common"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "common"; } & $Dictionary & { defaultValue: string; }] | [key: "about.changeLog" | "about.latestAvailable" | "about.nowAvailable" | ... 698 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '["operation.select", { ns: "common"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "common"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "common"; }' is not assignable to type 'string'.
+app/components/datasets/doc-masking/index.tsx(86,25): error TS2339: Property 'tasks' does not exist on type 'QueryObserverResult<NoInfer<DocMaskingTaskListResponse>, Error>'.
+  Property 'tasks' does not exist on type 'QueryObserverLoadingErrorResult<NoInfer<DocMaskingTaskListResponse>, Error>'.
+app/components/datasets/documents/detail/completed/segment-card/index.tsx(78,5): error TS2339: Property 'annotated_text' does not exist on type 'SegmentDetailModel & { document?: { name: string; } | undefined; status?: string | undefined; }'.
+app/components/datasets/documents/detail/components/ner-highlight-text.tsx(50,21): error TS2345: Argument of type '[`ner.privacyLevel.${string}`]' is not assignable to parameter of type '[key: string | string[], options: TOptionsBase & $Dictionary & { defaultValue: never; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: (TOptionsBase & ... 1 more ... & { ...; }) | undefined] | [key: ...]'.
+  Type '[`ner.privacyLevel.${string}`]' is not assignable to type '[key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | "dashboard.failedTasks" | "dashboard.failureRate" | "dashboard.files" | "dashboard.filesDone" | ... 705 more ... | TemplateStringsArray, options?: (TOptionsBase & ... 1 more ... & { ...; }) | undefined]'.
+    Type at position 0 in source is not compatible with type at position 0 in target.
+      Type '`ner.privacyLevel.${string}`' is not assignable to type '"dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | "dashboard.failedTasks" | "dashboard.failureRate" | "dashboard.files" | "dashboard.filesDone" | ... 705 more ... | TemplateStringsArray'.
+app/components/datasets/documents/detail/components/sensitive-entity-list.tsx(51,26): error TS2551: Property 'segment_id' does not exist on type 'FlattenedSensitiveEntity'. Did you mean 'segmentId'?
+app/components/datasets/documents/detail/components/sensitive-entity-list.tsx(56,22): error TS2551: Property 'segment_id' does not exist on type 'FlattenedSensitiveEntity'. Did you mean 'segmentId'?
+app/components/datasets/documents/detail/components/sensitive-entity-list.tsx(57,28): error TS2551: Property 'segment_position' does not exist on type 'FlattenedSensitiveEntity'. Did you mean 'segmentPosition'?
+app/components/datasets/documents/detail/components/sensitive-entity-list.tsx(58,24): error TS2551: Property 'entity_index' does not exist on type 'FlattenedSensitiveEntity'. Did you mean 'entityIndex'?
+app/components/datasets/documents/detail/components/sensitive-entity-list.tsx(271,47): error TS2345: Argument of type '[`ner.privacyLevel.${string}`]' is not assignable to parameter of type '[key: string | string[], options: TOptionsBase & $Dictionary & { defaultValue: string; }] | [key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | ... 709 more ... | TemplateStringsArray, options?: (TOptionsBase & ... 1 more ... & { ...; }) | undefined] | [key: ...]'.
+  Type '[`ner.privacyLevel.${string}`]' is not assignable to type '[key: "dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | "dashboard.failedTasks" | "dashboard.failureRate" | "dashboard.files" | "dashboard.filesDone" | ... 705 more ... | TemplateStringsArray, options?: (TOptionsBase & ... 1 more ... & { ...; }) | undefined]'.
+    Type at position 0 in source is not compatible with type at position 0 in target.
+      Type '`ner.privacyLevel.${string}`' is not assignable to type '"dashboard.completedTasks" | "dashboard.detection" | "dashboard.empty" | "dashboard.failedTasks" | "dashboard.failureRate" | "dashboard.files" | "dashboard.filesDone" | ... 705 more ... | TemplateStringsArray'.
+app/components/datasets/documents/detail/hooks/use-sensitive-detection.tsx(286,22): error TS18048: 'seg' is possibly 'undefined'.
+app/components/datasets/documents/detail/hooks/use-sensitive-detection.tsx(286,42): error TS18048: 'seg' is possibly 'undefined'.
+app/components/datasets/documents/detail/hooks/use-sensitive-detection.tsx(295,21): error TS18048: 'seg' is possibly 'undefined'.
+app/components/datasets/documents/detail/hooks/use-sensitive-detection.tsx(326,27): error TS2345: Argument of type 'FlattenedSensitiveEntity[]' is not assignable to parameter of type 'SetStateAction<FlattenedSensitiveEntity[]>'.
+  Type 'import("D:/DEV/dify114/dify/web/service/knowledge/ner").FlattenedSensitiveEntity[]' is not assignable to type 'import("D:/DEV/dify114/dify/web/app/components/datasets/documents/detail/hooks/sensitive-detection-context").FlattenedSensitiveEntity[]'.
+    Type 'import("D:/DEV/dify114/dify/web/service/knowledge/ner").FlattenedSensitiveEntity' is missing the following properties from type 'import("D:/DEV/dify114/dify/web/app/components/datasets/documents/detail/hooks/sensitive-detection-context").FlattenedSensitiveEntity': segmentId, segmentPosition, entityIndex
+app/components/datasets/documents/detail/index.tsx(324,27): error TS18048: 'documentDetail' is possibly 'undefined'.
+app/components/datasets/documents/detail/index.tsx(326,33): error TS18048: 'documentDetail' is possibly 'undefined'.
+app/components/datasets/documents/detail/utils/parse-ner-text.ts(84,19): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(341,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(342,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(343,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(344,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(345,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(346,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(347,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(348,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(350,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(351,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(352,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(353,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(354,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(355,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(356,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(357,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(358,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(359,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(360,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(362,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(363,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(364,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(365,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(366,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(367,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(368,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(369,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/documents/detail/utils/sensitive-entity-configs.ts(370,3): error TS2322: Type 'EntityConfig | undefined' is not assignable to type 'EntityConfig'.
+  Type 'undefined' is not assignable to type 'EntityConfig'.
+app/components/datasets/list/dataset-card/components/dataset-card-header.tsx(65,9): error TS2345: Argument of type '[string, { ns: "datasetSettings"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "datasetSettings"; } & $Dictionary & { defaultValue: string; }] | [key: "desc" | "form.basicInfoParams.title" | "form.chunkParams.title" | ... 364 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '[string, { ns: "datasetSettings"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "datasetSettings"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "datasetSettings"; }' is not assignable to type 'string'.
+app/components/datasets/offline-detection/index.tsx(98,25): error TS2339: Property 'tasks' does not exist on type 'QueryObserverResult<NoInfer<DetectionTaskListResponse>, Error>'.
+  Property 'tasks' does not exist on type 'QueryObserverLoadingErrorResult<NoInfer<DetectionTaskListResponse>, Error>'.
+app/components/datasets/sensitive-detection/components/local-file-list.tsx(233,39): error TS2345: Argument of type '["operation.select", { ns: "common"; }]' is not assignable to parameter of type '[key: string | string[], options: { readonly ns: "common"; } & $Dictionary & { defaultValue: string; }] | [key: "about.changeLog" | "about.latestAvailable" | "about.nowAvailable" | ... 698 more ... | TemplateStringsArray, options?: { ...; } | undefined] | [key: ...]'.
+  Type '["operation.select", { ns: "common"; }]' is not assignable to type '[key: string | string[], defaultValue: string, options?: ({ readonly ns: "common"; } & $Dictionary) | undefined]'.
+    Type at position 1 in source is not compatible with type at position 1 in target.
+      Type '{ ns: "common"; }' is not assignable to type 'string'.
+app/components/datasets/sensitive-detection/components/sensitive-detection-summary.tsx(60,62): error TS2339: Property 'type' does not exist on type '{ entity_type: string; count: number; }'.
+app/components/datasets/sensitive-detection/index.tsx(98,25): error TS2339: Property 'tasks' does not exist on type 'QueryObserverResult<NoInfer<DetectionTaskListResponse>, Error>'.
+  Property 'tasks' does not exist on type 'QueryObserverLoadingErrorResult<NoInfer<DetectionTaskListResponse>, Error>'.
+app/components/datasets/settings/form/components/image-detection-section.tsx(74,11): error TS2532: Object is possibly 'undefined'.
+app/components/datasets/settings/form/components/image-detection-section.tsx(76,64): error TS2532: Object is possibly 'undefined'.
+app/components/datasets/settings/form/components/image-detection-section.tsx(80,12): error TS2532: Object is possibly 'undefined'.
+app/components/datasets/settings/form/components/image-detection-section.tsx(85,37): error TS2532: Object is possibly 'undefined'.
+app/components/datasets/settings/form/components/sensitive-model-section.tsx(31,29): error TS2532: Object is possibly 'undefined'.
+app/components/datasets/settings/form/components/sensitive-model-section.tsx(43,31): error TS2532: Object is possibly 'undefined'.
+app/components/datasets/settings/form/components/sensitive-regex-rules-section.tsx(136,11): error TS2322: Type '{ name: string; entity_type: string; pattern: string; priority?: number; enabled?: boolean; description?: string; id: string; isNew: true; }' is not assignable to type 'EditableRule'.
+  Type '{ name: string; entity_type: string; pattern: string; priority?: number; enabled?: boolean; description?: string; id: string; isNew: true; }' is not assignable to type 'SensitiveRegexRule'.
+    Types of property 'priority' are incompatible.
+      Type 'number | undefined' is not assignable to type 'number'.
+        Type 'undefined' is not assignable to type 'number'.
+app/components/workflow/nodes/knowledge-retrieval/components/dataset-item.tsx(126,52): error TS2345: Argument of type 'IndexingType' is not assignable to parameter of type '"economy" | "high_quality"'.

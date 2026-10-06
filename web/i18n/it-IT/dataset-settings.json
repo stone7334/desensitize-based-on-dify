@@ -19,6 +19,8 @@
   "form.indexMethodEconomyTip": "Usa {{count}} parole chiave per chunk per il recupero, senza consumare token a costo di minore accuratezza.",
   "form.indexMethodHighQuality": "Alta Qualità",
   "form.indexMethodHighQualityTip": "Chiama il modello di Embedding per l'elaborazione per fornire maggiore accuratezza quando gli utenti fanno query.",
+  "form.indexMethodSegmentOnly": "Segments only (no index)",
+  "form.indexMethodSegmentOnlyTip": "Only parse, clean and persist segments, without embedding calls or any vector/keyword index. For detection-only workflows; these documents cannot be retrieved from the knowledge base.",
   "form.me": "(Tu)",
   "form.name": "Nome della Conoscenza",
   "form.nameAndIcon": "Nome e icona",

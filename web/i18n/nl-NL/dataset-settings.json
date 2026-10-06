@@ -19,6 +19,8 @@
   "form.indexMethodEconomyTip": "Using {{count}} keywords per chunk for retrieval, no tokens are consumed at the expense of reduced retrieval accuracy.",
   "form.indexMethodHighQuality": "High Quality",
   "form.indexMethodHighQualityTip": "Calling the embedding model to process documents for more precise retrieval helps LLM generate high-quality answers.",
+  "form.indexMethodSegmentOnly": "Segments only (no index)",
+  "form.indexMethodSegmentOnlyTip": "Only parse, clean and persist segments, without embedding calls or any vector/keyword index. For detection-only workflows; these documents cannot be retrieved from the knowledge base.",
   "form.me": "(You)",
   "form.name": "Knowledge Name",
   "form.nameAndIcon": "Name & Icon",

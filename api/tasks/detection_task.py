@@ -54,6 +54,7 @@ from graphon.model_runtime.errors.invoke import (
     InvokeAuthorizationError,
     InvokeServerUnavailableError,
 )
+from internal.masking_common import load_segment_only_enabled
 from internal.memprivacy.memprivacy_infer import (
     ScopeContextError,
 )
@@ -527,6 +528,7 @@ def _upload_and_submit_indexing(task_file, dataset, account):
         doc_language=getattr(dataset, "doc_language", "English") or "English",
         embedding_model=getattr(dataset, "embedding_model", None),
         embedding_model_provider=getattr(dataset, "embedding_model_provider", None),
+        segment_only=load_segment_only_enabled(),
     )
 
     flask_app = current_app._get_current_object()  # type: ignore

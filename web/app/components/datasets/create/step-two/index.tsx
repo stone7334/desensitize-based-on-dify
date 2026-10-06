@@ -7,6 +7,7 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
+import { useSegmentOnlyEnabled } from '@/app/components/datasets/common/segment-only'
 import { useDatasetDetailContextWithSelector } from '@/context/dataset-detail'
 import { useLocale } from '@/context/i18n'
 import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
@@ -56,6 +57,19 @@ const StepTwo: FC<StepTwoProps> = ({
   const hasSetIndexType = !!propsIndexingType
   const isModelAndRetrievalConfigDisabled = !!datasetId && !!currentDataset?.data_source_type
 
+  // Global detection setting (code_dictionary segmentonlyindex). When on, the
+  // wizard shows/uses the segment-only mode for every upload; off keeps the
+  // original high_quality/economy flow untouched. The document-settings flow
+  // is excluded because it re-processes an already created document.
+  const segmentOnlyDetected = useSegmentOnlyEnabled()
+  const segmentOnlyEnabled = !isSetting && segmentOnlyDetected
+
+  // Legal datasets.indexing_technique value sent to the backend while the
+  // segment-only display is active; the segment_only flag carries the real
+  // intent and the backend stamps documents accordingly.
+  const underlyingIndexType: IndexingType = (propsIndexingType
+    ?? (isAPIKeySet ? IndexingType.QUALIFIED : IndexingType.ECONOMICAL)) as IndexingType
+
   // Document form state
   const [docForm, setDocForm] = useState<ChunkingMode>((datasetId && documentDetail) ? documentDetail.doc_form as ChunkingMode : ChunkingMode.text)
   const [docLanguage, setDocLanguage] = useState<string>(() => (datasetId && documentDetail) ? documentDetail.doc_language : (locale !== LanguagesSupported[1] ? 'English' : 'Chinese Simplified'))
@@ -74,6 +88,7 @@ const StepTwo: FC<StepTwoProps> = ({
     initialRetrievalConfig: currentDataset?.retrieval_model_dict,
     isAPIKeySet,
     hasSetIndexType,
+    segmentOnlyEnabled,
   })
   const preview = usePreviewState({ dataSourceType, files, notionPages, websitePages, documentDetail, datasetId })
   const creation = useDocumentCreation({
@@ -108,7 +123,7 @@ const StepTwo: FC<StepTwoProps> = ({
     crawlOptions,
     websiteCrawlProvider,
     websiteCrawlJobId,
-    indexingTechnique: indexing.getIndexingTechnique() as IndexingType,
+    indexingTechnique: (segmentOnlyEnabled ? underlyingIndexType : indexing.getIndexingTechnique()) as IndexingType,
     processRule: segmentation.getProcessRule(currentDocForm),
   })
 
@@ -146,23 +161,28 @@ const StepTwo: FC<StepTwoProps> = ({
   }, [segmentation, t, estimateHook])
 
   const handleCreate = useCallback(async () => {
+    // While segment-only display is active, validate/submit the dataset's
+    // underlying legal technique; segment_only below carries the real intent.
+    const submitIndexType = segmentOnlyEnabled ? underlyingIndexType : indexing.indexType
     const isValid = creation.validateParams({
       segmentationType: segmentation.segmentationType,
       maxChunkLength: segmentation.maxChunkLength,
       limitMaxChunkLength: segmentation.limitMaxChunkLength,
       overlap: segmentation.overlap,
-      indexType: indexing.indexType,
+      indexType: submitIndexType,
       embeddingModel: indexing.embeddingModel,
       rerankModelList: indexing.rerankModelList,
       retrievalConfig: indexing.retrievalConfig,
     })
     if (!isValid)
       return
-    const params = creation.buildCreationParams(currentDocForm, docLanguage, segmentation.getProcessRule(currentDocForm), indexing.retrievalConfig, indexing.embeddingModel, indexing.getIndexingTechnique(), segmentation.summaryIndexSetting)
+    const params = creation.buildCreationParams(currentDocForm, docLanguage, segmentation.getProcessRule(currentDocForm), indexing.retrievalConfig, indexing.embeddingModel, submitIndexType, segmentation.summaryIndexSetting)
     if (!params)
       return
-    await creation.executeCreation(params, indexing.indexType, indexing.retrievalConfig)
-  }, [creation, segmentation, indexing, currentDocForm, docLanguage])
+    if (segmentOnlyEnabled)
+      params.segment_only = true
+    await creation.executeCreation(params, submitIndexType, indexing.retrievalConfig)
+  }, [creation, segmentation, indexing, currentDocForm, docLanguage, segmentOnlyEnabled, underlyingIndexType])
 
   const handlePickerChange = useCallback((selected: { id: string, name: string }) => {
     estimateHook.reset()
@@ -255,6 +275,7 @@ const StepTwo: FC<StepTwoProps> = ({
           embeddingModelList={indexing.embeddingModelList}
           retrievalConfig={indexing.retrievalConfig}
           showMultiModalTip={indexing.showMultiModalTip}
+          segmentOnlyEnabled={segmentOnlyEnabled}
           isModelAndRetrievalConfigDisabled={isModelAndRetrievalConfigDisabled}
           datasetId={datasetId}
           isQAConfirmDialogOpen={isQAConfirmDialogOpen}

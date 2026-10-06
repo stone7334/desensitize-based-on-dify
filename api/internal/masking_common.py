@@ -14,6 +14,19 @@ TEXT_MASK_HALF_CHAR_CODE_TYPE = "textmaskhalfchar"
 # when disabled, spans are overwritten in place with the configured
 # full/half-width replacement characters above.
 TEXT_MASK_PDF_BLACKBOX_CODE_TYPE = "pdfblackboxfill"
+# Boolean toggle ("1"/"0") for detection uploads: when enabled, documents
+# uploaded through the sensitive-detection pipelines still run the standard
+# extract -> clean -> split -> document_segments stages, but the final index
+# load (embedding vectors for high_quality / keyword table for economy) is
+# skipped and segments/documents are marked COMPLETED directly. The document
+# is therefore detectable/maskable but invisible to knowledge retrieval.
+# Stored per-document as doc_metadata["segment_only_index"]; this row is the
+# global default applied when detection pipelines create the document.
+SEGMENT_ONLY_INDEX_CODE_TYPE = "segmentonlyindex"
+# doc_metadata key stamped on documents created with segment-only indexing.
+# Read by the indexing runner (skip load) and the post-indexing summary task
+# (skip summary generation).
+SEGMENT_ONLY_METADATA_KEY = "segment_only_index"
 
 
 class MaskingInterruptedError(Exception):
@@ -111,6 +124,32 @@ def load_pdf_blackbox_enabled() -> bool:
     if entry is None:
         return True
     return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
+
+
+def load_segment_only_enabled() -> bool:
+    """Load the detection-upload "segment only, no vector/keyword index" toggle.
+
+    The ``segmentonlyindex`` row stores ``"1"`` (enabled) or ``"0"``
+    (disabled). Truthy spellings (``true``/``yes``/``on``) are accepted.
+    A missing row defaults to **disabled**: detection uploads keep using the
+    dataset's normal indexing technique unless an operator explicitly opts in.
+    """
+    from sqlalchemy import select
+
+    from extensions.ext_database import db
+    from models.code_dictionary import CodeDictionary
+
+    entry = db.session.scalar(
+        select(CodeDictionary).where(CodeDictionary.code_type == SEGMENT_ONLY_INDEX_CODE_TYPE)
+    )
+    if entry is None:
+        return False
+    return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
+
+
+def is_segment_only_document(doc_metadata: dict | None) -> bool:
+    """Return True when a document carries the segment-only marker."""
+    return bool(doc_metadata) and doc_metadata.get(SEGMENT_ONLY_METADATA_KEY) is True
 
 
 def pick_mask_char(ch: str, full_char: str, half_char: str) -> str:

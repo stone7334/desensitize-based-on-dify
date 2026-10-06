@@ -19,6 +19,8 @@
   "form.indexMethodEconomyTip": "Uporabite {{count}} ključnih besed na kos za pridobivanje brez porabe žetonov na račun manjše natančnosti.",
   "form.indexMethodHighQuality": "Visoka kakovost",
   "form.indexMethodHighQualityTip": "Za obdelavo pokličite vdelani model za zagotovitev večje natančnosti pri poizvedbah uporabnikov.",
+  "form.indexMethodSegmentOnly": "Segments only (no index)",
+  "form.indexMethodSegmentOnlyTip": "Only parse, clean and persist segments, without embedding calls or any vector/keyword index. For detection-only workflows; these documents cannot be retrieved from the knowledge base.",
   "form.me": "(Vi)",
   "form.name": "Ime znanja",
   "form.nameAndIcon": "Ime in ikona",

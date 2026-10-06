@@ -35,6 +35,7 @@ from extensions.ext_database import db
 from extensions.ext_redis import redis_client
 from extensions.ext_storage import storage
 from graphon.model_runtime.entities.model_entities import ModelType
+from internal.masking_common import is_segment_only_document
 from libs import helper
 from libs.datetime_utils import naive_utc_now
 from models import Account
@@ -110,12 +111,17 @@ class IndexingRunner:
                 self._load_segments(dataset, requeried_document, documents)
 
                 # load
-                self._load(
-                    index_processor=index_processor,
-                    dataset=dataset,
-                    dataset_document=requeried_document,
-                    documents=documents,
-                )
+                if is_segment_only_document(requeried_document.doc_metadata):
+                    # Detection-only document: segments are already persisted;
+                    # complete them without building vector/keyword index.
+                    self._finalize_segment_only(requeried_document)
+                else:
+                    self._load(
+                        index_processor=index_processor,
+                        dataset=dataset,
+                        dataset_document=requeried_document,
+                        documents=documents,
+                    )
             except DocumentIsPausedError:
                 raise DocumentIsPausedError(f"Document paused, document id: {document_id}")
             except ProviderTokenNotInitError as e:
@@ -183,12 +189,17 @@ class IndexingRunner:
             self._load_segments(dataset, requeried_document, documents)
 
             # load
-            self._load(
-                index_processor=index_processor,
-                dataset=dataset,
-                dataset_document=requeried_document,
-                documents=documents,
-            )
+            if is_segment_only_document(requeried_document.doc_metadata):
+                # Detection-only document re-split from settings: persist the
+                # new segments and complete without rebuilding any index.
+                self._finalize_segment_only(requeried_document)
+            else:
+                self._load(
+                    index_processor=index_processor,
+                    dataset=dataset,
+                    dataset_document=requeried_document,
+                    documents=documents,
+                )
         except DocumentIsPausedError:
             raise DocumentIsPausedError(f"Document paused, document id: {document_id}")
         except ProviderTokenNotInitError as e:
@@ -254,12 +265,17 @@ class IndexingRunner:
             # build index
             index_type = requeried_document.doc_form
             index_processor = IndexProcessorFactory(index_type).init_index_processor()
-            self._load(
-                index_processor=index_processor,
-                dataset=dataset,
-                dataset_document=requeried_document,
-                documents=documents,
-            )
+            if is_segment_only_document(requeried_document.doc_metadata):
+                # Detection-only document retried from indexing status: no
+                # vector/keyword index exists to rebuild; just finalise.
+                self._finalize_segment_only(requeried_document)
+            else:
+                self._load(
+                    index_processor=index_processor,
+                    dataset=dataset,
+                    dataset_document=requeried_document,
+                    documents=documents,
+                )
         except DocumentIsPausedError:
             raise DocumentIsPausedError(f"Document paused, document id: {document_id}")
         except ProviderTokenNotInitError as e:
@@ -645,6 +661,48 @@ class IndexingRunner:
             extra_update_params={
                 DatasetDocument.tokens: tokens,
                 DatasetDocument.completed_at: naive_utc_now(),
+                DatasetDocument.indexing_latency: indexing_end_at - indexing_start_at,
+                DatasetDocument.error: None,
+            },
+        )
+
+    def _finalize_segment_only(self, dataset_document: DatasetDocument):
+        """Mark segments/document COMPLETED without building any index.
+
+        Segment-only path for detection-only documents stamped with
+        ``doc_metadata["segment_only_index"]=True``. It performs the same
+        status transitions as the load stage (segments INDEXING -> COMPLETED,
+        document -> COMPLETED) but writes no vector nodes and no keyword
+        entries, so no embedding model or vector database is touched. The
+        document stays detectable/maskable (detection reads
+        ``document_segments`` rows) but is invisible to knowledge retrieval.
+        """
+        indexing_start_at = time.perf_counter()
+        cur_time = naive_utc_now()
+        # Same targets as the economy keyword path: only rows still in INDEXING
+        # for this document. On a retry from indexing status the segments are
+        # already COMPLETED and this UPDATE simply matches nothing.
+        db.session.execute(
+            update(DocumentSegment)
+            .where(
+                DocumentSegment.document_id == dataset_document.id,
+                DocumentSegment.status == SegmentStatus.INDEXING,
+            )
+            .values(
+                status=SegmentStatus.COMPLETED,
+                enabled=True,
+                completed_at=cur_time,
+            )
+        )
+        db.session.commit()
+        indexing_end_at = time.perf_counter()
+
+        self._update_document_index_status(
+            document_id=dataset_document.id,
+            after_indexing_status=IndexingStatus.COMPLETED,
+            extra_update_params={
+                DatasetDocument.tokens: 0,
+                DatasetDocument.completed_at: cur_time,
                 DatasetDocument.indexing_latency: indexing_end_at - indexing_start_at,
                 DatasetDocument.error: None,
             },

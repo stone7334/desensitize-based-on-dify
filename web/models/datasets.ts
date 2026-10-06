@@ -439,6 +439,10 @@ type DocumentReq = {
   doc_language: string
   process_rule: ProcessRule
   summary_index_setting?: SummaryIndexSetting
+  // Detection-only: persist segments but skip vector/keyword index load.
+  // Backend stamps the created documents; indexing_technique stays a legal
+  // high_quality/economy value and acts as the dataset-level fallback.
+  segment_only?: boolean
 }
 
 export type CreateDocumentReq = DocumentReq & {

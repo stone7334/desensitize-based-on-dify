@@ -19,6 +19,8 @@
   "form.indexMethodEconomyTip": "Utilizați {{count}} cuvinte cheie per fragment pentru recuperare, fără consum de tokenuri, cu prețul unei acurateți mai scăzute.",
   "form.indexMethodHighQuality": "Calitate ridicată",
   "form.indexMethodHighQualityTip": "Invocă modelul Embedding pentru procesare pentru a oferi o acuratețe mai mare la interogările utilizatorilor.",
+  "form.indexMethodSegmentOnly": "Segments only (no index)",
+  "form.indexMethodSegmentOnlyTip": "Only parse, clean and persist segments, without embedding calls or any vector/keyword index. For detection-only workflows; these documents cannot be retrieved from the knowledge base.",
   "form.me": "(Tu)",
   "form.name": "Numele cunoștințelor",
   "form.nameAndIcon": "Nume și pictogramă",

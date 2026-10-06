@@ -19,6 +19,8 @@
   "form.indexMethodEconomyTip": "ใช้ {{count}} คำสำคัญต่อชังก์เพื่อการค้นคืน โดยไม่ใช้โทเค็นแต่ลดความแม่นยำลง",
   "form.indexMethodHighQuality": "คุณภาพสูง",
   "form.indexMethodHighQualityTip": "เรียกใช้แบบจําลองการฝังตัวสําหรับการประมวลผลเพื่อให้มีความแม่นยําสูงขึ้นเมื่อผู้ใช้สืบค้น",
+  "form.indexMethodSegmentOnly": "Segments only (no index)",
+  "form.indexMethodSegmentOnlyTip": "Only parse, clean and persist segments, without embedding calls or any vector/keyword index. For detection-only workflows; these documents cannot be retrieved from the knowledge base.",
   "form.me": "(คุณ)",
   "form.name": "ชื่อความรู้",
   "form.nameAndIcon": "ชื่อ & ไอคอน",

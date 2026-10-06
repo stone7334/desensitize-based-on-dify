@@ -19,6 +19,8 @@
   "form.indexMethodEconomyTip": "Her parça için {{count}} anahtar kelime kullanarak geri getirme yapın, token harcamadan doğruluğu azaltma pahasına.",
   "form.indexMethodHighQuality": "Yüksek Kalite",
   "form.indexMethodHighQualityTip": "Kullanıcılar sorguladığında daha yüksek doğruluk sağlamak için Yerleştirme modelini çağırır.",
+  "form.indexMethodSegmentOnly": "Segments only (no index)",
+  "form.indexMethodSegmentOnlyTip": "Only parse, clean and persist segments, without embedding calls or any vector/keyword index. For detection-only workflows; these documents cannot be retrieved from the knowledge base.",
   "form.me": "(Siz)",
   "form.name": "Bilgi İsmi",
   "form.nameAndIcon": "İsim ve Simge",

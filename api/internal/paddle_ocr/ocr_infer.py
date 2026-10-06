@@ -36,7 +36,10 @@ Key invariants & gotchas
   engine-touching calls (``_recognise`` / ``warm_up``) are therefore
   marshalled through one process-wide daemon thread
   (``_run_in_ocr_thread``); the helper is re-entrant if called from the
-  runner thread itself.
+  runner thread itself. If a cached predictor nevertheless crashes with
+  that native error (observed once on a long-lived multi-queue worker),
+  ``_predict_with_recovery`` discards the engine, rebuilds it on the
+  runner thread (rebinding every predictor) and retries the image once.
 - **Local model storage**: ``PADDLE_PDX_CACHE_HOME`` is set to
   ``D:/models/paddleocr_models`` before importing paddleocr so the
   ~130MB PP-OCRv6 weights download into the project's shared local-models
@@ -196,6 +199,10 @@ logger = logging.getLogger(__name__)
 
 _OCR_ENGINE: Any = None
 _ENGINE_LOCK_TOKEN: str | None = None
+# OS thread ident of the thread that constructed the cached engine's native
+# predictors (always the runner thread in practice).  Recorded purely for
+# diagnostics when a predictor crashes with a thread-affinity error.
+_engine_build_ident: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -285,7 +292,7 @@ def _get_engine() -> Any:
     be imported or the engine cannot be constructed, so the controller
     layer can convert it into a 400 BadRequest.
     """
-    global _OCR_ENGINE
+    global _OCR_ENGINE, _engine_build_ident
     if _OCR_ENGINE is not None:
         return _OCR_ENGINE
 
@@ -295,11 +302,25 @@ def _get_engine() -> Any:
             f" 已安装到 api venv。导入错误：{_PADDLE_IMPORT_ERROR}"
         )
 
+    build_ident = threading.get_ident()
+    if _ocr_runner_ident is not None and build_ident != _ocr_runner_ident:
+        # Construction must happen on the runner thread; if it ever does
+        # not, the predictors bind to the wrong native thread context and
+        # the first runner-thread predict() crashes.  Loud log so the
+        # invariant violation is attributable if it ever recurs.
+        logger.warning(
+            "PaddleOCR engine is being constructed off the ppocr-runner "
+            "thread (build=%s runner=%s); predictor thread affinity may be "
+            "broken.",
+            build_ident,
+            _ocr_runner_ident,
+        )
+
     try:
         _OCR_ENGINE = _PaddleOCR(
             ocr_version=_OCR_VERSION,
             lang=_OCR_LANG,
-            # Disable the heavy document-orientation/unwarp preprocessor
+            # Disable the heavy document-orientation/unwarping preprocessor
             # — sensitive-document images are typically already upright,
             # and PP-OCRv6's textline-orientation model handles small
             # skews well enough. Skipping the doc-ori classifier avoids
@@ -317,12 +338,39 @@ def _get_engine() -> Any:
     except Exception as e:
         raise ValueError(f"PaddleOCR 初始化失败（模型路径：{_PADDLE_MODELS_ROOT}）。{e}")
 
+    _engine_build_ident = build_ident
     return _OCR_ENGINE
+
+
+def _dispose_engine() -> None:
+    """Drop the cached engine so the next ``_get_engine()`` rebuilds it.
+
+    MUST be called on the dedicated runner thread: the replacement engine
+    is constructed by the immediately following ``_get_engine()`` on the
+    same thread, which rebinds every native predictor to that thread.  The
+    old engine's last reference is released here as well, so its native
+    teardown also runs on the runner thread that created it.
+    """
+    global _OCR_ENGINE, _engine_build_ident
+    _OCR_ENGINE = None
+    _engine_build_ident = None
 
 
 # ---------------------------------------------------------------------------
 # OCR inference
 # ---------------------------------------------------------------------------
+
+
+class UnsupportedImageFormatError(ValueError):
+    """Image bytes that OpenCV (PaddleX's OCR reader) cannot decode.
+
+    Office documents embed formats OpenCV has no codec for — EMF/WMF vector
+    images, GIF, ICO — plus genuinely corrupt bytes. PaddleX surfaces these
+    as a bare ``Exception("Image read Error: ...")``; raising this typed
+    ``ValueError`` subclass instead lets the maskers skip the affected image
+    (the rest of the file keeps masking), while the detection controller's
+    existing ``except ValueError`` contract stays unchanged.
+    """
 
 
 def _recognise(img_bytes: bytes) -> OcrPage:
@@ -346,12 +394,26 @@ def _recognise_impl(img_bytes: bytes) -> OcrPage:
     noise (seals, watermarks) that adds noise to the concatenated text and
     mis-aligns downstream NER offsets.
 
-    Raises ``ValueError`` if the image cannot be decoded or the OCR engine
-    returns no result.
+    Raises ``UnsupportedImageFormatError`` when the bytes cannot be decoded
+    by OpenCV (Office EMF/WMF/GIF/ICO embeds, corrupt data) and ``ValueError``
+    if the OCR engine returns no result.
     """
     import tempfile
 
-    engine = _get_engine()
+    # Decode the image ourselves to get the TRUE dimensions AND to gate
+    # undecodable formats BEFORE the engine sees them: PaddleX's reader
+    # decodes image files with ``cv2.imdecode`` and turns a ``None`` result
+    # into a generic ``Exception("Image read Error: ...")`` that would fail
+    # the whole masking job on formats OpenCV simply has no codec for.
+    #
+    # We must NOT fall back to "max polygon coordinate" for image size:
+    # text rows rarely reach the bottom edge of an invoice (table borders /
+    # page margins sit below the lowest row), so that fallback under-estimates
+    # the height and stretches every normalised Y — the lower the box, the
+    # larger the vertical error.
+    true_width, true_height = _decode_image_dimensions(img_bytes)
+    if true_width <= 0 or true_height <= 0:
+        raise UnsupportedImageFormatError("image bytes cannot be decoded by OpenCV (unsupported or corrupt format)")
 
     # PaddleOCR.predict accepts a path, a PIL image, or a numpy array. Path
     # is the most reliable on Windows (avoids PIL/numpy codec differences).
@@ -360,19 +422,8 @@ def _recognise_impl(img_bytes: bytes) -> OcrPage:
         tmp.write(img_bytes)
         tmp_path = tmp.name
 
-    # Decode the image ourselves to get the TRUE dimensions.  PaddleOCR
-    # decodes the same bytes internally (OpenCV, ignoring EXIF orientation),
-    # so our coordinate space matches the polygon coordinate space exactly.
-    #
-    # We must NOT fall back to "max polygon coordinate" for image size:
-    # text rows rarely reach the bottom edge of an invoice (table borders /
-    # page margins sit below the lowest row), so that fallback under-estimates
-    # the height and stretches every normalised Y — the lower the box, the
-    # larger the vertical error.
-    true_width, true_height = _decode_image_dimensions(img_bytes)
-
     try:
-        results = engine.predict(tmp_path)
+        results = _predict_with_recovery(tmp_path)
     finally:
         try:
             os.unlink(tmp_path)
@@ -386,6 +437,36 @@ def _recognise_impl(img_bytes: bytes) -> OcrPage:
     # We only pass one image, so take the first.
     first = results[0]
     return _parse_paddleocr_result(first, true_width, true_height)
+
+
+def _predict_with_recovery(tmp_path: str) -> Any:
+    """Run ``engine.predict`` once, rebuilding the engine on native crashes.
+
+    Paddle's C++ layer raises a bare ``RuntimeError: Unknown exception``
+    when a predictor is driven from a native thread context other than the
+    one it was bound to.  In a fresh process every predictor is built and
+    first used on the runner thread, but in long-lived hosts (multi-queue
+    Celery workers serving many different task types) the cached predictor
+    has in production been observed failing this way hours after start.
+    The only recovery is to discard the engine and rebuild it ON the runner
+    thread, which rebinds every predictor to the current thread; the image
+    is then retried exactly once.  Other RuntimeErrors propagate unchanged.
+    """
+    try:
+        return _get_engine().predict(tmp_path)
+    except RuntimeError as e:
+        if "unknown exception" not in str(e).lower():
+            raise
+        logger.exception(
+            "PaddleOCR predictor crashed with a native 'Unknown exception'; "
+            "rebuilding the engine on the runner thread and retrying once "
+            "(current=%s runner=%s engine_built_on=%s).",
+            threading.get_ident(),
+            _ocr_runner_ident,
+            _engine_build_ident,
+        )
+        _dispose_engine()
+        return _get_engine().predict(tmp_path)
 
 
 def _decode_image_dimensions(img_bytes: bytes) -> tuple[int, int]:

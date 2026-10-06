@@ -6,7 +6,7 @@ import {
   PopoverTrigger,
 } from '@langgenius/dify-ui/popover'
 import { useTranslation } from 'react-i18next'
-import { Economic, HighQuality } from '@/app/components/base/icons/src/vender/knowledge'
+import { Chunk, Economic, HighQuality } from '@/app/components/base/icons/src/vender/knowledge'
 import { IndexingType } from '../../create/step-two'
 import { EffectColor } from '../chunk-structure/types'
 import OptionCard from '../option-card'
@@ -86,6 +86,20 @@ const IndexMethod = ({
           </PopoverContent>
         )}
       </Popover>
+      {/* Segment only (detection-only): no vector / keyword index at all */}
+      <OptionCard
+        id={IndexingType.SEGMENT_ONLY}
+        isActive={value === IndexingType.SEGMENT_ONLY}
+        onClick={onChange}
+        icon={<Chunk className="size-[18px]" />}
+        iconActiveColor="text-util-colors-purple-purple-600"
+        title={t('form.indexMethodSegmentOnly', { ns: 'datasetSettings' })}
+        description={t('form.indexMethodSegmentOnlyTip', { ns: 'datasetSettings' })}
+        disabled={disabled}
+        effectColor={EffectColor.purple}
+        showEffectColor
+        className="gap-x-2"
+      />
     </div>
   )
 }

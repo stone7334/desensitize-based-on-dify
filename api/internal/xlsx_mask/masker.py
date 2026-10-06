@@ -356,6 +356,7 @@ def _process_xlsx_image(
     from PIL import Image as PILImage
 
     from internal.image_mask.burn_in import burn_masked_image
+    from internal.paddle_ocr.ocr_infer import UnsupportedImageFormatError
 
     image_url = f"sheet{sheet_index}/image{image_index}"
     try:
@@ -372,6 +373,12 @@ def _process_xlsx_image(
         entities = _detect_image_entities(img_bytes, image_url, engine or "vl", mode, tenant_id)
     except ModelUnavailableError:
         raise  # Backend down — abort the file (task aborts too).
+    except UnsupportedImageFormatError:
+        # EMF/WMF/GIF/ICO embeds (and corrupt bytes) cannot be decoded by
+        # the OCR reader — leave this image untouched and keep masking the
+        # rest of the file. image.ref was already restored above.
+        logger.warning("Skipping image %s: format not decodable by OCR", image_url)
+        return [], False
     except Exception as e:
         logger.exception("Image detection failed for %s", image_url)
         raise MaskingDetectionError(f"图片检测失败（{image_url}）：{e}") from e

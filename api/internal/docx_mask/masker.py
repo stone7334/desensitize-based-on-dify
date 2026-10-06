@@ -573,12 +573,19 @@ def _process_image_part(
     a rewritten image blob was actually written back.
     """
     from internal.image_mask.burn_in import burn_masked_image
+    from internal.paddle_ocr.ocr_infer import UnsupportedImageFormatError
 
     image_url = str(part.partname)
     try:
         entities = _detect_image_entities(part.blob, image_url, engine or "vl", mode, tenant_id)
     except ModelUnavailableError:
         raise  # Backend down — abort the file (task aborts too).
+    except UnsupportedImageFormatError:
+        # EMF/WMF/GIF/ICO embeds (and corrupt bytes) cannot be decoded by
+        # the OCR reader — leave this image untouched and keep masking the
+        # rest of the file.
+        logger.warning("Skipping image %s: format not decodable by OCR", image_url)
+        return [], False
     except Exception as e:
         # Failing the whole file (rather than leaving this image unmasked)
         # keeps image content consistent with the text-failure semantics.

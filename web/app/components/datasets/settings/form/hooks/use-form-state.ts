@@ -5,15 +5,18 @@ import type { Member } from '@/models/common'
 import type { IconInfo, SummaryIndexSetting as SummaryIndexSettingType } from '@/models/datasets'
 import type { RetrievalConfig } from '@/types/app'
 import { toast } from '@langgenius/dify-ui/toast'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isReRankModelSelected } from '@/app/components/datasets/common/check-rerank-model'
+import { isSegmentOnlyCodeValue, SEGMENT_ONLY_CODE_TYPE } from '@/app/components/datasets/common/segment-only'
+import { IndexingType } from '@/app/components/datasets/create/step-two'
 import { ModelTypeEnum } from '@/app/components/header/account-setting/model-provider-page/declarations'
 import { useModelList } from '@/app/components/header/account-setting/model-provider-page/hooks'
 import { useSelector as useAppContextWithSelector } from '@/context/app-context'
 import { useDatasetDetailContextWithSelector } from '@/context/dataset-detail'
 import { DatasetPermission } from '@/models/datasets'
 import { updateDatasetSetting } from '@/service/datasets'
+import { fetchCodeDictionary, savePiIDetectionMode } from '@/service/knowledge/ner'
 import { useInvalidDatasetList } from '@/service/knowledge/use-dataset'
 import { useMembers } from '@/service/use-common'
 import { checkShowMultiModalTip } from '../../utils'
@@ -51,6 +54,28 @@ export const useFormState = () => {
 
   // Indexing and retrieval state
   const [indexMethod, setIndexMethod] = useState(currentDataset?.indexing_technique)
+  // Persisted value of the frontend-only SEGMENT_ONLY mode (code_dictionary).
+  // Only applied once on mount to decide the initial selected card; user
+  // selections afterwards are never overwritten by this flag.
+  const [segmentOnlyEnabled, setSegmentOnlyEnabled] = useState(false)
+  const segmentOnlyHydratedRef = useRef(false)
+  useEffect(() => {
+    if (segmentOnlyHydratedRef.current)
+      return
+    segmentOnlyHydratedRef.current = true
+    fetchCodeDictionary(SEGMENT_ONLY_CODE_TYPE)
+      .then((res) => {
+        const entry = res.entries?.find(item => item.code_type === SEGMENT_ONLY_CODE_TYPE)
+        const enabled = isSegmentOnlyCodeValue(entry?.code_name)
+        setSegmentOnlyEnabled(enabled)
+        if (enabled)
+          setIndexMethod(IndexingType.SEGMENT_ONLY)
+      })
+      .catch(() => {
+        // Missing row / failed lookup means the toggle stays off; the normal
+        // dataset indexing_technique remains the initial selection.
+      })
+  }, [])
   const [keywordNumber, setKeywordNumber] = useState(currentDataset?.keyword_number ?? 10)
   const [retrievalConfig, setRetrievalConfig] = useState(currentDataset?.retrieval_model_dict as RetrievalConfig)
   const [embeddingModel, setEmbeddingModel] = useState<DefaultModel>(
@@ -119,7 +144,11 @@ export const useFormState = () => {
       return
     }
 
-    if (!isReRankModelSelected({ rerankModelList, retrievalConfig, indexMethod })) {
+    const isSegmentOnly = indexMethod === IndexingType.SEGMENT_ONLY
+
+    // Segment-only mode builds no vector or keyword index, so rerank /
+    // retrieval configuration is irrelevant and must not block saving.
+    if (!isSegmentOnly && !isReRankModelSelected({ rerankModelList, retrievalConfig, indexMethod })) {
       toast.error(t('datasetConfig.rerankModelRequired', { ns: 'appDebug' }))
       return
     }
@@ -137,7 +166,11 @@ export const useFormState = () => {
         doc_form: currentDataset?.doc_form,
         description,
         permission,
-        indexing_technique: indexMethod,
+        // SEGMENT_ONLY is not a legal dataset indexing_technique (the PATCH
+        // API only accepts high_quality/economy); keep the dataset's current
+        // legal technique as the underlying fallback and persist the third
+        // mode separately in code_dictionary.
+        indexing_technique: isSegmentOnly ? currentDataset?.indexing_technique : indexMethod,
         retrieval_model: {
           ...retrievalConfig,
           score_threshold: retrievalConfig.score_threshold_enabled ? retrievalConfig.score_threshold : 0,
@@ -168,6 +201,25 @@ export const useFormState = () => {
       }
 
       await updateDatasetSetting({ datasetId: currentDataset!.id, body })
+
+      // Persist the frontend-only segment-only mode in code_dictionary.
+      // Only call when the value actually differs from the last loaded state.
+      // The dataset PATCH above is already committed, so a failure here is a
+      // partial save (both writes are idempotent — retrying repairs it).
+      if (isSegmentOnly !== segmentOnlyEnabled) {
+        try {
+          await savePiIDetectionMode({
+            code_type: SEGMENT_ONLY_CODE_TYPE,
+            code_name: isSegmentOnly ? '1' : '0',
+          })
+        }
+        catch {
+          toast.warning(t('form.segmentOnlyToggleSaveError', { ns: 'datasetSettings' }))
+          return
+        }
+        setSegmentOnlyEnabled(isSegmentOnly)
+      }
+
       toast.success(t('actionMsg.modifiedSuccessfully', { ns: 'common' }))
 
       if (mutateDatasets) {

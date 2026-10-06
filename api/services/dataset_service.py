@@ -2300,6 +2300,23 @@ class DocumentService:
                             position += 1
                     db.session.commit()
 
+                    # Detection-only uploads (segment_only): stamp every newly
+                    # created document BEFORE the indexing task is queued, so
+                    # the runner sees the marker on its first read and skips
+                    # the vector/keyword load. Duplicated documents (routed to
+                    # the duplicate-indexing proxy) are intentionally excluded.
+                    if knowledge_config.segment_only and document_ids:
+                        from internal.masking_common import SEGMENT_ONLY_METADATA_KEY
+
+                        new_id_set = set(document_ids)
+                        for document in documents:
+                            if document.id not in new_id_set:
+                                continue
+                            metadata = copy.deepcopy(document.doc_metadata or {})
+                            metadata[SEGMENT_ONLY_METADATA_KEY] = True
+                            document.doc_metadata = metadata
+                        db.session.commit()
+
                     # trigger async task
                     if document_ids:
                         DocumentIndexingTaskProxy(dataset.tenant_id, dataset.id, document_ids).delay()

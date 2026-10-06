@@ -2,6 +2,7 @@ import type { FC } from 'react'
 import type { ProcessRuleResponse } from '@/models/datasets'
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Chunk } from '@/app/components/base/icons/src/vender/knowledge'
 import { FieldInfo } from '@/app/components/datasets/documents/detail/metadata'
 import { ProcessMode } from '@/models/datasets'
 import { RETRIEVE_METHOD } from '@/types/app'
@@ -12,6 +13,9 @@ type RuleDetailProps = {
   sourceData?: ProcessRuleResponse
   indexingType?: string
   retrievalMethod?: RETRIEVE_METHOD
+  // Global segment-only toggle: overrides the index-mode row and hides the
+  // retrieval row (no vector/keyword index is built, so no retrieval config).
+  segmentOnlyEnabled?: boolean
 }
 
 // Lookup table for pre-processing rule names
@@ -32,7 +36,7 @@ const RETRIEVAL_ICON_MAP: Partial<Record<RETRIEVE_METHOD, string>> = {
 
 const isNumber = (value: unknown): value is number => typeof value === 'number'
 
-const RuleDetail: FC<RuleDetailProps> = ({ sourceData, indexingType, retrievalMethod }) => {
+const RuleDetail: FC<RuleDetailProps> = ({ sourceData, indexingType, retrievalMethod, segmentOnlyEnabled = false }) => {
   const { t } = useTranslation()
 
   const segmentationRuleLabels = {
@@ -117,14 +121,20 @@ const RuleDetail: FC<RuleDetailProps> = ({ sourceData, indexingType, retrievalMe
       ))}
       <FieldInfo
         label={t('stepTwo.indexMode', { ns: 'datasetCreation' })}
-        displayedValue={indexModeLabel}
-        valueIcon={<img className="size-4" src={indexMethodIconSrc} alt="" />}
+        displayedValue={segmentOnlyEnabled
+          ? t('form.indexMethodSegmentOnly', { ns: 'datasetSettings' })
+          : indexModeLabel}
+        valueIcon={segmentOnlyEnabled
+          ? <Chunk className="size-4 text-util-colors-purple-purple-600" />
+          : <img className="size-4" src={indexMethodIconSrc} alt="" />}
       />
-      <FieldInfo
-        label={t('form.retrievalSetting.title', { ns: 'datasetSettings' })}
-        displayedValue={retrievalLabel}
-        valueIcon={<img className="size-4" src={retrievalIconSrc} alt="" />}
-      />
+      {!segmentOnlyEnabled && (
+        <FieldInfo
+          label={t('form.retrievalSetting.title', { ns: 'datasetSettings' })}
+          displayedValue={retrievalLabel}
+          valueIcon={<img className="size-4" src={retrievalIconSrc} alt="" />}
+        />
+      )}
     </div>
   )
 }

@@ -9,6 +9,12 @@ import { RETRIEVE_METHOD } from '@/types/app'
 export enum IndexingType {
   QUALIFIED = 'high_quality',
   ECONOMICAL = 'economy',
+  // Frontend-only third mode (detection settings): extract + split + persist
+  // document_segments, but skip both embedding vectors and keyword index.
+  // Persisted via the `segmentonlyindex` code_dictionary row; never sent to the
+  // dataset PATCH API, whose indexing_technique only accepts the two values
+  // above. The backend stamps each uploaded document with a segment_only marker.
+  SEGMENT_ONLY = 'segment_only',
 }
 
 const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = {
@@ -29,6 +35,11 @@ type UseIndexingConfigOptions = {
   initialRetrievalConfig?: RetrievalConfig
   isAPIKeySet: boolean
   hasSetIndexType: boolean
+  // Global detection setting (code_dictionary segmentonlyindex). When true the
+  // wizard locks the index mode to SEGMENT_ONLY regardless of the dataset's
+  // stored indexing_technique; the submission still sends a legal high_quality/
+  // economy value plus a segment_only flag (see use-document-creation).
+  segmentOnlyEnabled?: boolean
 }
 
 export const useIndexingConfig = (options: UseIndexingConfigOptions) => {
@@ -38,6 +49,7 @@ export const useIndexingConfig = (options: UseIndexingConfigOptions) => {
     initialRetrievalConfig,
     isAPIKeySet,
     hasSetIndexType,
+    segmentOnlyEnabled = false,
   } = options
 
   // Rerank model
@@ -97,6 +109,10 @@ export const useIndexingConfig = (options: UseIndexingConfigOptions) => {
       setIndexType(isAPIKeySet ? IndexingType.QUALIFIED : IndexingType.ECONOMICAL)
   }, [isAPIKeySet, initialIndexType])
 
+  // Effective index type: the global segment-only toggle overrides the
+  // selectable/user state without touching it (derived, no extra effect).
+  const effectiveIndexType = segmentOnlyEnabled ? IndexingType.SEGMENT_ONLY : indexType
+
   // Show multimodal tip
   const showMultiModalTip = useMemo(() => {
     return checkShowMultiModalTip({
@@ -116,8 +132,8 @@ export const useIndexingConfig = (options: UseIndexingConfigOptions) => {
   const getIndexingTechnique = () => initialIndexType || indexType
 
   return {
-    // Index type
-    indexType,
+    // Index type (segment-only toggle applied; raw state stays untouched)
+    indexType: effectiveIndexType,
     setIndexType,
     hasSetIndexType,
     getIndexingTechnique,

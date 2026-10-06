@@ -2926,6 +2926,8 @@ class BatchLocalFileDetectStreamApi(Resource):
                     )
                     process_rule_obj = ProcessRule(mode="automatic")
 
+                    from internal.masking_common import load_segment_only_enabled
+
                     knowledge_config = KnowledgeConfig(
                         duplicate=False,
                         indexing_technique=default_indexing,  # type: ignore[arg-type]
@@ -2935,6 +2937,7 @@ class BatchLocalFileDetectStreamApi(Resource):
                         doc_language=getattr(dataset, "doc_language", "English") or "English",
                         embedding_model=getattr(dataset, "embedding_model", None),
                         embedding_model_provider=getattr(dataset, "embedding_model_provider", None),
+                        segment_only=load_segment_only_enabled(),
                     )
 
                     # ---- Stage D: save document to dataset (triggers indexing)

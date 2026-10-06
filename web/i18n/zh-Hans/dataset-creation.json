@@ -79,7 +79,7 @@
   "stepOne.website.waterCrawlNotConfiguredDescription": "请配置 Watercrawl 的 API 密钥以使用它。",
   "stepOne.website.watercrawlDoc": "Watercrawl 文档",
   "stepOne.website.watercrawlTitle": "使用 Watercrawl 提取网页内容",
-  "stepThree.additionP1": "文档已上传至知识库：",
+  "stepThree.additionP1": "文档已上传至敏感信息检测库：",
   "stepThree.additionP2": "，你可以在知识库的文档列表中找到它。",
   "stepThree.additionTitle": "🎉 文档已上传",
   "stepThree.creationContent": "我们自动为该知识库起了个名称，您也可以随时修改",

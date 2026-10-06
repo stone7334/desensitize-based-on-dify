@@ -21,6 +21,8 @@
   "form.indexMethodEconomyTip": "每個區塊使用 {{count}} 個關鍵字進行檢索，不會消耗 tokens，但可能會降低檢索的準確度。",
   "form.indexMethodHighQuality": "高品質",
   "form.indexMethodHighQualityTip": "使用 Embedding 模型進行處理，以在使用者查詢時提供更高的準確度。",
+  "form.indexMethodSegmentOnly": "只分段、不量化索引",
+  "form.indexMethodSegmentOnlyTip": "僅解析、清洗並生成分段記錄，不調用量化模型，不寫入向量與關鍵詞索引。適用於敏感檢測等無需知識庫檢索的場景，文件將無法被知識庫檢索到。",
   "form.indexParams.title": "索引設定：",
   "form.me": "（您）",
   "form.modelParams.title": "敏感資訊檢測模型參數：",

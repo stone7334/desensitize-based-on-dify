@@ -19,6 +19,8 @@
   "form.indexMethodEconomyTip": "各チャンクに対して {{count}} 個のキーワードで検索を行います。トークンは消費しませんが、検索精度は低下します。",
   "form.indexMethodHighQuality": "高品質",
   "form.indexMethodHighQualityTip": "より正確な検索のため、埋め込みモデルを呼び出してドキュメントを処理することで、LLM は高品質な回答を生成できます。",
+  "form.indexMethodSegmentOnly": "Segments only (no index)",
+  "form.indexMethodSegmentOnlyTip": "Only parse, clean and persist segments, without embedding calls or any vector/keyword index. For detection-only workflows; these documents cannot be retrieved from the knowledge base.",
   "form.me": "(あなた)",
   "form.name": "ナレッジベース名",
   "form.nameAndIcon": "名前とアイコン",

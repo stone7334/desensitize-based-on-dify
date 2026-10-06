@@ -11,6 +11,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
 import { Plan } from '@/app/components/billing/type'
+import { useSegmentOnlyEnabled } from '@/app/components/datasets/common/segment-only'
 import { useProviderContext } from '@/context/provider-context'
 import { useDatasetApiAccessUrl } from '@/hooks/use-api-access-url'
 import Link from '@/next/link'
@@ -89,6 +90,7 @@ const EmbeddingProcess: FC<EmbeddingProcessProps> = ({
   const router = useRouter()
   const invalidDocumentList = useInvalidDocumentList()
   const apiReferenceUrl = useDatasetApiAccessUrl()
+  const segmentOnlyEnabled = useSegmentOnlyEnabled()
 
   // Polling hook for indexing status
   const { statusList, isEmbedding, isEmbeddingCompleted } = useIndexingStatusPolling({
@@ -139,6 +141,7 @@ const EmbeddingProcess: FC<EmbeddingProcessProps> = ({
           sourceData={ruleDetail}
           indexingType={indexingType}
           retrievalMethod={retrievalMethod}
+          segmentOnlyEnabled={segmentOnlyEnabled}
         />
       </div>
 

@@ -106,6 +106,12 @@ class KnowledgeConfig(BaseModel):
     embedding_model_provider: str | None = None
     name: str | None = None
     is_multimodal: bool = False
+    # Detection-only uploads: extract/split/persist segments as usual, but
+    # skip the vector/keyword index load (see internal.masking_common). The
+    # dataset's indexing_technique stays a legal high_quality/economy value
+    # and acts as the underlying fallback; this flag only stamps the created
+    # documents so the indexing runner finalises them without indexing.
+    segment_only: bool = False
 
     @field_validator("doc_form")
     @classmethod

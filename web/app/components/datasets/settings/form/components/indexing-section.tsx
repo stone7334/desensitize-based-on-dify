@@ -164,7 +164,7 @@ const IndexingSection = ({
       )}
 
       {/* Retrieval Method Config Group Card */}
-      {indexMethod && currentDataset?.provider !== 'external' && (
+      {indexMethod && indexMethod !== IndexingType.SEGMENT_ONLY && currentDataset?.provider !== 'external' && (
         <>
           <div className="mt-4 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
             <i className="i-ri-search-eye-line size-4 shrink-0 text-text-secondary" />
