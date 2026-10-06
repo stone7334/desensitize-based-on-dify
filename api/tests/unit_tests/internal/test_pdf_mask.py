@@ -75,13 +75,6 @@ def image_pdf(tmp_path):
     return path
 
 
-@pytest.fixture(autouse=True)
-def _mask_chars(monkeypatch):
-    """Production loads replacement chars strictly from code_dictionary;
-    tests run without a DB so pin the pair (full-width space, ASCII space)."""
-    monkeypatch.setattr(pdf_masker, "load_text_mask_chars", lambda: ("　", " "))
-
-
 def _patch_detector(monkeypatch, entities):
     def fake_detect(png_bytes, image_url, engine, mode, tenant_id):
         return entities
@@ -156,6 +149,9 @@ def test_text_pdf_redacted(tmp_path, monkeypatch):
         }]
 
     monkeypatch.setattr(pdf_masker, "get_all_sensitive_info", fake_detect)
+    # Black-box mode (factory default); avoids a DB-backed config read in
+    # tests that run without a Flask app context.
+    monkeypatch.setattr(pdf_masker, "load_pdf_blackbox_enabled", lambda: True)
 
     masked_output, stats = pdf_masker.mask_pdf_file(path, "tenant-1", "1")
     out_path = os.path.join(tmp_path, "out.pdf")
@@ -169,18 +165,16 @@ def test_text_pdf_redacted(tmp_path, monkeypatch):
     assert detail["kind"] == "text"
     assert detail["image_index"] == 0
 
-    # Sensitive text is no longer extractable from the output.
+    # Sensitive text is no longer extractable from the output, while the
+    # rest of the line is preserved in the text layer.
     out_pdf = pdfium.PdfDocument(out_path)
     extracted = out_pdf[0].get_textpage().get_text_range() or ""
     assert target not in extracted
+    assert "testing." in extracted
 
-    # Text pages are replacement-only: NO black rectangle is painted.
-    # Locate the target region via the ORIGINAL page's char boxes. Note the
-    # equal-length overwrite is not equal-WIDTH: half-width spaces are
-    # narrower than letters, so the following text reflows a few px left
-    # into the box — assert on the overall dark-pixel fraction (a burned
-    # bar fills ~100% of the box; glyph strokes only a small share), not
-    # on the region being perfectly white.
+    # Text pages now burn a black bar over the span (same visual redaction
+    # as scanned pages). Locate the target region via the ORIGINAL page's
+    # char boxes — the burned rect is padded by TEXT_RECT_PAD_PT points.
     orig_boxes = pdf_masker._char_bboxes(
         pdfium.PdfDocument(path)[0].get_textpage(),
         len(full_text),
@@ -193,12 +187,67 @@ def test_text_pdf_redacted(tmp_path, monkeypatch):
     y0 = int((PAGE_H - max(b[3] for b in target_boxes)) * scale)
     y1 = int((PAGE_H - min(b[1] for b in target_boxes)) * scale)
     after = np.asarray(out_pdf[0].render(scale=scale).to_pil())
+
+    # The span region is a fully black bar. (Pixels outside the bar may
+    # shift slightly: half-width letters replaced by ASCII spaces have a
+    # different advance width, so trailing text on the same line reflows —
+    # the same reflow the old replacement-char scheme already had. CJK
+    # spans use a full-width space and do not reflow.)
     region = after[max(y0, 0) : y1, max(x0, 0) : x1]
-    dark = np.all(region < 60, axis=2)
-    # A burned black bar fills nearly 100% of the region; ordinary glyph
-    # strokes (including reflowed neighbours with tall ascenders) occupy
-    # only a small fraction of the box.
-    assert dark.mean() < 0.3, "text-page redaction must not paint a black rectangle"
+    assert np.all(region == 0)
+
+
+def test_text_pdf_replacement_chars_when_blackbox_off(tmp_path, monkeypatch):
+    """Toggle off: in-place replacement characters, no black rectangle."""
+    path = os.path.join(tmp_path, "text.pdf")
+    _make_text_pdf(path)
+
+    full_text = "This page carries a real extractable text layer for testing."
+    target = "extractable"
+    start = full_text.index(target)
+    end = start + len(target)
+
+    def fake_detect(text, mode, tenant_id, scope_ctx=None):
+        return [{
+            "entity_text": target,
+            "entity_type": "其他",
+            "start": start,
+            "end": end,
+            "prob": 0.99,
+        }]
+
+    monkeypatch.setattr(pdf_masker, "get_all_sensitive_info", fake_detect)
+    monkeypatch.setattr(pdf_masker, "load_pdf_blackbox_enabled", lambda: False)
+    # Full-width ＊ / half-width $ — the configured replacement characters.
+    monkeypatch.setattr(pdf_masker, "load_text_mask_chars", lambda: ("＊", "$"))
+
+    masked_output, stats = pdf_masker.mask_pdf_file(path, "tenant-1", "1")
+    out_path = os.path.join(tmp_path, "out.pdf")
+    masked_output.save(out_path)
+
+    assert stats["text_entities_count"] == 1
+
+    out_pdf = pdfium.PdfDocument(out_path)
+    extracted = out_pdf[0].get_textpage().get_text_range() or ""
+    assert target not in extracted
+    # Half-width ASCII target replaced by half-width '$' glyphs.
+    assert "$" * len(target) in extracted
+    assert "testing." in extracted
+
+    # No black bar: the target region is NOT uniformly black.
+    orig_boxes = pdf_masker._char_bboxes(
+        pdfium.PdfDocument(path)[0].get_textpage(),
+        len(full_text),
+    )
+    target_boxes = orig_boxes[start:end]
+    scale = 2
+    x0 = int(min(b[0] for b in target_boxes) * scale)
+    x1 = int(max(b[2] for b in target_boxes) * scale)
+    y0 = int((PAGE_H - max(b[3] for b in target_boxes)) * scale)
+    y1 = int((PAGE_H - min(b[1] for b in target_boxes)) * scale)
+    after = np.asarray(out_pdf[0].render(scale=scale).to_pil())
+    region = after[max(y0, 0) : y1, max(x0, 0) : x1]
+    assert not np.all(region == 0)
 
 
 def test_vector_only_pdf_rejected(tmp_path):

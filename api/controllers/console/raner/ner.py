@@ -68,6 +68,13 @@ logger = logging.getLogger(__name__)
 
 LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xls", "xlsx", "csv"}
 
+# Extra extensions the local-file browse endpoint lists only for the
+# doc-masking page (``masking=1`` query param).  PPTX files can be masked
+# (internal.pptx_mask) but the sensitive-detection pipeline has no pptx
+# extractor, so they must stay out of LOCAL_FILE_ALLOWED_EXTENSIONS (which
+# also gates detection task creation).
+LOCAL_FILE_BROWSE_MASKING_EXTRA_EXTENSIONS: set[str] = {"pptx"}
+
 
 def _get_local_file_browse_roots() -> list[str]:
     """Return the allowed root paths for local file browsing.
@@ -2458,6 +2465,11 @@ class LocalFileBrowseApi(Resource):
         # limit=0 disables file paging (single full listing); non-zero keeps
         # the classic page slice with a sane ceiling.
         limit = max(0, min(limit, 2000))
+        # masking=1 widens the listed extensions with masking-only formats
+        # (pptx) — detection task creation still rejects them.
+        allowed_extensions = LOCAL_FILE_ALLOWED_EXTENSIONS
+        if (request.args.get("masking") or "").strip() in ("1", "true", "yes"):
+            allowed_extensions = LOCAL_FILE_ALLOWED_EXTENSIONS | LOCAL_FILE_BROWSE_MASKING_EXTRA_EXTENSIONS
 
         # ---- Special case: root-level browsing (no path specified) ----------
         # Return the allowed browse roots (e.g. Windows drives) as folders so
@@ -2537,7 +2549,7 @@ class LocalFileBrowseApi(Resource):
                             )
                         elif entry.is_file(follow_symlinks=False):
                             ext = os.path.splitext(entry.name)[1].lstrip(".").lower()
-                            if ext not in LOCAL_FILE_ALLOWED_EXTENSIONS:
+                            if ext not in allowed_extensions:
                                 continue
                             try:
                                 stat = entry.stat()

@@ -23,6 +23,7 @@ const EXT_TO_FILE_TYPE: Record<string, FileAppearanceTypeEnum> = {
   xlsx: FileAppearanceTypeEnum.excel,
   xls: FileAppearanceTypeEnum.excel,
   csv: FileAppearanceTypeEnum.excel,
+  pptx: FileAppearanceTypeEnum.ppt,
 }
 
 function formatFileSize(bytes: number): string {
@@ -155,12 +156,13 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
 
   const allSelected = allPaths.length > 0 && allPaths.every(p => selectedPaths.includes(p))
 
-  // Files supported by the before/after compare view (docx-preview or the
-  // Univer-based xlsx compare page).  Legacy .doc is converted to .docx and
-  // .xls to .xlsx on the fly by the backend download endpoint.
+  // Files supported by the before/after compare view (docx-preview, the
+  // Univer-based xlsx compare page, or the react-pdf-highlighter view).
+  // Legacy .doc is converted to .docx, .xls to .xlsx and .pptx to .pdf on
+  // the fly by the backend download endpoint.
   const isPreviewable = (file: LocalFileInfo) => {
     const ext = file.extension?.toLowerCase()
-    return ext === 'docx' || ext === 'doc' || ext === 'xlsx' || ext === 'xls' || ext === 'pdf'
+    return ext === 'docx' || ext === 'doc' || ext === 'xlsx' || ext === 'xls' || ext === 'pdf' || ext === 'pptx'
   }
 
   const renderStatus = (file: LocalFileInfo) => {

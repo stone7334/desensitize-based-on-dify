@@ -4,14 +4,18 @@ Convert legacy Microsoft Office binary formats using LibreOffice headless.
 Currently covered:
 - Word ``.doc`` → ``.docx``
 - Excel ``.xls`` → ``.xlsx``
+- PowerPoint ``.pptx`` → ``.pdf`` (for preview only; the masking pipeline
+  edits the .pptx in place so the masked artefact stays OOXML)
 
 Boundaries and invariants:
-- Only used on the dataset upload path (``FileService.upload_file``), so every
-  stored/recorded artifact is already an OOXML file and downstream parsing
-  (python-docx / openpyxl-based extractors) and original-file preview
-  (docx-preview / Univer) reuse the modern-format pipeline. The legacy
-  ``.doc``/``.xls`` branches in ``ExtractProcessor`` (external Unstructured
-  service) are never reached for dataset uploads converted here.
+- The ``.doc``/``.xls`` legacy conversions are only used on the dataset upload
+  path (``FileService.upload_file``), so every stored/recorded artifact is
+  already an OOXML file and downstream parsing (python-docx / openpyxl-based
+  extractors) and original-file preview (docx-preview / Univer) reuse the
+  modern-format pipeline. The legacy ``.doc``/``.xls`` branches in
+  ``ExtractProcessor`` (external Unstructured service) are never reached for
+  dataset uploads converted here. The ``.pptx`` → ``.pdf`` helper instead
+  serves the doc-masking preview/download path only.
 - Standard library only (``subprocess`` + ``tempfile``) — no new Python dependencies,
   offline-friendly for air-gapped production deployments.
 - Each conversion runs LibreOffice with its own ``UserInstallation`` profile inside a
@@ -296,3 +300,21 @@ def convert_xlsx_to_xls(file_path: str | Path, output_dir: str | Path) -> str:
 def convert_xls_bytes_to_xlsx_bytes(content: bytes) -> bytes:
     """Convert raw .xls bytes to .xlsx bytes."""
     return _convert_bytes_with_soffice(content, source_ext="xls", target_ext="xlsx")
+
+
+def convert_pptx_to_pdf(file_path: str | Path, output_dir: str | Path) -> str:
+    """Convert a .pptx file to .pdf with LibreOffice headless.
+
+    Used ONLY by the doc-masking preview/download path to render a pptx as a
+    PDF page sequence (slide N → page N) for the react-pdf-highlighter
+    compare view.  The masking pipeline itself never converts: it edits the
+    pptx package in place so the masked artefact stays a real .pptx.
+
+    :param file_path: path to the source .pptx file.
+    :param output_dir: caller-owned directory receiving the converted ``<input stem>.pdf``.
+    :return: path to the converted .pdf file inside ``output_dir``; the caller owns its
+        lifecycle.
+    :raises DocConversionError: when the source file is missing, the soffice binary cannot
+        be found, the conversion times out, or no .pdf output is produced.
+    """
+    return _convert_with_soffice(file_path, output_dir, source_ext="pptx", target_ext="pdf")

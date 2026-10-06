@@ -484,18 +484,23 @@ export async function saveWordPdfSegmentSettings(
 
 export const TEXT_MASK_CODE_TYPE_FULL_CHAR = 'textmaskfullchar'
 export const TEXT_MASK_CODE_TYPE_HALF_CHAR = 'textmaskhalfchar'
+// Boolean row ("1"/"0"): PDF text pages remove text + fill black boxes.
+export const TEXT_MASK_CODE_TYPE_PDF_BLACKBOX = 'pdfblackboxfill'
 
 export const TEXT_MASK_FULL_CHAR_DEFAULT = '\u3000'
 export const TEXT_MASK_HALF_CHAR_DEFAULT = ' '
+export const TEXT_MASK_PDF_BLACKBOX_DEFAULT = true
 
 export type TextMaskStyleSettings = {
   fullChar: string
   halfChar: string
+  pdfBlackbox: boolean
 }
 
 export const TEXT_MASK_STYLE_DEFAULTS: TextMaskStyleSettings = {
   fullChar: TEXT_MASK_FULL_CHAR_DEFAULT,
   halfChar: TEXT_MASK_HALF_CHAR_DEFAULT,
+  pdfBlackbox: TEXT_MASK_PDF_BLACKBOX_DEFAULT,
 }
 
 /** Split a string into Unicode code points (handles surrogate pairs). */
@@ -517,11 +522,19 @@ export function formatCodePointLabel(ch: string): string {
   return `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`
 }
 
-/** Fetch the text-mask replacement characters; missing rows fall back to defaults. */
+/** Parse a stored boolean row ("1"/"0", also accepts true/yes/on). */
+function parseBoolCodeName(raw: string | null | undefined, fallback: boolean): boolean {
+  if (raw === null || raw === undefined || raw === '')
+    return fallback
+  return ['1', 'true', 'yes', 'on'].includes(raw.trim().toLowerCase())
+}
+
+/** Fetch the text-mask style settings; missing rows fall back to defaults. */
 export async function fetchTextMaskStyleSettings(): Promise<TextMaskStyleSettings> {
   const codes = [
     TEXT_MASK_CODE_TYPE_FULL_CHAR,
     TEXT_MASK_CODE_TYPE_HALF_CHAR,
+    TEXT_MASK_CODE_TYPE_PDF_BLACKBOX,
   ]
   const map: EntriesMap = {}
   const results = await Promise.allSettled(codes.map(c => fetchCodeDictionary(c)))
@@ -537,12 +550,14 @@ export async function fetchTextMaskStyleSettings(): Promise<TextMaskStyleSetting
   return {
     fullChar: firstCodePoint(map[TEXT_MASK_CODE_TYPE_FULL_CHAR], d.fullChar),
     halfChar: firstCodePoint(map[TEXT_MASK_CODE_TYPE_HALF_CHAR], d.halfChar),
+    pdfBlackbox: parseBoolCodeName(map[TEXT_MASK_CODE_TYPE_PDF_BLACKBOX], d.pdfBlackbox),
   }
 }
 
 /**
- * Upsert the text-mask replacement character rows; each value must contain
- * exactly one Unicode code point. Only fields that changed are written back.
+ * Upsert the text-mask style rows. Character values must contain exactly
+ * one Unicode code point; the PDF black-box boolean is stored as "1"/"0".
+ * Only fields that changed are written back.
  */
 export async function saveTextMaskStyleSettings(
   payload: Partial<TextMaskStyleSettings>,
@@ -561,6 +576,8 @@ export async function saveTextMaskStyleSettings(
     pushSingle(TEXT_MASK_CODE_TYPE_FULL_CHAR, payload.fullChar)
   if (payload.halfChar !== undefined && payload.halfChar !== original.halfChar)
     pushSingle(TEXT_MASK_CODE_TYPE_HALF_CHAR, payload.halfChar)
+  if (payload.pdfBlackbox !== undefined && payload.pdfBlackbox !== original.pdfBlackbox)
+    tasks.push(savePiIDetectionMode({ code_type: TEXT_MASK_CODE_TYPE_PDF_BLACKBOX, code_name: payload.pdfBlackbox ? '1' : '0' }))
   await Promise.all(tasks)
   return tasks.length
 }

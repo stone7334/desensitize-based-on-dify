@@ -31,8 +31,9 @@ const DocMaskingPreviewPage = (props: IProps) => {
   }
 
   // Dispatch by extension: xlsx files render in the Univer-based compare
-  // view, pdf files in the react-pdf-highlighter-based view; everything
-  // else keeps the docx-preview pipeline.  The entry URL is unchanged
+  // view, pdf / pptx files in the react-pdf-highlighter-based view (pptx
+  // is converted to .pdf on the fly by the backend); everything else
+  // keeps the docx-preview pipeline.  The entry URL is unchanged
   // (only ``?path=``), so all existing navigation keeps working.
   const extension = filePath.split('.').pop()?.toLowerCase() ?? ''
   if (extension === 'xlsx' || extension === 'xls') {
@@ -44,7 +45,7 @@ const DocMaskingPreviewPage = (props: IProps) => {
       />
     )
   }
-  if (extension === 'pdf') {
+  if (extension === 'pdf' || extension === 'pptx') {
     return (
       <PdfFileCompare
         datasetId={datasetId}

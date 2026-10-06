@@ -82,13 +82,17 @@ export function fetchSensitiveEntitiesSummary(datasetId: string): Promise<Sensit
  */
 export function browseLocalDirectory(
   datasetId: string,
-  params: { path: string, page: number, limit: number },
+  params: { path: string, page: number, limit: number, masking?: boolean },
 ): Promise<LocalBrowseResponse> {
   const search = new URLSearchParams({
     path: params.path,
     page: String(params.page),
     limit: String(params.limit),
   })
+  // masking=1 widens the listed extensions with masking-only formats (pptx);
+  // detection task creation still rejects them server-side.
+  if (params.masking)
+    search.set('masking', '1')
   return get<LocalBrowseResponse>(`/datasets/${datasetId}/documents/browse-local?${search.toString()}`)
 }
 

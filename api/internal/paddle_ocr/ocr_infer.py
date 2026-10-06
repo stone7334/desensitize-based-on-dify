@@ -28,6 +28,15 @@ Key invariants & gotchas
   ``KMP_DUPLICATE_LIB_OK`` does not help — the failure is a missing export
   in a same-named DLL, not a duplicate-load rejection. Pre-importing torch
   forces its DLLs into memory first; later paddle loads coexist fine.
+- **Thread affinity (dedicated runner thread)**: PaddlePaddle's native
+  predictor keeps thread-bound state — ``predictor.run()`` raises
+  ``RuntimeError: Unknown exception`` when invoked from a thread other
+  than the one that constructed it. This bites Celery ``--pool=threads``
+  workers (and warm-up hooks that run on yet another thread). All
+  engine-touching calls (``_recognise`` / ``warm_up``) are therefore
+  marshalled through one process-wide daemon thread
+  (``_run_in_ocr_thread``); the helper is re-entrant if called from the
+  runner thread itself.
 - **Local model storage**: ``PADDLE_PDX_CACHE_HOME`` is set to
   ``D:/models/paddleocr_models`` before importing paddleocr so the
   ~130MB PP-OCRv6 weights download into the project's shared local-models
@@ -70,6 +79,8 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -188,6 +199,75 @@ _ENGINE_LOCK_TOKEN: str | None = None
 
 
 # ---------------------------------------------------------------------------
+# Dedicated inference thread
+# ---------------------------------------------------------------------------
+#
+# PaddlePaddle's native predictor keeps thread-bound state (oneDNN/TLS):
+# ``predictor.run()`` raises ``RuntimeError: Unknown exception`` when it is
+# invoked from a thread OTHER than the one that constructed the predictor.
+# Reproduced on Windows / paddlepaddle CPU: engine created on the main
+# thread + first inference from a Celery ``--pool=threads`` worker thread
+# crashes every time, while create+use in the same thread works.  Funnel
+# every engine-touching call (construction, warm-up and inference) through
+# one process-wide daemon thread so the predictor's thread affinity always
+# matches, regardless of the host's concurrency model (gevent greenlets on
+# the main OS thread, Celery prefork/solo, or thread pools).
+_OCR_RUNNER_THREAD: threading.Thread | None = None
+_OCR_REQUEST_QUEUE: queue.Queue[tuple | None] | None = None
+_OCR_RUNNER_LOCK = threading.Lock()
+_ocr_runner_ident: int | None = None
+
+
+def _ensure_ocr_runner() -> tuple[threading.Thread, queue.Queue[tuple | None]]:
+    """Lazily start (once) the daemon thread that owns the Paddle predictor."""
+    global _OCR_RUNNER_THREAD, _OCR_REQUEST_QUEUE
+    with _OCR_RUNNER_LOCK:
+        if _OCR_RUNNER_THREAD is not None and _OCR_RUNNER_THREAD.is_alive():
+            return _OCR_RUNNER_THREAD, _OCR_REQUEST_QUEUE  # type: ignore[return-value]
+
+        req_q: queue.Queue[tuple | None] = queue.Queue()
+
+        def _runner_loop() -> None:
+            global _ocr_runner_ident
+            _ocr_runner_ident = threading.get_ident()
+            while True:
+                item = req_q.get()
+                if item is None:  # shutdown sentinel (never posted in practice)
+                    return
+                fn, args, kwargs, box = item
+                try:
+                    box["result"] = fn(*args, **kwargs)
+                except BaseException as e:
+                    box["error"] = e
+                finally:
+                    box["event"].set()
+
+        runner = threading.Thread(target=_runner_loop, name="ppocr-runner", daemon=True)
+        runner.start()
+        _OCR_RUNNER_THREAD = runner
+        _OCR_REQUEST_QUEUE = req_q
+        return runner, req_q
+
+
+def _run_in_ocr_thread(fn, *args, **kwargs):
+    """Execute ``fn`` on the dedicated OCR runner thread and block for result.
+
+    Re-entrant: when the caller already IS the runner thread (e.g. the
+    inference implementation scheduling another call), execute directly to
+    avoid a deadlock.
+    """
+    if threading.get_ident() == _ocr_runner_ident:
+        return fn(*args, **kwargs)
+    _, req_q = _ensure_ocr_runner()
+    box: dict = {"event": threading.Event()}
+    req_q.put((fn, args, kwargs, box))
+    box["event"].wait()
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
+
+
+# ---------------------------------------------------------------------------
 # Engine lifecycle
 # ---------------------------------------------------------------------------
 
@@ -246,6 +326,15 @@ def _get_engine() -> Any:
 
 
 def _recognise(img_bytes: bytes) -> OcrPage:
+    """Run PP-OCRv6 on one image (executed on the dedicated runner thread).
+
+    Paddle's predictor is thread-affine (see ``_run_in_ocr_thread``), so the
+    actual call must run on the thread that owns the engine singleton.
+    """
+    return _run_in_ocr_thread(_recognise_impl, img_bytes)
+
+
+def _recognise_impl(img_bytes: bytes) -> OcrPage:
     """Run PP-OCRv6 on one image and return per-row text + polygon.
 
     The image is decoded from ``img_bytes``; we let paddleocr read it
@@ -861,6 +950,6 @@ def warm_up() -> None:
     does not break the request that triggered it.
     """
     try:
-        _get_engine()
+        _run_in_ocr_thread(_get_engine)
     except Exception:
         logger.exception("PaddleOCR warm-up failed")

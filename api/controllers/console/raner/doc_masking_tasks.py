@@ -29,6 +29,7 @@ from controllers.console.wraps import account_initialization_required, setup_req
 from core.rag.extractor.doc_converter import (
     DocConversionError,
     convert_doc_to_docx,
+    convert_pptx_to_pdf,
     convert_xls_bytes_to_xlsx_bytes,
 )
 from extensions.ext_database import db
@@ -49,12 +50,13 @@ from .ner import (
 
 logger = logging.getLogger(__name__)
 
-# Masking supports Word (.docx + legacy .doc), Excel (.xlsx + legacy .xls)
-# and PDF (.pdf, image-based/scanned files) documents.
+# Masking supports Word (.docx + legacy .doc), Excel (.xlsx + legacy .xls),
+# PDF (.pdf, image-based/scanned files) and PowerPoint (.pptx) documents.
 # Legacy .doc is converted to .docx on the fly by doc_converter.convert_doc_to_docx
 # (LibreOffice headless) before the python-docx-based masker touches it; likewise
-# .xls is converted to .xlsx by doc_converter.convert_xls_to_xlsx.
-DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {"docx", "doc", "xlsx", "xls", "pdf"}
+# .xls is converted to .xlsx by doc_converter.convert_xls_to_xlsx.  PPTX is
+# masked in place by internal.pptx_mask (OOXML edit, no conversion).
+DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {"docx", "doc", "xlsx", "xls", "pdf", "pptx"}
 
 
 # ---------------------------------------------------------------------------
@@ -815,14 +817,17 @@ class DocMaskingTaskStopApi(Resource):
 
 @console_ns.route("/datasets/<uuid:dataset_id>/documents/local-file-download")
 class LocalFileDownloadApi(Resource):
-    """Stream a single local file (docx/doc/xlsx/xls) for client-side preview.
+    """Stream a single local file (docx/doc/xlsx/xls/pdf/pptx) for preview.
 
     Used by the doc-masking before/after comparison page to render both the
     original and the masked copy (Word via ``docx-preview``, Excel via
-    Univer). The path is validated against the configured browse roots and
-    restricted to ``.docx``/``.doc``/``.xlsx``/``.xls``. Legacy ``.doc`` files
-    are converted to ``.docx`` and legacy ``.xls`` files to ``.xlsx`` on the
-    fly before streaming, so the frontend only ever receives OOXML bytes.
+    Univer, PDF via react-pdf-highlighter). The path is validated against
+    the configured browse roots and restricted to
+    ``.docx``/``.doc``/``.xlsx``/``.xls``/``.pdf``/``.pptx``. Legacy ``.doc``
+    files are converted to ``.docx`` and legacy ``.xls`` files to ``.xlsx``
+    on the fly before streaming, so the frontend only ever receives OOXML
+    bytes; ``.pptx`` files are converted to ``.pdf`` on the fly (slide N →
+    page N) so they reuse the PDF compare view.
     """
 
     @console_ns.doc("download_local_file")
@@ -887,6 +892,24 @@ class LocalFileDownloadApi(Resource):
                 mimetype="application/pdf",
                 as_attachment=False,
                 download_name=file_name,
+            )
+
+        # .pptx is converted to .pdf on the fly so the frontend can reuse
+        # the react-pdf-highlighter compare view (slide N → PDF page N).
+        # Masking never converts — this is preview-only rendering.
+        if ext == "pptx":
+            try:
+                with tempfile.TemporaryDirectory(prefix="dify_preview_pptx_") as tmp_dir:
+                    pdf_path = convert_pptx_to_pdf(normalized, output_dir=tmp_dir)
+                    pdf_bytes = pathlib.Path(pdf_path).read_bytes()
+            except DocConversionError as doc_conversion_error:
+                raise DocConversionFailedError(str(doc_conversion_error))
+            download_name = os.path.splitext(file_name)[0] + ".pdf"
+            return send_file(
+                io.BytesIO(pdf_bytes),
+                mimetype="application/pdf",
+                as_attachment=False,
+                download_name=download_name,
             )
 
         mimetype = (

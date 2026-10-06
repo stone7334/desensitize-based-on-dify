@@ -213,6 +213,8 @@ def _run_doc_masking_task_impl(self, task_id: str):
     from internal.docx_mask.masker import mask_docx_file
     from internal.pdf_mask.masker import build_masked_output_path as build_pdf_path
     from internal.pdf_mask.masker import mask_pdf_file
+    from internal.pptx_mask.masker import build_masked_output_path as build_pptx_path
+    from internal.pptx_mask.masker import mask_pptx_file
     from internal.xlsx_mask.masker import build_masked_output_path as build_xlsx_path
     from internal.xlsx_mask.masker import mask_xlsx_file
 
@@ -229,6 +231,12 @@ def _run_doc_masking_task_impl(self, task_id: str):
             # masker with a clear business error); output keeps the .pdf
             # extension and is saved directly at the save site below.
             return build_pdf_path, mask_pdf_file
+        if ext == "pptx":
+            # PPTX is masked in place by internal.pptx_mask (python-pptx /
+            # lxml OOXML edits) — no format conversion anywhere, so the
+            # output keeps the .pptx extension and the full presentation
+            # structure; it is saved directly at the save site below.
+            return build_pptx_path, mask_pptx_file
         # .docx and legacy .doc both route here; .doc is converted to .docx
         # inside mask_docx_file (core.rag.extractor.doc_converter, LibreOffice
         # headless) before python-docx opens it, and converted back to .doc

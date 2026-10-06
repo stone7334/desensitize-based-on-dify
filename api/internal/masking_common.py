@@ -8,6 +8,12 @@ import unicodedata
 # values (U+3000 / U+0020) are stored verbatim.
 TEXT_MASK_FULL_CHAR_CODE_TYPE = "textmaskfullchar"
 TEXT_MASK_HALF_CHAR_CODE_TYPE = "textmaskhalfchar"
+# Boolean toggle ("1"/"0") for PDF text pages: when enabled, sensitive
+# spans are removed from the text layer AND covered by a black rectangle
+# (settings UI: 文本检测模型设置 → 文本类脱敏后样式 → PDF文件使用黑框填充);
+# when disabled, spans are overwritten in place with the configured
+# full/half-width replacement characters above.
+TEXT_MASK_PDF_BLACKBOX_CODE_TYPE = "pdfblackboxfill"
 
 
 class MaskingInterruptedError(Exception):
@@ -85,6 +91,28 @@ def load_text_mask_chars() -> tuple[str, str]:
     )
 
 
+def load_pdf_blackbox_enabled() -> bool:
+    """Load the PDF text-page black-box toggle from ``code_dictionary``.
+
+    The ``pdfblackboxfill`` row stores ``"1"`` (enabled) or ``"0"``
+    (disabled). Truthy spellings (``true``/``yes``/``on``) are accepted.
+    A missing row defaults to **enabled**: black-box redaction is the
+    factory behaviour and must stay in effect on deployments whose code
+    table predates the setting.
+    """
+    from sqlalchemy import select
+
+    from extensions.ext_database import db
+    from models.code_dictionary import CodeDictionary
+
+    entry = db.session.scalar(
+        select(CodeDictionary).where(CodeDictionary.code_type == TEXT_MASK_PDF_BLACKBOX_CODE_TYPE)
+    )
+    if entry is None:
+        return True
+    return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
+
+
 def pick_mask_char(ch: str, full_char: str, half_char: str) -> str:
     """Pick the configured replacement char for one original character.
 
@@ -106,3 +134,129 @@ def build_mask_text(original: str, full_char: str, half_char: str) -> str:
     ``len(original)`` code points and recorded char offsets stay stable.
     """
     return "".join(pick_mask_char(ch, full_char, half_char) for ch in original)
+
+
+# ---------------------------------------------------------------------------
+# Batch splitting (shared by docx and text-PDF maskers)
+# ---------------------------------------------------------------------------
+
+# code_dictionary keys for the batch settings (settings UI: 文本检测模型设置
+# → 段落分批送检). Originally designed for Word/PDF ("wpdf" prefix).
+BATCH_SPLIT_CODE_TYPE = "wpdfbatch"
+BATCH_MAX_CHARS_CODE_TYPE = "wpdfmaxchars"
+PARA_SPLIT_CODE_TYPE = "wpdfparasplit"
+
+# Soft-boundary character classes used when splitting long text into batches.
+_SENTENCE_END_CHARS = "。！？!?…；;"
+_CLAUSE_END_CHARS = "，、,"
+_CLOSING_AFTER_SENTENCE = '"”’」』）)】》'
+_WHITESPACE_CHARS = " \t"
+
+
+def find_soft_cut_offset(window: str) -> int | None:
+    """Return the exclusive cut offset inside ``window`` at a soft boundary.
+
+    Tries boundary classes in priority order (sentence ending → newline →
+    clause ending → whitespace), each time choosing the **last** occurrence
+    of that class within the window. Returns ``None`` when the window has
+    no usable boundary (caller hard-cuts at the cap).
+    """
+    n = len(window)
+    for i in range(n - 1, -1, -1):
+        if window[i] in _SENTENCE_END_CHARS:
+            cut = i + 1
+            while cut < n and window[cut] in _CLOSING_AFTER_SENTENCE:
+                cut += 1
+            return cut
+    for i in range(n - 1, -1, -1):
+        if window[i] == "\n":
+            return i + 1
+    for i in range(n - 1, -1, -1):
+        if window[i] in _CLAUSE_END_CHARS:
+            return i + 1
+    for i in range(n - 1, -1, -1):
+        if window[i] in _WHITESPACE_CHARS:
+            return i + 1
+    return None
+
+
+def split_text_by_chars(text: str, max_chars: int) -> list[tuple[int, int]]:
+    """Split ``text`` into contiguous ``[start, end)`` spans ≤ ``max_chars``.
+
+    Spans are contiguous and cover ``text`` exactly, so callers can map
+    detected entity offsets back to absolute text offsets. Text at or under
+    the cap is returned as one span. Longer text is greedily filled; inside
+    each capped window the split prefers soft boundaries (sentence → newline
+    → clause → whitespace) and keeps the boundary char with the preceding
+    piece. Windows without any soft boundary are hard-cut at ``max_chars``.
+    """
+    n = len(text)
+    if n <= max_chars:
+        return [(0, n)]
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    while pos < n:
+        if n - pos <= max_chars:
+            spans.append((pos, n))
+            break
+        window = text[pos : pos + max_chars]
+        cut = find_soft_cut_offset(window) or max_chars
+        cut = max(1, min(cut, max_chars))
+        spans.append((pos, pos + cut))
+        pos += cut
+    return spans
+
+
+def load_batch_split() -> bool:
+    """Load the paragraph-merging / batch-split toggle (default True)."""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == BATCH_SPLIT_CODE_TYPE)
+        )
+        if not entry:
+            return True
+        return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return True
+
+
+def load_para_split() -> bool:
+    """Load the within-paragraph split toggle (default True)."""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == PARA_SPLIT_CODE_TYPE)
+        )
+        if not entry:
+            return True
+        return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return True
+
+
+def load_batch_max_chars() -> int:
+    """Load the per-batch max character count (default 4100, range 100~200000)."""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == BATCH_MAX_CHARS_CODE_TYPE)
+        )
+        if not entry:
+            return 4100
+        n = int(entry.code_name)
+        return max(100, min(200000, n))
+    except Exception:
+        return 4100

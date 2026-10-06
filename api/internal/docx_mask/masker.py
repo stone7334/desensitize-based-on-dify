@@ -56,67 +56,27 @@ from internal.masking_common import (
     MaskingInterruptedError,
     ModelUnavailableError,
     build_mask_text,
+    find_soft_cut_offset,
+    load_batch_max_chars,
+    load_batch_split,
+    load_para_split,
     load_text_mask_chars,
+    split_text_by_chars,
 )
 from internal.raner_local.raner_infer import get_all_sensitive_info
 from libs.datetime_utils import beijing_now
 
 logger = logging.getLogger(__name__)
 
-# code_dictionary keys for Word/PDF batch settings
+
+# Backward-compatible aliases for the batch settings (now sourced from
+# masking_common so docx and text-PDF share the same code).
 _CODE_TYPE_BATCH_SPLIT = "wpdfbatch"
 _CODE_TYPE_BATCH_MAX_CHARS = "wpdfmaxchars"
-# 段内切分送检：单个段落超过单批最大字符数时按软边界切片
 _CODE_TYPE_PARA_SPLIT = "wpdfparasplit"
-
-
-def _load_batch_split() -> bool:
-    """从 code_dictionary 读取段落合并开关，默认 True（开启）。"""
-    try:
-        from sqlalchemy import select
-
-        from extensions.ext_database import db
-        from models.code_dictionary import CodeDictionary
-
-        entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_BATCH_SPLIT))
-        if not entry:
-            return True
-        return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
-    except Exception:
-        return True
-
-
-def _load_para_split() -> bool:
-    """从 code_dictionary 读取段内切分开关，默认 True（开启）。"""
-    try:
-        from sqlalchemy import select
-
-        from extensions.ext_database import db
-        from models.code_dictionary import CodeDictionary
-
-        entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_PARA_SPLIT))
-        if not entry:
-            return True
-        return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
-    except Exception:
-        return True
-
-
-def _load_batch_max_chars() -> int:
-    """从 code_dictionary 读取单批最大字符数，默认 4100，范围 100~200000。"""
-    try:
-        from sqlalchemy import select
-
-        from extensions.ext_database import db
-        from models.code_dictionary import CodeDictionary
-
-        entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_BATCH_MAX_CHARS))
-        if not entry:
-            return 4100
-        n = int(entry.code_name)
-        return max(100, min(200000, n))
-    except Exception:
-        return 4100
+_load_batch_split = load_batch_split
+_load_batch_max_chars = load_batch_max_chars
+_load_para_split = load_para_split
 
 
 # ---------------------------------------------------------------------------
@@ -330,85 +290,10 @@ def _resolve_and_apply_mask(
 
 _BATCH_SEPARATOR = "\n"
 
-# Intra-paragraph splitting (段内切分送检) soft-boundary classes, in priority
-# order: sentence endings > newlines > clause endings > whitespace.
-_SENTENCE_END_CHARS = "。！？!?…；;"
-# Closing quotes/brackets directly after a sentence ending stay attached
-# to the preceding piece.
-_CLOSING_AFTER_SENTENCE = '"”’」』）)】》'
-_CLAUSE_END_CHARS = "，、,"
-_WHITESPACE_CHARS = " \t"
-
-
-def _find_soft_cut_offset(window: str) -> int | None:
-    """Return the exclusive cut offset inside ``window`` at a soft boundary.
-
-    Tries boundary classes in priority order (sentence ending → newline →
-    clause ending → whitespace), each time choosing the **last** occurrence
-    of that class within the window — a sentence break is preferred even
-    when a clause break sits closer to the window edge.  Closing
-    quotes/brackets directly after a sentence ending are kept with the
-    preceding piece.  Returns ``None`` when the window has no usable
-    boundary (caller hard-cuts at the cap).
-    """
-    n = len(window)
-
-    for i in range(n - 1, -1, -1):
-        if window[i] in _SENTENCE_END_CHARS:
-            cut = i + 1
-            while cut < n and window[cut] in _CLOSING_AFTER_SENTENCE:
-                cut += 1
-            return cut
-
-    for i in range(n - 1, -1, -1):
-        if window[i] == "\n":
-            return i + 1
-
-    for i in range(n - 1, -1, -1):
-        if window[i] in _CLAUSE_END_CHARS:
-            return i + 1
-
-    for i in range(n - 1, -1, -1):
-        if window[i] in _WHITESPACE_CHARS:
-            return i + 1
-
-    return None
-
-
-def _split_paragraph_text(text: str, max_chars: int) -> list[tuple[int, int]]:
-    """Split one paragraph into contiguous ``[start, end)`` spans.
-
-    Used when 段内切分送检 is enabled and a single paragraph is longer than
-    the per-batch character cap: every returned span is at most
-    ``max_chars`` long, spans are contiguous and cover ``text`` exactly,
-    so callers can map detected entity offsets back to absolute
-    paragraph-local offsets and mask runs as usual.
-
-    A paragraph at or under the cap is returned untouched (one span — zero
-    behavioural change for normal paragraphs).  Longer paragraphs are
-    greedily filled; inside each capped window the split prefers soft
-    boundaries (sentence punctuation → newline → clause punctuation →
-    whitespace) and keeps the boundary character with the preceding piece.
-    Windows without any soft boundary (e.g. one long unpunctuated token)
-    are hard-cut at exactly ``max_chars`` so splitting always terminates.
-    """
-    n = len(text)
-    if n <= max_chars:
-        return [(0, n)]
-
-    spans: list[tuple[int, int]] = []
-    pos = 0
-    while pos < n:
-        if n - pos <= max_chars:
-            spans.append((pos, n))
-            break
-        window = text[pos : pos + max_chars]
-        cut = _find_soft_cut_offset(window) or max_chars
-        # Defensive: never emit an empty or over-long piece.
-        cut = max(1, min(cut, max_chars))
-        spans.append((pos, pos + cut))
-        pos += cut
-    return spans
+# Intra-paragraph splitting helpers are now shared in masking_common; keep
+# backward-compatible aliases for internal call sites.
+_find_soft_cut_offset = find_soft_cut_offset
+_split_paragraph_text = split_text_by_chars
 
 
 def _process_text_batch(

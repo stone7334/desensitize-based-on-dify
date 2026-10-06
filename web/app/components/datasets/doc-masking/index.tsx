@@ -263,6 +263,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
       path: currentPath,
       page: 1,
       limit: 0,
+      masking: true,
     }),
     retry: false,
     placeholderData: keepPreviousData,

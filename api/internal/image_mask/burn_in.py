@@ -229,7 +229,7 @@ def parse_mask_char_rule(rule: str | None) -> tuple[int, int | None] | None:
     return (start, end)
 
 
-def _char_mask_rects(entity: dict, char_rules: dict[str, str | None] | None = None) -> list[list[float]] | None:
+def char_mask_rects(entity: dict, char_rules: dict[str, str | None] | None = None) -> list[list[float]] | None:
     """Char-level mask rectangles.
 
     ``image_char_bboxes`` is one axis-aligned ``[x1, y1, x2, y2]`` (0-1000)
@@ -381,7 +381,7 @@ def burn_masked_image(
     drew_anything = False
     for entity in entities:
         if mask_mode == "blackout":
-            rects = _char_mask_rects(entity, char_rules)
+            rects = char_mask_rects(entity, char_rules)
             if rects is not None:
                 for r in rects:
                     x1, y1, x2, y2 = r
