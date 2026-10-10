@@ -493,16 +493,8 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
 
   // -------------------------- Render --------------------------------------
   const renderLocalContent = () => {
-    if (isLocalFetching && !localRes)
+    if (isLocalFetching && !localRes && !localBrowseError)
       return <Loading type="app" />
-
-    if (localBrowseError) {
-      return (
-        <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
-          {localBrowseError}
-        </div>
-      )
-    }
 
     const isEmptyFolder = !!currentPath && localFiles.length === 0 && localTotal === 0
 
@@ -558,29 +550,42 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
         {/* Right panel: file list */}
         <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-divider-intense bg-components-panel-bg">
           <div className="flex h-full min-h-0 flex-col px-3 py-3">
-            {isEmptyFolder
+            {localBrowseError
               ? (
-                  <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
-                    {t('sensitiveDetection.localFile.emptyFolder', { ns: 'datasetDocuments' })}
+                  <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-text-tertiary">
+                    <span className="text-center">{localBrowseError}</span>
+                    <Button
+                      variant="secondary"
+                      onClick={() => setCurrentPath('')}
+                      disabled={localIsDetectingFlag}
+                    >
+                      {t('sensitiveDetection.localFile.refresh', { ns: 'datasetDocuments' })}
+                    </Button>
                   </div>
                 )
-              : (
-                  <LocalFileList
-                    files={localFiles}
-                    selectedPaths={selectedPaths}
-                    onSelectedPathsChange={handleSelectedPathsChange}
-                    pagination={{
-                      total: localTotal,
-                      current: localCurrPage,
-                      limit: localLimit,
-                      onChange: handleLocalPageChange,
-                      onLimitChange: handleLocalLimitChange,
-                    }}
-                    fileStage={fileStage}
-                    isDetecting={localIsDetectingFlag}
-                    onNavigateDocument={handleDocumentClick}
-                  />
-                )}
+              : isEmptyFolder
+                ? (
+                    <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
+                      {t('sensitiveDetection.localFile.emptyFolder', { ns: 'datasetDocuments' })}
+                    </div>
+                  )
+                : (
+                    <LocalFileList
+                      files={localFiles}
+                      selectedPaths={selectedPaths}
+                      onSelectedPathsChange={handleSelectedPathsChange}
+                      pagination={{
+                        total: localTotal,
+                        current: localCurrPage,
+                        limit: localLimit,
+                        onChange: handleLocalPageChange,
+                        onLimitChange: handleLocalLimitChange,
+                      }}
+                      fileStage={fileStage}
+                      isDetecting={localIsDetectingFlag}
+                      onNavigateDocument={handleDocumentClick}
+                    />
+                  )}
           </div>
         </div>
       </div>

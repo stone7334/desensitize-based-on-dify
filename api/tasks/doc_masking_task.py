@@ -211,10 +211,14 @@ def _run_doc_masking_task_impl(self, task_id: str):
     # code and vice versa).
     from internal.docx_mask.masker import build_masked_output_path as build_docx_path
     from internal.docx_mask.masker import mask_docx_file
+    from internal.image_mask.masker import build_masked_output_path as build_image_path
+    from internal.image_mask.masker import mask_image_file
     from internal.pdf_mask.masker import build_masked_output_path as build_pdf_path
     from internal.pdf_mask.masker import mask_pdf_file
     from internal.pptx_mask.masker import build_masked_output_path as build_pptx_path
     from internal.pptx_mask.masker import mask_pptx_file
+    from internal.txt_mask.masker import build_masked_output_path as build_txt_path
+    from internal.txt_mask.masker import mask_txt_file
     from internal.xlsx_mask.masker import build_masked_output_path as build_xlsx_path
     from internal.xlsx_mask.masker import mask_xlsx_file
 
@@ -237,6 +241,19 @@ def _run_doc_masking_task_impl(self, task_id: str):
             # output keeps the .pptx extension and the full presentation
             # structure; it is saved directly at the save site below.
             return build_pptx_path, mask_pptx_file
+        if ext in ("jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff"):
+            # Standalone images are masked by internal.image_mask.masker:
+            # detection runs on the whole image (OCR or Qwen2-VL) and the
+            # sensitive regions are burned into a pixel copy. The output
+            # keeps the original extension (JPEG quality 95, PNG/BMP/WebP
+            # re-encoded, TIFF compression preserved).
+            return build_image_path, mask_image_file
+        if ext == "txt":
+            # Plain-text files: each line is treated like a docx paragraph;
+            # the masker keeps the source encoding on write-back (falling
+            # back to UTF-8 when replacement chars cannot be encoded) and
+            # saves directly at the save site below.
+            return build_txt_path, mask_txt_file
         # .docx and legacy .doc both route here; .doc is converted to .docx
         # inside mask_docx_file (core.rag.extractor.doc_converter, LibreOffice
         # headless) before python-docx opens it, and converted back to .doc

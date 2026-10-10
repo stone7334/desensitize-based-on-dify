@@ -19,6 +19,7 @@ from uuid import UUID
 
 from flask import request, send_file
 from flask_restx import Resource
+from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
@@ -33,6 +34,7 @@ from core.rag.extractor.doc_converter import (
     convert_xls_bytes_to_xlsx_bytes,
 )
 from extensions.ext_database import db
+from internal.txt_mask.text_encoding import read_text_file
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import Dataset
 from models.doc_masking_task import (
@@ -51,12 +53,16 @@ from .ner import (
 logger = logging.getLogger(__name__)
 
 # Masking supports Word (.docx + legacy .doc), Excel (.xlsx + legacy .xls),
-# PDF (.pdf, image-based/scanned files) and PowerPoint (.pptx) documents.
+# PDF (.pdf, image-based/scanned files), PowerPoint (.pptx) and plain-text
+# (.txt, decoded by internal.txt_mask then always re-served as UTF-8) documents.
 # Legacy .doc is converted to .docx on the fly by doc_converter.convert_doc_to_docx
 # (LibreOffice headless) before the python-docx-based masker touches it; likewise
 # .xls is converted to .xlsx by doc_converter.convert_xls_to_xlsx.  PPTX is
 # masked in place by internal.pptx_mask (OOXML edit, no conversion).
-DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {"docx", "doc", "xlsx", "xls", "pdf", "pptx"}
+DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {
+    "docx", "doc", "xlsx", "xls", "pdf", "pptx", "txt",
+    "jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +82,34 @@ register_schema_model(console_ns, CreateDocMaskingTaskRequest)
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _convert_tiff_to_png_bytes(path: str) -> bytes:
+    """Transcode a (single-frame) TIFF to PNG bytes for browser preview.
+
+    Chrome/Edge/Firefox have no TIFF decoder in ``<img>`` (only macOS Safari
+    renders it natively), so .tif/.tiff files come back blank while jpg/png/
+    bmp/webp work. This is a preview-only transport conversion, exactly like
+    the .doc→docx / .xls→xlsx / .pptx→pdf branches below: the on-disk
+    original and the masked copy both keep their .tif/.tiff extension.
+
+    Coordinate invariant: the image masker burns bboxes in the raw (non-EXIF-
+    rotated) pixel space and the frontend renders with
+    ``image-orientation: none``. Pillow's ``Image.open`` does NOT transpose
+    EXIF orientation either, so the PNG keeps the same dimensions/coordinate
+    space and every 0–1000 normalised bbox stays aligned.
+    """
+    with Image.open(path) as img:
+        # Modes every mainstream browser decodes from PNG. Bilevel scans
+        # (CCITT G3/G4 → mode "1"), greyscale ("L"), palette ("P") and RGB/A
+        # pass through untouched; CMYK / 16-bit integer / Lab etc. flatten
+        # to RGB. Multi-frame TIFFs are out of masking scope (the masker
+        # rejects them); Image.save(PNG) naturally emits the first frame.
+        if img.mode not in ("1", "L", "P", "RGB", "RGBA"):
+            img = img.convert("RGB")
+        buffer = io.BytesIO()
+        img.save(buffer, format="PNG")
+        return buffer.getvalue()
 
 
 def _serialize_task_file(f: DocMaskingTaskFile) -> dict:
@@ -817,17 +851,21 @@ class DocMaskingTaskStopApi(Resource):
 
 @console_ns.route("/datasets/<uuid:dataset_id>/documents/local-file-download")
 class LocalFileDownloadApi(Resource):
-    """Stream a single local file (docx/doc/xlsx/xls/pdf/pptx) for preview.
+    """Stream a single local file (docx/doc/xlsx/xls/pdf/pptx/tif/tiff + web
+    images) for preview.
 
     Used by the doc-masking before/after comparison page to render both the
     original and the masked copy (Word via ``docx-preview``, Excel via
     Univer, PDF via react-pdf-highlighter). The path is validated against
     the configured browse roots and restricted to
-    ``.docx``/``.doc``/``.xlsx``/``.xls``/``.pdf``/``.pptx``. Legacy ``.doc``
-    files are converted to ``.docx`` and legacy ``.xls`` files to ``.xlsx``
-    on the fly before streaming, so the frontend only ever receives OOXML
-    bytes; ``.pptx`` files are converted to ``.pdf`` on the fly (slide N →
-    page N) so they reuse the PDF compare view.
+    ``.docx``/``.doc``/``.xlsx``/``.xls``/``.pdf``/``.pptx``/image formats.
+    Legacy ``.doc`` files are converted to ``.docx`` and legacy ``.xls``
+    files to ``.xlsx`` on the fly before streaming, so the frontend only
+    ever receives OOXML bytes; ``.pptx`` files are converted to ``.pdf`` on
+    the fly (slide N → page N) so they reuse the PDF compare view;
+    ``.tif``/``.tiff`` files are transcoded to ``.png`` on the fly because
+    Chromium/Firefox cannot decode TIFF in ``<img>``. All conversions are
+    preview-only — the on-disk files are never modified.
     """
 
     @console_ns.doc("download_local_file")
@@ -910,6 +948,57 @@ class LocalFileDownloadApi(Resource):
                 mimetype="application/pdf",
                 as_attachment=False,
                 download_name=download_name,
+            )
+
+        # .tif/.tiff are transcoded to PNG on the fly for preview only —
+        # Chromium/Firefox <img> has no TIFF decoder. Disk files (original
+        # and masked copy) stay .tif/.tiff; both windows of the compare view
+        # fetch through this endpoint, so this one branch covers them both.
+        if ext in ("tif", "tiff"):
+            try:
+                png_bytes = _convert_tiff_to_png_bytes(normalized)
+            except Exception as tiff_error:
+                raise DocConversionFailedError(str(tiff_error)) from tiff_error
+            download_name = os.path.splitext(file_name)[0] + ".png"
+            return send_file(
+                io.BytesIO(png_bytes),
+                mimetype="image/png",
+                as_attachment=False,
+                download_name=download_name,
+            )
+
+        # Standalone images are served as-is with their correct MIME type so
+        # the frontend <img> tag can render both the original and the burned
+        # masked copy (image-file-compare.tsx).
+        image_mimetypes = {
+            "jpg": "image/jpeg",
+            "jpeg": "image/jpeg",
+            "png": "image/png",
+            "bmp": "image/bmp",
+            "webp": "image/webp",
+        }
+        if ext in image_mimetypes:
+            return send_file(
+                normalized,
+                mimetype=image_mimetypes[ext],
+                as_attachment=False,
+                download_name=file_name,
+            )
+
+        # Plain-text files are decoded on the server (UTF-8/BOM/GB18030/…) and
+        # always re-served as UTF-8 so the browser-based compare view
+        # (txt-file-compare.tsx) can render both the original and the masked
+        # copy with identical offsets. The on-disk encoding is preserved by
+        # the masker; only the preview bytes are re-encoded.
+        if ext == "txt":
+            text, _codec = read_text_file(normalized)
+            # send_file appends "; charset=utf-8" itself for in-memory bytes;
+            # passing an explicit charset here would duplicate it.
+            return send_file(
+                io.BytesIO(text.encode("utf-8")),
+                mimetype="text/plain",
+                as_attachment=False,
+                download_name=file_name,
             )
 
         mimetype = (

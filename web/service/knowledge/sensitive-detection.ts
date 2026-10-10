@@ -119,6 +119,28 @@ export async function fetchLocalDocxArrayBuffer(
 }
 
 /**
+ * Fetch a server-local plain-text (.txt) file for preview/compare.
+ *
+ * Goes through the same `local-file-download` endpoint as the docx compare
+ * view; the backend decodes the source file (UTF-8/BOM/GBK/…) and always
+ * re-serves it as UTF-8, so `Response.text()` yields the decoded content for
+ * both the original file and its masked copy.
+ */
+export async function fetchLocalFileText(
+  datasetId: string,
+  path: string,
+  getAbortController?: (controller: AbortController) => void,
+): Promise<string> {
+  const search = new URLSearchParams({ path })
+  const res = await get<Response>(
+    `/datasets/${datasetId}/documents/local-file-download?${search.toString()}`,
+    {},
+    { needAllResponseContent: true, getAbortController },
+  )
+  return res.text()
+}
+
+/**
  * Stream batch sensitive-entity detection for server-local files.
  *
  * Implementation is byte-for-byte aligned with `batchDetectSaveStream`

@@ -1,8 +1,10 @@
 'use client'
 import { use } from 'react'
 import { useTranslation } from 'react-i18next'
+import ImageFileCompare from '@/app/components/datasets/doc-masking/components/image-file-compare'
 import MaskingFileCompare from '@/app/components/datasets/doc-masking/components/masking-file-compare'
 import PdfFileCompare from '@/app/components/datasets/doc-masking/components/pdf-file-compare'
+import TxtFileCompare from '@/app/components/datasets/doc-masking/components/txt-file-compare'
 import XlsxFileCompare from '@/app/components/datasets/doc-masking/components/xlsx-file-compare'
 import { useRouter, useSearchParams } from '@/next/navigation'
 
@@ -32,9 +34,10 @@ const DocMaskingPreviewPage = (props: IProps) => {
 
   // Dispatch by extension: xlsx files render in the Univer-based compare
   // view, pdf / pptx files in the react-pdf-highlighter-based view (pptx
-  // is converted to .pdf on the fly by the backend); everything else
-  // keeps the docx-preview pipeline.  The entry URL is unchanged
-  // (only ``?path=``), so all existing navigation keeps working.
+  // is converted to .pdf on the fly by the backend), txt files in the
+  // plain-text dual-pane view; everything else keeps the docx-preview
+  // pipeline.  The entry URL is unchanged (only ``?path=``), so all
+  // existing navigation keeps working.
   const extension = filePath.split('.').pop()?.toLowerCase() ?? ''
   if (extension === 'xlsx' || extension === 'xls') {
     return (
@@ -48,6 +51,24 @@ const DocMaskingPreviewPage = (props: IProps) => {
   if (extension === 'pdf' || extension === 'pptx') {
     return (
       <PdfFileCompare
+        datasetId={datasetId}
+        filePath={filePath}
+        onBack={handleBack}
+      />
+    )
+  }
+  if (['jpg', 'jpeg', 'png', 'bmp', 'webp', 'tif', 'tiff'].includes(extension)) {
+    return (
+      <ImageFileCompare
+        datasetId={datasetId}
+        filePath={filePath}
+        onBack={handleBack}
+      />
+    )
+  }
+  if (extension === 'txt') {
+    return (
+      <TxtFileCompare
         datasetId={datasetId}
         filePath={filePath}
         onBack={handleBack}

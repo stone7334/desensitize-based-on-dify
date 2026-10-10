@@ -1,3 +1,5 @@
+import type { Root } from 'react-dom/client'
+import { createRoot } from 'react-dom/client'
 import { PdfHighlighter, PdfLoader } from 'react-pdf-highlighter'
 import 'react-pdf-highlighter/dist/style.css'
 
@@ -40,6 +42,21 @@ import 'react-pdf-highlighter/dist/style.css'
 //   drive the normal render path.
 // - componentDidMount/componentWillUnmount are wrapped only to maintain the
 //   mounted flag for the wait loop; their original behaviour is preserved.
+// - renderHighlightLayers() is rewritten (NOT delegated to the library's
+//   original) to fix "createRoot() on a container that has already been
+//   passed to createRoot() before" under React 18+. The library caches each
+//   page's React root in `this.highlightRoots[pageNumber]` and only rebuilds
+//   it when `container.isConnected` is false. That signal is racy: during
+//   pdfjs page resets / buffer evictions / re-renders the textLayer div is
+//   briefly detached and reattached, so `isConnected` can read false while
+//   `findOrCreateContainerLayer` (querySelector) still returns the SAME div
+//   — which already has a React root attached. Calling createRoot on it a
+//   second time triggers the warning and leaks the first root.
+//   Fix: treat the highlight-layer DOM node itself as the single source of
+//   truth and stash the React root on it via a Symbol property. Whatever div
+//   `findOrCreateHighlightLayer` returns, we either reuse the root already
+//   attached to that div or createRoot exactly once. No `isConnected`
+//   signal, no race, no duplicate createRoot.
 // Standalone structural shape: renderHighlightLayers is `private` in the
 // package's declarations, so intersecting with the prototype type collapses
 // keyof to never. Only members touched by the patch are listed.
@@ -48,14 +65,22 @@ type PatchedPdfHighlighter = {
   componentDidMount: () => void
   componentWillUnmount: () => void
   renderHighlightLayers: () => void
+  findOrCreateHighlightLayer: (page: number) => HTMLDivElement | null
+  renderHighlightLayer: (root: Root, pageNumber: number) => void
   viewer?: unknown
   props: { pdfDocument?: unknown }
   containerNodeRef?: { current: HTMLDivElement | null }
+  highlightRoots?: Record<number, { reactRoot: Root, container: HTMLDivElement }>
   __rphInitDoc?: unknown
   __rphInitPromise?: Promise<void>
   __rphInitPatched?: boolean
   __rphMounted?: boolean
 }
+
+// Stable, module-global cache key for the React root attached to each
+// highlight-layer div. Symbol.for keeps it identical across module reloads
+// (HMR) so a root created before a Fast Refresh is still retrievable after.
+const HIGHLIGHT_ROOT_KEY = Symbol.for('rph.highlightRoot')
 
 const REMOUNT_WAIT_TIMEOUT_MS = 5000
 const REMOUNT_POLL_INTERVAL_MS = 50
@@ -87,7 +112,6 @@ if (!pdfHighlighterProto.__rphInitPatched) {
   const originalInit = pdfHighlighterProto.init
   const originalComponentDidMount = pdfHighlighterProto.componentDidMount
   const originalComponentWillUnmount = pdfHighlighterProto.componentWillUnmount
-  const originalRenderHighlightLayers = pdfHighlighterProto.renderHighlightLayers
 
   pdfHighlighterProto.componentDidMount = function patchedComponentDidMount(this: PatchedPdfHighlighter) {
     this.__rphMounted = true
@@ -108,7 +132,23 @@ if (!pdfHighlighterProto.__rphInitPatched) {
     // pagesinit / the next highlights prop update).
     if (!this.viewer)
       return
-    return originalRenderHighlightLayers.call(this)
+
+    const pdfDocument = this.props?.pdfDocument as { numPages?: number } | undefined
+    const numPages = pdfDocument?.numPages ?? 0
+    for (let pageNumber = 1; pageNumber <= numPages; pageNumber++) {
+      const layer = this.findOrCreateHighlightLayer(pageNumber)
+      if (!layer)
+        continue
+      // Reuse the React root already attached to this exact DOM node. A new
+      // div (e.g. after pdfjs rebuilt the textLayer) has no root yet, so we
+      // create one — exactly once per div, never twice.
+      let root = (layer as unknown as { [HIGHLIGHT_ROOT_KEY]?: Root })[HIGHLIGHT_ROOT_KEY]
+      if (!root) {
+        root = createRoot(layer)
+        ;(layer as unknown as { [HIGHLIGHT_ROOT_KEY]?: Root })[HIGHLIGHT_ROOT_KEY] = root
+      }
+      this.renderHighlightLayer(root, pageNumber)
+    }
   }
 
   pdfHighlighterProto.init = async function patchedInit(this: PatchedPdfHighlighter): Promise<void> {

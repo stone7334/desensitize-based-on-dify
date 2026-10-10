@@ -24,6 +24,13 @@ const EXT_TO_FILE_TYPE: Record<string, FileAppearanceTypeEnum> = {
   xls: FileAppearanceTypeEnum.excel,
   csv: FileAppearanceTypeEnum.excel,
   pptx: FileAppearanceTypeEnum.ppt,
+  jpg: FileAppearanceTypeEnum.image,
+  jpeg: FileAppearanceTypeEnum.image,
+  png: FileAppearanceTypeEnum.image,
+  bmp: FileAppearanceTypeEnum.image,
+  webp: FileAppearanceTypeEnum.image,
+  tif: FileAppearanceTypeEnum.image,
+  tiff: FileAppearanceTypeEnum.image,
 }
 
 function formatFileSize(bytes: number): string {
@@ -162,7 +169,8 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   // the fly by the backend download endpoint.
   const isPreviewable = (file: LocalFileInfo) => {
     const ext = file.extension?.toLowerCase()
-    return ext === 'docx' || ext === 'doc' || ext === 'xlsx' || ext === 'xls' || ext === 'pdf' || ext === 'pptx'
+    return ext === 'docx' || ext === 'doc' || ext === 'xlsx' || ext === 'xls' || ext === 'pdf' || ext === 'pptx' || ext === 'txt'
+      || ext === 'jpg' || ext === 'jpeg' || ext === 'png' || ext === 'bmp' || ext === 'webp' || ext === 'tif' || ext === 'tiff'
   }
 
   const renderStatus = (file: LocalFileInfo) => {
