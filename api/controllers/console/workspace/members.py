@@ -33,6 +33,7 @@ from libs.helper import extract_remote_ip
 from libs.login import current_account_with_tenant, login_required
 from models.account import Account, TenantAccountJoin, TenantAccountRole
 from services.account_service import AccountService, RegisterService, TenantService
+from services.custom_role_service import CustomRoleService
 from services.errors.account import AccountAlreadyInTenantError
 from services.feature_service import FeatureService
 
@@ -41,10 +42,18 @@ class MemberInvitePayload(BaseModel):
     emails: list[str] = Field(default_factory=list)
     role: TenantAccountRole
     language: str | None = None
+    custom_role_id: str | None = None
+    password: str | None = None
 
 
 class MemberRoleUpdatePayload(BaseModel):
     role: str
+    custom_role_id: str | None = None
+
+
+class MemberUpdateProfilePayload(BaseModel):
+    name: str | None = None
+    password: str | None = None
 
 
 class OwnerTransferEmailPayload(BaseModel):
@@ -67,6 +76,7 @@ register_schema_models(
     AccountWithRoleList,
     MemberInvitePayload,
     MemberRoleUpdatePayload,
+    MemberUpdateProfilePayload,
     OwnerTransferEmailPayload,
     OwnerTransferCheckPayload,
     OwnerTransferPayload,
@@ -170,6 +180,15 @@ class MemberInviteEmailApi(Resource):
         if not _is_role_enabled(invitee_role, inviter.current_tenant.id):
             return {"code": "invalid-role", "message": "Invalid role"}, 400
 
+        # Layered custom role: derive the bottom built-in role so existing
+        # capability checks keep working; menus come from the custom role.
+        custom_role_id: str | None = args.custom_role_id
+        if custom_role_id:
+            custom_role = CustomRoleService.get_custom_role(inviter.current_tenant.id, custom_role_id)
+            if custom_role is None:
+                return {"code": "invalid-role", "message": "Invalid custom role"}, 400
+            invitee_role = CustomRoleService.resolve_bottom_role(custom_role.menus)
+
         # Check workspace permission for member invitations
         from libs.workspace_permission import check_workspace_member_invite_permission
 
@@ -184,6 +203,7 @@ class MemberInviteEmailApi(Resource):
             _check_member_invite_limits(tenant_id, new_member_count)
 
             for invitee_email in invitee_emails:
+                invited = False
                 try:
                     if not inviter.current_tenant:
                         raise ValueError("No current tenant")
@@ -193,21 +213,48 @@ class MemberInviteEmailApi(Resource):
                         language=interface_language,
                         role=invitee_role,
                         inviter=inviter,
+                        password=args.password,
                     )
                     encoded_invitee_email = parse.quote(invitee_email)
-                    invitation_results.append(
-                        {
-                            "status": "success",
-                            "email": invitee_email,
-                            "url": f"{console_web_url}/activate?email={encoded_invitee_email}&token={token}",
-                        }
-                    )
+                    if token:
+                        invitation_results.append(
+                            {
+                                "status": "success",
+                                "email": invitee_email,
+                                "url": f"{console_web_url}/activate?email={encoded_invitee_email}&token={token}",
+                            }
+                        )
+                    else:
+                        invitation_results.append(
+                            {
+                                "status": "success",
+                                "email": invitee_email,
+                                "url": f"{console_web_url}/signin",
+                            }
+                        )
+                    invited = True
                 except AccountAlreadyInTenantError:
                     invitation_results.append(
                         {"status": "success", "email": invitee_email, "url": f"{console_web_url}/signin"}
                     )
+                    invited = True
                 except Exception as e:
                     invitation_results.append({"status": "failed", "email": invitee_email, "message": str(e)})
+
+                if invited and custom_role_id:
+                    account = AccountService.get_account_by_email_with_case_fallback(invitee_email)
+                    if account:
+                        try:
+                            CustomRoleService.assign_to_member(tenant_id, account.id, custom_role_id)
+                        except Exception as e:
+                            # Update the existing success entry instead of
+                            # appending a duplicate so the frontend count
+                            # stays correct.
+                            for r in invitation_results:
+                                if r.get("email") == invitee_email and r.get("status") == "success":
+                                    r["status"] = "failed"
+                                    r["message"] = f"custom role assignment failed: {e}"
+                                    break
 
         return {
             "result": "success",
@@ -272,9 +319,31 @@ class MemberUpdateRoleApi(Resource):
         if not member:
             abort(404)
 
+        # Layered custom role assignment: permission rules are the same as a
+        # plain role update (admins cannot touch owners, cannot operate self).
+        if args.custom_role_id:
+            try:
+                assert current_user.current_tenant is not None, "No current tenant"
+                TenantService.check_member_permission(current_user.current_tenant, current_user, member, "update")
+                CustomRoleService.assign_to_member(current_user.current_tenant.id, str(member_id), args.custom_role_id)
+            except ValueError as e:
+                return {"code": "invalid-params", "message": str(e)}, 400
+            except services.errors.account.CannotOperateSelfError as e:
+                return {"code": "cannot-operate-self", "message": str(e)}, 400
+            except services.errors.account.NoPermissionError as e:
+                return {"code": "forbidden", "message": str(e)}, 403
+            except services.errors.account.MemberNotInTenantError as e:
+                return {"code": "member-not-found", "message": str(e)}, 404
+            except Exception as e:
+                raise ValueError(str(e))
+
+            return {"result": "success"}
+
         try:
             assert member is not None, "Member not found"
             TenantService.update_member_role(current_user.current_tenant, member, new_role, current_user)
+            # A plain role assignment drops the custom-role layer.
+            CustomRoleService.clear_member_custom_role(current_user.current_tenant.id, str(member_id))
         except services.errors.account.CannotOperateSelfError as e:
             return {"code": "cannot-operate-self", "message": str(e)}, 400
         except services.errors.account.NoPermissionError as e:
@@ -285,6 +354,46 @@ class MemberUpdateRoleApi(Resource):
             return {"code": "role-already-assigned", "message": str(e)}, 400
         except Exception as e:
             raise ValueError(str(e))
+
+        return {"result": "success"}
+
+
+@console_ns.route("/workspaces/current/members/<uuid:member_id>/profile")
+class MemberUpdateProfileApi(Resource):
+    """Admin updates a member's name and/or resets their password."""
+
+    @console_ns.expect(console_ns.models[MemberUpdateProfilePayload.__name__])
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def put(self, member_id: UUID):
+        payload = console_ns.payload or {}
+        args = MemberUpdateProfilePayload.model_validate(payload)
+        if not args.name and not args.password:
+            return {"code": "nothing-to-update", "message": "Name or password is required"}, 400
+
+        current_user, _ = current_account_with_tenant()
+        if not current_user.current_tenant:
+            raise ValueError("No current tenant")
+        member = db.session.get(Account, str(member_id))
+        if not member:
+            abort(404)
+
+        try:
+            assert current_user.current_tenant is not None, "No current tenant"
+            TenantService.check_member_permission(current_user.current_tenant, current_user, member, "update")
+            if args.name:
+                AccountService.admin_update_member_name(member, args.name)
+            if args.password:
+                AccountService.admin_reset_member_password(member, args.password)
+        except services.errors.account.CannotOperateSelfError as e:
+            return {"code": "cannot-operate-self", "message": str(e)}, 400
+        except services.errors.account.NoPermissionError as e:
+            return {"code": "forbidden", "message": str(e)}, 403
+        except services.errors.account.MemberNotInTenantError as e:
+            return {"code": "member-not-found", "message": str(e)}, 404
+        except ValueError as e:
+            return {"code": "invalid-name-or-password", "message": str(e)}, 400
 
         return {"result": "success"}
 

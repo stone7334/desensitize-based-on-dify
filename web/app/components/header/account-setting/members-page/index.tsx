@@ -1,8 +1,7 @@
 'use client'
-import type { InvitationResult, Member } from '@/models/common'
+import type { Member } from '@/models/common'
 import { Avatar } from '@langgenius/dify-ui/avatar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/tooltip'
-import { useSuspenseQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NUM_INFINITE } from '@/app/components/billing/config'
@@ -13,15 +12,13 @@ import { useLocale } from '@/context/i18n'
 import { useProviderContext } from '@/context/provider-context'
 import { useFormatTimeFromNow } from '@/hooks/use-format-time-from-now'
 import { LanguagesSupported } from '@/i18n-config/language'
-import { systemFeaturesQueryOptions } from '@/service/system-features'
 import { useMembers } from '@/service/use-common'
+import { useCustomRoles } from '@/service/use-custom-roles'
+import EditMemberModal from './edit-member-modal'
 import EditWorkspaceModal from './edit-workspace-modal'
 import InviteButton from './invite-button'
 import InviteModal from './invite-modal'
-import InvitedModal from './invited-modal'
 import Operation from './operation'
-import TransferOwnership from './operation/transfer-ownership'
-import TransferOwnershipModal from './transfer-ownership-modal'
 
 const MembersPage = () => {
   const { t } = useTranslation()
@@ -36,22 +33,28 @@ const MembersPage = () => {
 
   const { userProfile, currentWorkspace, isCurrentWorkspaceOwner, isCurrentWorkspaceManager } = useAppContext()
   const { data, refetch } = useMembers()
-  const { data: systemFeatures } = useSuspenseQuery(systemFeaturesQueryOptions())
+  const { data: customRolesData } = useCustomRoles()
   const { formatTimeFromNow } = useFormatTimeFromNow()
   const [inviteModalVisible, setInviteModalVisible] = useState(false)
-  const [invitationResults, setInvitationResults] = useState<InvitationResult[]>([])
-  const [invitedModalVisible, setInvitedModalVisible] = useState(false)
   const accounts = data?.accounts || []
-  const { plan, enableBilling, isAllowTransferWorkspace } = useProviderContext()
+  const { plan, enableBilling } = useProviderContext()
   const isNotUnlimitedMemberPlan = enableBilling && plan.type !== Plan.team && plan.type !== Plan.enterprise
   const isMemberFull = enableBilling && isNotUnlimitedMemberPlan && accounts.length >= plan.total.teamMembers
   const [editWorkspaceModalVisible, setEditWorkspaceModalVisible] = useState(false)
-  const [showTransferOwnershipModal, setShowTransferOwnershipModal] = useState(false)
+  const [editPwdMember, setEditPwdMember] = useState<Member | null>(null)
   const canOperateMember = (account: Member) => {
     if (isCurrentWorkspaceOwner)
       return account.role !== 'owner'
 
     return currentWorkspace.role === 'admin' && account.role !== 'owner' && account.email !== userProfile.email
+  }
+  const getMemberRoleLabel = (account: Member) => {
+    if (account.custom_role_id) {
+      const customName = customRolesData?.data?.find(role => role.id === account.custom_role_id)?.name
+      if (customName)
+        return customName
+    }
+    return RoleMap[account.role] || RoleMap.normal
   }
 
   return (
@@ -137,7 +140,18 @@ const MembersPage = () => {
                     <Avatar avatar={account.avatar_url} size="sm" className="mr-2" name={account.name} />
                     <div className="">
                       <div className="system-sm-medium text-text-secondary">
-                        {account.name}
+                        {canOperateMember(account) && account.role !== 'owner' && userProfile.email !== account.email
+                          ? (
+                              <button
+                                type="button"
+                                title={t('members.editMember', { ns: 'common' })}
+                                className="cursor-pointer hover:underline"
+                                onClick={() => setEditPwdMember(account)}
+                              >
+                                {account.name}
+                              </button>
+                            )
+                          : account.name}
                         {account.status === 'pending' && <span className="ml-1 system-xs-medium text-text-warning">{t('members.pending', { ns: 'common' })}</span>}
                         {userProfile.email === account.email && <span className="system-xs-regular text-text-tertiary">{t('members.you', { ns: 'common' })}</span>}
                       </div>
@@ -146,17 +160,14 @@ const MembersPage = () => {
                   </div>
                   <div className="flex w-[104px] shrink-0 items-center py-2 system-sm-regular text-text-secondary">{formatTimeFromNow(Number((account.last_active_at || account.created_at)) * 1000)}</div>
                   <div className="flex w-[96px] shrink-0 items-center">
-                    {isCurrentWorkspaceOwner && account.role === 'owner' && isAllowTransferWorkspace && (
-                      <TransferOwnership onOperate={() => setShowTransferOwnershipModal(true)}></TransferOwnership>
-                    )}
-                    {isCurrentWorkspaceOwner && account.role === 'owner' && !isAllowTransferWorkspace && (
+                    {account.role === 'owner' && (
                       <div className="px-3 system-sm-regular text-text-secondary">{RoleMap[account.role] || RoleMap.normal}</div>
                     )}
                     {account.role !== 'owner' && canOperateMember(account) && (
                       <Operation member={account} operatorRole={currentWorkspace.role} onOperate={refetch} />
                     )}
                     {account.role !== 'owner' && !canOperateMember(account) && (
-                      <div className="px-3 system-sm-regular text-text-secondary">{RoleMap[account.role] || RoleMap.normal}</div>
+                      <div className="px-3 system-sm-regular text-text-secondary">{getMemberRoleLabel(account)}</div>
                     )}
                   </div>
                 </div>
@@ -168,21 +179,10 @@ const MembersPage = () => {
       {
         inviteModalVisible && (
           <InviteModal
-            isEmailSetup={systemFeatures.is_email_setup}
             onCancel={() => setInviteModalVisible(false)}
-            onSend={(invitationResults) => {
-              setInvitedModalVisible(true)
-              setInvitationResults(invitationResults)
-              refetch()
-            }}
-          />
-        )
-      }
-      {
-        invitedModalVisible && (
-          <InvitedModal
-            invitationResults={invitationResults}
-            onCancel={() => setInvitedModalVisible(false)}
+            // New members are created with a password directly and can sign in
+            // immediately, so no "invitation sent" confirmation popup is shown.
+            onSend={() => refetch()}
           />
         )
       }
@@ -193,12 +193,15 @@ const MembersPage = () => {
           />
         )
       }
-      {showTransferOwnershipModal && (
-        <TransferOwnershipModal
-          show={showTransferOwnershipModal}
-          onClose={() => setShowTransferOwnershipModal(false)}
-        />
-      )}
+      {
+        editPwdMember && (
+          <EditMemberModal
+            member={editPwdMember}
+            onCancel={() => setEditPwdMember(null)}
+            onSaved={() => setEditPwdMember(null)}
+          />
+        )
+      }
     </>
   )
 }

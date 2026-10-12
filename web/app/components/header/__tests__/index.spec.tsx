@@ -8,10 +8,6 @@ function createMockComponent(testId: string) {
   return () => <div data-testid={testId} />
 }
 
-vi.mock('@/app/components/header/account-dropdown/workplace-selector', () => ({
-  default: createMockComponent('workplace-selector'),
-}))
-
 vi.mock('@/app/components/header/account-dropdown', () => ({
   default: createMockComponent('account-dropdown'),
 }))
@@ -20,12 +16,20 @@ vi.mock('@/app/components/header/app-nav', () => ({
   default: createMockComponent('app-nav'),
 }))
 
+vi.mock('@/app/components/header/dataset-dashboard-nav', () => ({
+  default: createMockComponent('dataset-dashboard-nav'),
+}))
+
 vi.mock('@/app/components/header/dataset-nav', () => ({
   default: createMockComponent('dataset-nav'),
 }))
 
 vi.mock('@/app/components/header/env-nav', () => ({
   default: createMockComponent('env-nav'),
+}))
+
+vi.mock('@/app/components/header/file-masking-nav', () => ({
+  default: createMockComponent('file-masking-nav'),
 }))
 
 vi.mock('@/app/components/header/explore-nav', () => ({
@@ -44,22 +48,22 @@ vi.mock('@/app/components/header/tools-nav', () => ({
   default: createMockComponent('tools-nav'),
 }))
 
+vi.mock('@/app/components/header/upload-detection-nav', () => ({
+  default: createMockComponent('upload-detection-nav'),
+}))
+
 vi.mock('@/app/components/header/plan-badge', () => ({
   PlanBadge: ({ onClick, plan }: { onClick?: () => void, plan?: string }) => (
     <button data-testid="plan-badge" onClick={onClick} data-plan={plan} />
   ),
 }))
 
-vi.mock('@/context/workspace-context-provider', () => ({
-  WorkspaceProvider: ({ children }: { children?: React.ReactNode }) => children,
-}))
-
 vi.mock('@/next/link', () => ({
   default: ({ children, href, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { href?: string }) => <a href={href} {...props}>{children}</a>,
 }))
 
-let mockIsWorkspaceEditor = false
-let mockIsDatasetOperator = false
+let mockAccessibleMenus: string[] = []
+const allAccessibleMenus = ['explore', 'apps', 'tools', 'dataset_dashboard', 'datasets', 'upload_detection', 'file_masking', 'plugins']
 let mockMedia = 'desktop'
 let mockEnableBilling = false
 let mockPlanType = 'sandbox'
@@ -71,8 +75,7 @@ const mockSetShowAccountSettingModal = vi.fn()
 
 vi.mock('@/context/app-context', () => ({
   useAppContext: () => ({
-    isCurrentWorkspaceEditor: mockIsWorkspaceEditor,
-    isCurrentWorkspaceDatasetOperator: mockIsDatasetOperator,
+    accessibleMenus: mockAccessibleMenus,
   }),
 }))
 
@@ -109,8 +112,7 @@ const renderHeader = (ui: ReactElement = <Header />) =>
 describe('Header', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockIsWorkspaceEditor = false
-    mockIsDatasetOperator = false
+    mockAccessibleMenus = [...allAccessibleMenus]
     mockMedia = 'desktop'
     mockEnableBilling = false
     mockPlanType = 'sandbox'
@@ -125,7 +127,7 @@ describe('Header', () => {
     expect(screen.getByRole('link', { name: 'Dify' })).toHaveAttribute('href', '/apps')
     expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
     expect(screen.queryByRole('img', { name: /dify logo/i })).not.toBeInTheDocument()
-    expect(screen.getByTestId('workplace-selector')).toBeInTheDocument()
+    expect(screen.queryByTestId('workplace-selector')).not.toBeInTheDocument()
     expect(screen.getByTestId('app-nav')).toBeInTheDocument()
     expect(screen.getByTestId('account-dropdown')).toBeInTheDocument()
   })
@@ -142,12 +144,13 @@ describe('Header', () => {
     expect(screen.getByTestId('plan-badge')).toBeInTheDocument()
   })
 
-  it('should hide explore nav when user is dataset operator', () => {
-    mockIsDatasetOperator = true
+  it('should only render nav items included in accessible menus', () => {
+    mockAccessibleMenus = ['datasets', 'upload_detection']
     renderHeader()
 
     expect(screen.queryByTestId('explore-nav')).not.toBeInTheDocument()
     expect(screen.getByTestId('dataset-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('upload-detection-nav')).toBeInTheDocument()
   })
 
   it('should call pricing modal for free plan, settings modal for paid plan', () => {
@@ -205,29 +208,9 @@ describe('Header', () => {
     expect(screen.getByRole('link', { name: 'Dify' })).toHaveAttribute('href', '/apps')
   })
 
-  it('should show dataset nav for editor who is not dataset operator', () => {
-    mockIsWorkspaceEditor = true
-    mockIsDatasetOperator = false
-
-    renderHeader()
-
-    expect(screen.getByTestId('dataset-nav')).toBeInTheDocument()
-    expect(screen.getByTestId('explore-nav')).toBeInTheDocument()
-    expect(screen.getByTestId('app-nav')).toBeInTheDocument()
-  })
-
-  it('should hide dataset nav when neither editor nor dataset operator', () => {
-    mockIsWorkspaceEditor = false
-    mockIsDatasetOperator = false
-
-    renderHeader()
-
-    expect(screen.queryByTestId('dataset-nav')).not.toBeInTheDocument()
-  })
-
-  it('should render mobile layout with dataset operator nav restrictions', () => {
+  it('should render mobile layout with only accessible menus', () => {
     mockMedia = 'mobile'
-    mockIsDatasetOperator = true
+    mockAccessibleMenus = ['datasets']
 
     renderHeader()
 

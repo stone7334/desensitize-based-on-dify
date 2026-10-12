@@ -7,13 +7,16 @@ import { useProviderContext } from '@/context/provider-context'
 import RoleSelector from '../role-selector'
 
 vi.mock('@/context/provider-context')
+vi.mock('@/service/use-custom-roles', () => ({
+  useCustomRoles: () => ({ data: undefined }),
+}))
 
 type WrapperProps = {
   initialRole?: 'normal' | 'editor' | 'admin' | 'dataset_operator'
 }
 
 const RoleSelectorWrapper = ({ initialRole = 'normal' }: WrapperProps) => {
-  const [role, setRole] = useState<'normal' | 'editor' | 'admin' | 'dataset_operator'>(initialRole)
+  const [role, setRole] = useState<string>(initialRole)
   return <RoleSelector value={role} onChange={setRole} />
 }
 

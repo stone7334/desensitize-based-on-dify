@@ -306,6 +306,44 @@ class AccountService:
         return account
 
     @staticmethod
+    def admin_reset_member_password(account: Account, new_password: str) -> Account:
+        """Reset a member's password directly (admin operation, no old password needed)."""
+        valid_password(new_password)
+
+        # generate password salt
+        salt = secrets.token_bytes(16)
+        base64_salt = base64.b64encode(salt).decode()
+
+        # encrypt password with salt
+        password_hashed = hash_password(new_password, salt)
+        base64_password_hashed = base64.b64encode(password_hashed).decode()
+        account.password = base64_password_hashed
+        account.password_salt = base64_salt
+        db.session.add(account)
+        db.session.commit()
+
+        # Invalidate the member's existing session so they must re-login
+        # with the new password (revokes the refresh token; the old JWT
+        # access token expires naturally).
+        AccountService.logout(account=account)
+        logger.info("Admin reset password for account %s", account.id)
+
+        return account
+
+    @staticmethod
+    def admin_update_member_name(account: Account, name: str) -> Account:
+        """Update a member's display name (admin operation)."""
+        name = name.strip()
+        if not name:
+            raise ValueError("Name is required")
+
+        account.name = name
+        db.session.add(account)
+        db.session.commit()
+        logger.info("Admin updated name for account %s", account.id)
+        return account
+
+    @staticmethod
     def create_account(
         email: str,
         name: str,
@@ -1421,7 +1459,7 @@ class TenantService:
     def get_tenant_members(tenant: Tenant) -> list[Account]:
         """Get tenant members"""
         stmt = (
-            select(Account, TenantAccountJoin.role)
+            select(Account, TenantAccountJoin.role, TenantAccountJoin.custom_role_id)
             .select_from(Account)
             .join(TenantAccountJoin, Account.id == TenantAccountJoin.account_id)
             .where(TenantAccountJoin.tenant_id == tenant.id)
@@ -1430,8 +1468,9 @@ class TenantService:
         # Initialize an empty list to store the updated accounts
         updated_accounts = []
 
-        for account, role in db.session.execute(stmt):
+        for account, role, custom_role_id in db.session.execute(stmt):
             account.role = role
+            account.custom_role_id = custom_role_id
             updated_accounts.append(account)
 
         return updated_accounts
@@ -1751,7 +1790,8 @@ class RegisterService:
 
     @classmethod
     def invite_new_member(
-        cls, tenant: Tenant, email: str, language: str | None, role: str = "normal", inviter: Account | None = None
+        cls, tenant: Tenant, email: str, language: str | None, role: str = "normal", inviter: Account | None = None,
+        password: str | None = None,
     ) -> str:
         if not inviter:
             raise ValueError("Inviter is required")
@@ -1770,13 +1810,27 @@ class RegisterService:
             TenantService.check_member_permission(tenant, inviter, None, "add")
             name = normalized_email.split("@")[0]
 
-            account = cls.register(
-                email=normalized_email,
-                name=name,
-                language=language,
-                status=AccountStatus.PENDING,
-                is_setup=True,
-            )
+            # When a password is provided, create the account as ACTIVE with
+            # the password already set — no email activation needed.
+            if password:
+                valid_password(password)
+                account = cls.register(
+                    email=normalized_email,
+                    name=name,
+                    language=language,
+                    password=password,
+                    status=AccountStatus.ACTIVE,
+                    is_setup=True,
+                    create_workspace_required=False,
+                )
+            else:
+                account = cls.register(
+                    email=normalized_email,
+                    name=name,
+                    language=language,
+                    status=AccountStatus.PENDING,
+                    is_setup=True,
+                )
             # Create new tenant member for invited tenant
             TenantService.create_tenant_member(tenant, account, role)
             TenantService.switch_tenant(account, tenant.id)
@@ -1795,19 +1849,24 @@ class RegisterService:
             if account.status != AccountStatus.PENDING:
                 raise AccountAlreadyInTenantError("Account already in tenant.")
 
-        token = cls.generate_invite_token(tenant, account)
-        language = account.interface_language or "en-US"
+        # Skip invitation email when the account was created with a password
+        # directly — the member can log in immediately.
+        if not password:
+            token = cls.generate_invite_token(tenant, account)
+            language = account.interface_language or "en-US"
 
-        # send email
-        send_invite_member_mail_task.delay(
-            language=language,
-            to=account.email,
-            token=token,
-            inviter_name=inviter.name if inviter else "Dify",
-            workspace_name=tenant.name,
-        )
+            # send email
+            send_invite_member_mail_task.delay(
+                language=language,
+                to=account.email,
+                token=token,
+                inviter_name=inviter.name if inviter else "Dify",
+                workspace_name=tenant.name,
+            )
 
-        return token
+            return token
+
+        return ""
 
     @classmethod
     def generate_invite_token(cls, tenant: Tenant, account: Account) -> str:

@@ -6,6 +6,7 @@ from enums.cloud_plan import CloudPlan
 from extensions.ext_database import db
 from models.account import Tenant, TenantAccountJoin, TenantAccountRole
 from services.account_service import TenantService
+from services.custom_role_service import CustomRoleService
 from services.feature_service import FeatureService
 
 
@@ -32,6 +33,12 @@ class WorkspaceService:
         )
         assert tenant_account_join is not None, "TenantAccountJoin not found"
         tenant_info["role"] = tenant_account_join.role
+        tenant_info["custom_role_id"] = tenant_account_join.custom_role_id
+        tenant_info["accessible_menus"] = CustomRoleService.get_accessible_menus(
+            tenant.id,
+            TenantAccountRole(tenant_account_join.role),
+            tenant_account_join.custom_role_id,
+        )
 
         feature = FeatureService.get_features(tenant.id, exclude_vector_space=True)
         can_replace_logo = feature.can_replace_logo

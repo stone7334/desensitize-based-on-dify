@@ -41,7 +41,6 @@ export type ProviderContextState = {
     }
   }
   refreshLicenseLimit: () => void
-  isAllowTransferWorkspace: boolean
   isAllowPublishAsCustomKnowledgePipelineTemplate: boolean
   humanInputEmailDeliveryEnabled: boolean
 }
@@ -75,7 +74,6 @@ export const baseProviderContextValue: ProviderContextState = {
     },
   },
   refreshLicenseLimit: noop,
-  isAllowTransferWorkspace: false,
   isAllowPublishAsCustomKnowledgePipelineTemplate: false,
   humanInputEmailDeliveryEnabled: false,
 }

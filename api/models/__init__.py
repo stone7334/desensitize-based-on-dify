@@ -28,6 +28,7 @@ from .comment import (
     WorkflowCommentMention,
     WorkflowCommentReply,
 )
+from .custom_role import CustomRole
 from .dataset import (
     AppDatasetJoin,
     Dataset,
@@ -172,6 +173,7 @@ __all__ = [
     "Conversation",
     "ConversationVariable",
     "CreatorUserRole",
+    "CustomRole",
     "DataSourceApiKeyAuthBinding",
     "DataSourceOauthBinding",
     "Dataset",

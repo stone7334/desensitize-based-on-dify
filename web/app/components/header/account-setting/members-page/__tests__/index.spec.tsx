@@ -43,31 +43,12 @@ vi.mock('../invite-modal', () => ({
     </div>
   ),
 }))
-vi.mock('../invited-modal', () => ({
-  default: ({ onCancel }: { onCancel: () => void }) => (
-    <div>
-      <div>Invited Modal</div>
-      <button onClick={onCancel}>Close Invited Modal</button>
-    </div>
-  ),
-}))
 vi.mock('../operation', () => ({
   default: ({ member }: { member: Member }) => (
     <div>
       Member Operation
       {' '}
       {member.role}
-    </div>
-  ),
-}))
-vi.mock('../operation/transfer-ownership', () => ({
-  default: ({ onOperate }: { onOperate: () => void }) => <button onClick={onOperate}>Transfer ownership</button>,
-}))
-vi.mock('../transfer-ownership-modal', () => ({
-  default: ({ onClose }: { onClose: () => void }) => (
-    <div>
-      <div>Transfer Ownership Modal</div>
-      <button onClick={onClose}>Close Transfer Modal</button>
     </div>
   ),
 }))
@@ -123,7 +104,6 @@ describe('MembersPage', () => {
 
     vi.mocked(useProviderContext).mockReturnValue(createMockProviderContextValue({
       enableBilling: false,
-      isAllowTransferWorkspace: true,
     }))
 
     vi.mocked(useFormatTimeFromNow).mockReturnValue({
@@ -151,7 +131,7 @@ describe('MembersPage', () => {
     expect(screen.queryByText('Invite Modal')).not.toBeInTheDocument()
   })
 
-  it('should open invited modal after invite results are sent', async () => {
+  it('should not show invited modal after invite results are sent', async () => {
     const user = userEvent.setup()
 
     renderMembersPage()
@@ -159,28 +139,13 @@ describe('MembersPage', () => {
     await user.click(screen.getByRole('button', { name: /invite/i }))
     await user.click(screen.getByRole('button', { name: 'Send Invite Results' }))
 
-    expect(screen.getByText('Invited Modal'))!.toBeInTheDocument()
-    expect(mockRefetch).toHaveBeenCalled()
-
-    await user.click(screen.getByRole('button', { name: 'Close Invited Modal' }))
+    // New members sign in with the preset password directly, so the
+    // "invitation sent" confirmation popup is no longer shown.
     expect(screen.queryByText('Invited Modal')).not.toBeInTheDocument()
+    expect(mockRefetch).toHaveBeenCalled()
   })
 
-  it('should open transfer ownership modal when transfer action is used', async () => {
-    const user = userEvent.setup()
-
-    renderMembersPage()
-
-    await user.click(screen.getByRole('button', { name: /transfer ownership/i }))
-    expect(screen.getByText('Transfer Ownership Modal'))!.toBeInTheDocument()
-  })
-
-  it('should show non-interactive owner role when transfer ownership is not allowed', () => {
-    vi.mocked(useProviderContext).mockReturnValue(createMockProviderContextValue({
-      enableBilling: false,
-      isAllowTransferWorkspace: false,
-    }))
-
+  it('should show non-interactive owner role', () => {
     renderMembersPage()
 
     expect(screen.getByText('common.members.owner'))!.toBeInTheDocument()
@@ -198,7 +163,6 @@ describe('MembersPage', () => {
     renderMembersPage()
 
     expect(screen.queryByRole('button', { name: /invite/i })).not.toBeInTheDocument()
-    expect(screen.queryByText('Transfer ownership')).not.toBeInTheDocument()
   })
 
   it('should open and close edit workspace modal', async () => {
@@ -211,18 +175,6 @@ describe('MembersPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Close Edit Workspace' }))
     expect(screen.queryByText('Edit Workspace Modal')).not.toBeInTheDocument()
-  })
-
-  it('should close transfer ownership modal when close is clicked', async () => {
-    const user = userEvent.setup()
-
-    renderMembersPage()
-
-    await user.click(screen.getByRole('button', { name: /transfer ownership/i }))
-    expect(screen.getByText('Transfer Ownership Modal'))!.toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Close Transfer Modal' }))
-    expect(screen.queryByText('Transfer Ownership Modal')).not.toBeInTheDocument()
   })
 
   it('should show pending status and you indicator', () => {

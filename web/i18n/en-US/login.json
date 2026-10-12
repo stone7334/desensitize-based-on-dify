@@ -93,6 +93,8 @@
   "setAdminAccountDesc": "Maximum privileges for admin account, which can be used to create applications and manage LLM providers, etc.",
   "setYourAccount": "Set Your Account",
   "signBtn": "Sign in",
+  "signInAppName": "敏感信息AI智能检测系统",
+  "signInTitle": "Log in to",
   "signup.createAccount": "Create your account",
   "signup.haveAccount": "Already have an account? ",
   "signup.noAccount": "Don’t have an account? ",

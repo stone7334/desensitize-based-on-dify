@@ -116,6 +116,10 @@ class Account(UserMixin, TypeBase):
     )
 
     role: TenantAccountRole | None = field(default=None, init=False)
+    # Phantom attribute set by get_tenant_members for serialization; mirrors
+    # the custom_role_id value from tenant_account_joins so the member list
+    # API can return it alongside the account.
+    custom_role_id: str | None = field(default=None, init=False)
     _current_tenant: "Tenant | None" = field(default=None, init=False)
 
     @property
@@ -294,6 +298,10 @@ class TenantAccountJoin(TypeBase):
     role: Mapped[TenantAccountRole] = mapped_column(
         EnumText(TenantAccountRole, length=16), server_default="normal", default=TenantAccountRole.NORMAL
     )
+    # Layered custom role (models.custom_role.CustomRole). When set, the join's
+    # `role` keeps a derived built-in role so legacy capability checks work
+    # unchanged, while `custom_role_id` drives menu visibility.
+    custom_role_id: Mapped[str | None] = mapped_column(StringUUID, nullable=True, default=None)
     invited_by: Mapped[str | None] = mapped_column(StringUUID, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.current_timestamp(), nullable=False, init=False

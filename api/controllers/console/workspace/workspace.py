@@ -73,6 +73,9 @@ class TenantInfoResponse(ResponseModel):
     trial_credits: int | None = None
     trial_credits_used: int | None = None
     next_credit_reset_date: int | None = None
+    # Layered custom roles: effective console menus for the current member.
+    accessible_menus: list[str] | None = None
+    custom_role_id: str | None = None
 
     @field_validator("plan", "status", "trial_end_reason", mode="before")
     @classmethod
@@ -125,6 +128,8 @@ tenant_fields = {
     "trial_credits": fields.Integer,
     "trial_credits_used": fields.Integer,
     "next_credit_reset_date": fields.Integer,
+    "accessible_menus": fields.List(fields.String),
+    "custom_role_id": fields.String,
 }
 
 tenants_fields = {

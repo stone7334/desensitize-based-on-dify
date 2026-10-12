@@ -12,6 +12,7 @@ export type AppContextValue = {
   isCurrentWorkspaceOwner: boolean
   isCurrentWorkspaceEditor: boolean
   isCurrentWorkspaceDatasetOperator: boolean
+  accessibleMenus: string[]
   mutateCurrentWorkspace: VoidFunction
   langGeniusVersionInfo: LangGeniusVersionResponse
   useSelector: typeof useSelector
@@ -51,6 +52,35 @@ export const initialWorkspaceInfo: ICurrentWorkspace = {
   next_credit_reset_date: 0,
 }
 
+// Console menu keys. Must mirror MENU_MIN_ROLE in api/services/custom_role_service.py.
+export const CONSOLE_MENU_KEYS = [
+  'explore',
+  'apps',
+  'dataset_dashboard',
+  'datasets',
+  'upload_detection',
+  'file_masking',
+  'tools',
+  'plugins',
+  'members',
+] as const
+
+/**
+ * Fallback menu set derived from the built-in role, reproducing the legacy
+ * header behaviour. Used when the backend hasn't returned `accessible_menus`
+ * (e.g. stale API response) so visibility never silently widens/narrows.
+ */
+export const getBuiltinMenusByRole = (role: ICurrentWorkspace['role']): string[] => {
+  if (role === 'owner' || role === 'admin')
+    return [...CONSOLE_MENU_KEYS]
+  if (role === 'editor')
+    return CONSOLE_MENU_KEYS.filter(key => key !== 'members')
+  if (role === 'dataset_operator')
+    return ['dataset_dashboard', 'datasets', 'upload_detection', 'file_masking', 'plugins']
+  // normal
+  return CONSOLE_MENU_KEYS.filter(key => !['datasets', 'members'].includes(key))
+}
+
 export const AppContext = createContext<AppContextValue>({
   userProfile: userProfilePlaceholder,
   currentWorkspace: initialWorkspaceInfo,
@@ -58,6 +88,7 @@ export const AppContext = createContext<AppContextValue>({
   isCurrentWorkspaceOwner: false,
   isCurrentWorkspaceEditor: false,
   isCurrentWorkspaceDatasetOperator: false,
+  accessibleMenus: [],
   mutateUserProfile: noop,
   mutateCurrentWorkspace: noop,
   langGeniusVersionInfo: initialLangGeniusVersionInfo,

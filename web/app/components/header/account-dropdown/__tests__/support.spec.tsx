@@ -68,6 +68,7 @@ describe('Support', () => {
     isCurrentWorkspaceOwner: true,
     isCurrentWorkspaceEditor: true,
     isCurrentWorkspaceDatasetOperator: false,
+    accessibleMenus: [],
     mutateCurrentWorkspace: vi.fn(),
     langGeniusVersionInfo: {
       current_env: 'testing',

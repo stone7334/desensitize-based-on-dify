@@ -394,9 +394,11 @@ class TestLoginPayload:
         p = LoginPayload(email="a@b.com", password="Valid1234")
         assert p.email == "a@b.com"
 
-    def test_invalid_email(self) -> None:
-        with pytest.raises(ValidationError, match="not a valid email"):
-            LoginPayload(email="bad", password="Valid1234")
+    def test_non_email_identifier_allowed(self) -> None:
+        # Accounts may be created with arbitrary string identifiers, so the
+        # login payload no longer enforces email format.
+        p = LoginPayload(email="zhangsan", password="Valid1234")
+        assert p.email == "zhangsan"
 
     def test_weak_password(self) -> None:
         with pytest.raises(ValidationError, match="Password must contain"):

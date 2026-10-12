@@ -57,6 +57,7 @@ class AccountWithRole(_AccountAvatar):
     created_at: int | None = None
     role: str
     status: str
+    custom_role_id: str | None = None
 
     @field_validator("last_login_at", "last_active_at", "created_at", mode="before")
     @classmethod

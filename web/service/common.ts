@@ -33,6 +33,7 @@ import type {
   UserProfileOriginResponse,
 } from '@/models/common'
 import type { RETRIEVE_METHOD } from '@/types/app'
+// eslint-disable-next-line no-restricted-imports
 import { del, get, patch, post, put } from './base'
 
 type LoginSuccess = {
@@ -46,18 +47,18 @@ type LoginFail = {
   message: string
 }
 type LoginResponse = LoginSuccess | LoginFail
-export const login = ({ url, body }: { url: string, body: Record<string, any> }): Promise<LoginResponse> => {
+export const login = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<LoginResponse> => {
   return post<LoginResponse>(url, { body })
 }
-export const webAppLogin = ({ url, body }: { url: string, body: Record<string, any> }): Promise<LoginResponse> => {
+export const webAppLogin = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<LoginResponse> => {
   return post<LoginResponse>(url, { body }, { isPublicAPI: true })
 }
 
-export const setup = ({ body }: { body: Record<string, any> }): Promise<CommonResponse> => {
+export const setup = ({ body }: { body: Record<string, unknown> }): Promise<CommonResponse> => {
   return post<CommonResponse>('/setup', { body })
 }
 
-export const initValidate = ({ body }: { body: Record<string, any> }): Promise<CommonResponse> => {
+export const initValidate = ({ body }: { body: Record<string, unknown> }): Promise<CommonResponse> => {
   return post<CommonResponse>('/init', { body })
 }
 
@@ -69,31 +70,31 @@ export const fetchSetupStatus = (): Promise<SetupStatusResponse> => {
   return get<SetupStatusResponse>('/setup')
 }
 
-export const fetchUserProfile = ({ url, params }: { url: string, params: Record<string, any> }): Promise<UserProfileOriginResponse> => {
+export const fetchUserProfile = ({ url, params }: { url: string, params: Record<string, unknown> }): Promise<UserProfileOriginResponse> => {
   return get<UserProfileOriginResponse>(url, params, { needAllResponseContent: true })
 }
 
-export const updateUserProfile = ({ url, body }: { url: string, body: Record<string, any> }): Promise<CommonResponse> => {
+export const updateUserProfile = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<CommonResponse> => {
   return post<CommonResponse>(url, { body })
 }
 
-export const fetchLangGeniusVersion = ({ url, params }: { url: string, params: Record<string, any> }): Promise<LangGeniusVersionResponse> => {
+export const fetchLangGeniusVersion = ({ url, params }: { url: string, params: Record<string, unknown> }): Promise<LangGeniusVersionResponse> => {
   return get<LangGeniusVersionResponse>(url, { params })
 }
 
-export const oauth = ({ url, params }: { url: string, params: Record<string, any> }): Promise<OauthResponse> => {
+export const oauth = ({ url, params }: { url: string, params: Record<string, unknown> }): Promise<OauthResponse> => {
   return get<OauthResponse>(url, { params })
 }
 
-export const oneMoreStep = ({ url, body }: { url: string, body: Record<string, any> }): Promise<CommonResponse> => {
+export const oneMoreStep = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<CommonResponse> => {
   return post<CommonResponse>(url, { body })
 }
 
-export const fetchMembers = ({ url, params }: { url: string, params: Record<string, any> }): Promise<{ accounts: Member[] | null }> => {
+export const fetchMembers = ({ url, params }: { url: string, params: Record<string, unknown> }): Promise<{ accounts: Member[] | null }> => {
   return get<{ accounts: Member[] | null }>(url, { params })
 }
 
-export const fetchProviders = ({ url, params }: { url: string, params: Record<string, any> }): Promise<Provider[] | null> => {
+export const fetchProviders = ({ url, params }: { url: string, params: Record<string, unknown> }): Promise<Provider[] | null> => {
   return get<Provider[] | null>(url, { params })
 }
 
@@ -104,15 +105,19 @@ export const updateProviderAIKey = ({ url, body }: { url: string, body: { token:
   return post<UpdateOpenAIKeyResponse>(url, { body })
 }
 
-export const fetchAccountIntegrates = ({ url, params }: { url: string, params: Record<string, any> }): Promise<{ data: AccountIntegrate[] | null }> => {
+export const fetchAccountIntegrates = ({ url, params }: { url: string, params: Record<string, unknown> }): Promise<{ data: AccountIntegrate[] | null }> => {
   return get<{ data: AccountIntegrate[] | null }>(url, { params })
 }
 
-export const inviteMember = ({ url, body }: { url: string, body: Record<string, any> }): Promise<InvitationResponse> => {
+export const inviteMember = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<InvitationResponse> => {
   return post<InvitationResponse>(url, { body })
 }
 
-export const updateMemberRole = ({ url, body }: { url: string, body: Record<string, any> }): Promise<CommonResponse> => {
+export const updateMemberRole = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<CommonResponse> => {
+  return put<CommonResponse>(url, { body })
+}
+
+export const updateMemberProfile = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<CommonResponse> => {
   return put<CommonResponse>(url, { body })
 }
 
@@ -133,23 +138,23 @@ export const fetchFilePreview = ({ fileID }: { fileID: string }): Promise<{ cont
   return get<{ content: string }>(`/files/${fileID}/preview`)
 }
 
-export const fetchCurrentWorkspace = ({ url, params }: { url: string, params: Record<string, any> }): Promise<ICurrentWorkspace> => {
+export const fetchCurrentWorkspace = ({ url, params }: { url: string, params: Record<string, unknown> }): Promise<ICurrentWorkspace> => {
   return post<ICurrentWorkspace>(url, { body: params })
 }
 
-export const updateCurrentWorkspace = ({ url, body }: { url: string, body: Record<string, any> }): Promise<ICurrentWorkspace> => {
+export const updateCurrentWorkspace = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<ICurrentWorkspace> => {
   return post<ICurrentWorkspace>(url, { body })
 }
 
-export const fetchWorkspaces = ({ url, params }: { url: string, params: Record<string, any> }): Promise<{ workspaces: IWorkspace[] }> => {
+export const fetchWorkspaces = ({ url, params }: { url: string, params: Record<string, unknown> }): Promise<{ workspaces: IWorkspace[] }> => {
   return get<{ workspaces: IWorkspace[] }>(url, { params })
 }
 
-export const switchWorkspace = ({ url, body }: { url: string, body: Record<string, any> }): Promise<CommonResponse & { new_tenant: IWorkspace }> => {
+export const switchWorkspace = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<CommonResponse & { new_tenant: IWorkspace }> => {
   return post<CommonResponse & { new_tenant: IWorkspace }>(url, { body })
 }
 
-export const updateWorkspaceInfo = ({ url, body }: { url: string, body: Record<string, any> }): Promise<ICurrentWorkspace> => {
+export const updateWorkspaceInfo = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<ICurrentWorkspace> => {
   return post<ICurrentWorkspace>(url, { body })
 }
 
@@ -169,10 +174,10 @@ export const fetchPluginProviders = (url: string): Promise<PluginProvider[] | nu
   return get<PluginProvider[] | null>(url)
 }
 
-export const validatePluginProviderKey = ({ url, body }: { url: string, body: { credentials: any } }): Promise<ValidateOpenAIKeyResponse> => {
+export const validatePluginProviderKey = ({ url, body }: { url: string, body: { credentials: Record<string, unknown> } }): Promise<ValidateOpenAIKeyResponse> => {
   return post<ValidateOpenAIKeyResponse>(url, { body })
 }
-export const updatePluginProviderAIKey = ({ url, body }: { url: string, body: { credentials: any } }): Promise<UpdateOpenAIKeyResponse> => {
+export const updatePluginProviderAIKey = ({ url, body }: { url: string, body: { credentials: Record<string, unknown> } }): Promise<UpdateOpenAIKeyResponse> => {
   return post<UpdateOpenAIKeyResponse>(url, { body })
 }
 
@@ -180,7 +185,7 @@ export const invitationCheck = ({ url, params }: { url: string, params: { worksp
   return get<CommonResponse & { is_valid: boolean, data: { workspace_name: string, email: string, workspace_id: string } }>(url, { params })
 }
 
-export const activateMember = ({ url, body }: { url: string, body: any }): Promise<LoginResponse> => {
+export const activateMember = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<LoginResponse> => {
   return post<LoginResponse>(url, { body })
 }
 
@@ -214,27 +219,27 @@ export const fetchModelList = (url: string): Promise<{ data: Model[] }> => {
   return get<{ data: Model[] }>(url)
 }
 
-export const validateModelProvider = ({ url, body }: { url: string, body: any }): Promise<ValidateOpenAIKeyResponse> => {
+export const validateModelProvider = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<ValidateOpenAIKeyResponse> => {
   return post<ValidateOpenAIKeyResponse>(url, { body })
 }
 
-export const validateModelLoadBalancingCredentials = ({ url, body }: { url: string, body: any }): Promise<ValidateOpenAIKeyResponse> => {
+export const validateModelLoadBalancingCredentials = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<ValidateOpenAIKeyResponse> => {
   return post<ValidateOpenAIKeyResponse>(url, { body })
 }
 
-export const setModelProvider = ({ url, body }: { url: string, body: any }): Promise<CommonResponse> => {
+export const setModelProvider = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<CommonResponse> => {
   return post<CommonResponse>(url, { body })
 }
 
-export const deleteModelProvider = ({ url, body }: { url: string, body?: any }): Promise<CommonResponse> => {
+export const deleteModelProvider = ({ url, body }: { url: string, body?: Record<string, unknown> }): Promise<CommonResponse> => {
   return del<CommonResponse>(url, { body })
 }
 
-export const changeModelProviderPriority = ({ url, body }: { url: string, body: any }): Promise<CommonResponse> => {
+export const changeModelProviderPriority = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<CommonResponse> => {
   return post<CommonResponse>(url, { body })
 }
 
-export const setModelProviderModel = ({ url, body }: { url: string, body: any }): Promise<CommonResponse> => {
+export const setModelProviderModel = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<CommonResponse> => {
   return post<CommonResponse>(url, { body })
 }
 
@@ -250,7 +255,7 @@ export const fetchDefaultModal = (url: string): Promise<{ data: DefaultModelResp
   return get<{ data: DefaultModelResponse }>(url)
 }
 
-export const updateDefaultModel = ({ url, body }: { url: string, body: any }): Promise<CommonResponse> => {
+export const updateDefaultModel = ({ url, body }: { url: string, body: Record<string, unknown> }): Promise<CommonResponse> => {
   return post<CommonResponse>(url, { body })
 }
 

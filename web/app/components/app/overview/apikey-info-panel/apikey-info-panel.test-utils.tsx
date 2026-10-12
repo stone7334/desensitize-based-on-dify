@@ -52,7 +52,6 @@ const defaultProviderContext = {
     },
   },
   refreshLicenseLimit: noop,
-  isAllowTransferWorkspace: false,
   isAllowPublishAsCustomKnowledgePipelineTemplate: false,
   humanInputEmailDeliveryEnabled: false,
 }

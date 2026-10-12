@@ -131,6 +131,7 @@ from .tag import tags
 from .workspace import (
     account,
     agent_providers,
+    custom_roles,
     endpoint,
     load_balancing_config,
     members,
@@ -165,6 +166,7 @@ __all__ = [
     "console_ns",
     "conversation",
     "conversation_variables",
+    "custom_roles",
     "data_source",
     "data_source_bearer_auth",
     "data_source_oauth",

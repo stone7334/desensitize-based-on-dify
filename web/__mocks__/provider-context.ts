@@ -34,7 +34,6 @@ export const baseProviderContextValue: ProviderContextState = {
     },
   },
   refreshLicenseLimit: noop,
-  isAllowTransferWorkspace: false,
   isAllowPublishAsCustomKnowledgePipelineTemplate: false,
   humanInputEmailDeliveryEnabled: false,
 }

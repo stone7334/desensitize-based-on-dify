@@ -26,20 +26,8 @@ vi.mock('@langgenius/dify-ui/toast', () => ({
 vi.mock('@/context/i18n', () => ({
   useLocale: () => 'en-US',
 }))
-vi.mock('react-multi-email', () => ({
-  ReactMultiEmail: ({ emails, onChange, getLabel }: { emails: string[], onChange: (emails: string[]) => void, getLabel: (email: string, index: number, removeEmail: (index: number) => void) => React.ReactNode }) => (
-    <div>
-      <input
-        data-testid="mock-email-input"
-        onChange={e => onChange(e.target.value ? e.target.value.split(',') : [])}
-      />
-      {emails.map((email: string, index: number) => (
-        <div key={email}>
-          {getLabel(email, index, (idx: number) => onChange(emails.filter((_: string, i: number) => i !== idx)))}
-        </div>
-      ))}
-    </div>
-  ),
+vi.mock('@/service/use-custom-roles', () => ({
+  useCustomRoles: () => ({ data: undefined }),
 }))
 
 describe('InviteModal', () => {
@@ -56,11 +44,17 @@ describe('InviteModal', () => {
     } as unknown as Parameters<typeof selector>[0]))
   })
 
-  const renderModal = (isEmailSetup = true) => render(
-    <InviteModal isEmailSetup={isEmailSetup} onCancel={mockOnCancel} onSend={mockOnSend} />,
+  const renderModal = () => render(
+    <InviteModal onCancel={mockOnCancel} onSend={mockOnSend} />,
   )
   const fillEmails = (value: string) => {
-    fireEvent.change(screen.getByTestId('mock-email-input'), { target: { value } })
+    fireEvent.change(screen.getByPlaceholderText(/members\.emailPlaceholder/i), { target: { value } })
+  }
+  const fillPassword = (value: string) => {
+    fireEvent.change(screen.getByPlaceholderText(/members\.passwordPlaceholder/i), { target: { value } })
+  }
+  const fillConfirmPassword = (value: string) => {
+    fireEvent.change(screen.getByPlaceholderText(/members\.confirmPassword/i), { target: { value } })
   }
 
   it('should render invite modal content', async () => {
@@ -70,17 +64,33 @@ describe('InviteModal', () => {
     expect(screen.getByRole('button', { name: /members\.sendInvite/i })).toBeDisabled()
   })
 
-  it('should show warning when email service is not configured', async () => {
-    renderModal(false)
+  it('should enable send button after entering email and password', async () => {
+    renderModal()
+    fillEmails('user@example.com')
+    fillPassword('password123')
+    fillConfirmPassword('password123')
 
-    expect(await screen.findByText(/members\.emailNotSetup$/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /members\.sendInvite/i })).toBeEnabled()
   })
 
-  it('should enable send button after entering an email', async () => {
+  it('should keep send button disabled when password is empty', async () => {
     renderModal()
     fillEmails('user@example.com')
 
-    expect(screen.getByRole('button', { name: /members\.sendInvite/i })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /members\.sendInvite/i })).toBeDisabled()
+  })
+
+  it('should show error toast when passwords do not match', async () => {
+    const user = userEvent.setup()
+    renderModal()
+
+    fillEmails('user@example.com')
+    fillPassword('password123')
+    fillConfirmPassword('password456')
+    await user.click(screen.getByRole('button', { name: /members\.sendInvite/i }))
+
+    expect(toast.error).toHaveBeenCalledWith('common.members.passwordMismatch')
+    expect(inviteMember).not.toHaveBeenCalled()
   })
 
   it('should not close modal when invite request fails', async () => {
@@ -90,6 +100,8 @@ describe('InviteModal', () => {
     renderModal()
 
     fillEmails('user@example.com')
+    fillPassword('password123')
+    fillConfirmPassword('password123')
     await user.click(screen.getByRole('button', { name: /members\.sendInvite/i }))
 
     await waitFor(() => {
@@ -109,6 +121,8 @@ describe('InviteModal', () => {
     renderModal()
 
     fillEmails('user@example.com')
+    fillPassword('password123')
+    fillConfirmPassword('password123')
     await user.click(screen.getByRole('button', { name: /members\.sendInvite/i }))
 
     await waitFor(() => {
@@ -128,6 +142,8 @@ describe('InviteModal', () => {
     renderModal()
 
     fillEmails('user@example.com')
+    fillPassword('password123')
+    fillConfirmPassword('password123')
 
     expect(screen.getByRole('button', { name: /members\.sendInvite/i })).toBeDisabled()
   })
@@ -141,30 +157,27 @@ describe('InviteModal', () => {
     expect(mockOnCancel).toHaveBeenCalled()
   })
 
-  it('should show error notification for invalid email submission', async () => {
+  it('should submit non-email identifiers without format validation', async () => {
     const user = userEvent.setup()
+    vi.mocked(inviteMember).mockResolvedValue({
+      result: 'success',
+      invitation_results: [],
+    } as InvitationResponse)
+
     renderModal()
 
-    // Use an email that passes basic validation but fails our strict regex (needs 2+ char TLD)
-    fillEmails('invalid@email.c')
+    // Accounts may be arbitrary strings, not just email addresses.
+    fillEmails('zhangsan')
+    fillPassword('password123')
+    fillConfirmPassword('password123')
     await user.click(screen.getByRole('button', { name: /members\.sendInvite/i }))
 
-    expect(toast.error).toHaveBeenCalledWith('common.members.emailInvalid')
-    expect(inviteMember).not.toHaveBeenCalled()
-  })
-
-  it('should remove email from list when remove icon is clicked', async () => {
-    const user = userEvent.setup()
-    renderModal()
-
-    fillEmails('user@example.com')
-
-    expect(screen.getByText('user@example.com')).toBeInTheDocument()
-
-    const removeBtn = screen.getByRole('button', { name: /operation\.remove.*user@example\.com/i })
-    await user.click(removeBtn)
-
-    expect(screen.queryByText('user@example.com')).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(inviteMember).toHaveBeenCalledWith(expect.objectContaining({
+        body: expect.objectContaining({ emails: ['zhangsan'] }),
+      }))
+      expect(toast.error).not.toHaveBeenCalled()
+    })
   })
 
   it('should show unlimited label when workspace member limit is zero', async () => {
@@ -200,6 +213,8 @@ describe('InviteModal', () => {
     renderModal()
 
     fillEmails('user@example.com')
+    fillPassword('password123')
+    fillConfirmPassword('password123')
     await user.click(screen.getByRole('button', { name: /members\.sendInvite/i }))
 
     await waitFor(() => {
@@ -235,6 +250,8 @@ describe('InviteModal', () => {
     renderModal()
 
     fillEmails('user@example.com')
+    fillPassword('password123')
+    fillConfirmPassword('password123')
 
     const sendBtn = screen.getByRole('button', { name: /members\.sendInvite/i })
 
@@ -265,6 +282,8 @@ describe('InviteModal', () => {
     renderModal()
 
     fillEmails('user@example.com')
+    fillPassword('password123')
+    fillConfirmPassword('password123')
 
     // isLimitExceeded=true → button is disabled, cannot submit
     const sendBtn = screen.getByRole('button', { name: /members\.sendInvite/i })
@@ -283,6 +302,8 @@ describe('InviteModal', () => {
     renderModal()
 
     fillEmails('user@example.com')
+    fillPassword('password123')
+    fillConfirmPassword('password123')
 
     const sendBtn = screen.getByRole('button', { name: /members\.sendInvite/i })
 

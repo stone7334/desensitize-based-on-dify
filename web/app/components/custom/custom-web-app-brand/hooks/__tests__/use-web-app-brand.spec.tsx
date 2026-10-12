@@ -103,6 +103,7 @@ const createAppContextValue = (overrides: Partial<AppContextValue> = {}): AppCon
   return {
     userProfile: userProfilePlaceholder,
     mutateUserProfile: vi.fn(),
+    accessibleMenus: [],
     isCurrentWorkspaceManager: true,
     isCurrentWorkspaceOwner: false,
     isCurrentWorkspaceEditor: false,

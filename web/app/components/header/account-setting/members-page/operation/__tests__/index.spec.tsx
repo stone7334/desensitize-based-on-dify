@@ -11,6 +11,9 @@ vi.mock('@/service/common', () => ({
   deleteMemberOrCancelInvitation: (args: unknown) => mockDeleteMemberOrCancelInvitation(args),
   updateMemberRole: (args: unknown) => mockUpdateMemberRole(args),
 }))
+vi.mock('@/service/use-custom-roles', () => ({
+  useCustomRoles: () => ({ data: undefined }),
+}))
 
 const mockUseProviderContext = vi.fn(() => ({
   datasetOperatorEnabled: false,

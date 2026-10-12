@@ -95,6 +95,7 @@ const buildAppContext = (overrides: Partial<AppContextValue> = {}): AppContextVa
     isCurrentWorkspaceOwner: false,
     isCurrentWorkspaceEditor: false,
     isCurrentWorkspaceDatasetOperator: false,
+    accessibleMenus: [],
     mutateUserProfile: vi.fn(),
     mutateCurrentWorkspace: vi.fn(),
     langGeniusVersionInfo,

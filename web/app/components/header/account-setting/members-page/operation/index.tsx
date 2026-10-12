@@ -12,6 +12,8 @@ import { memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useProviderContext } from '@/context/provider-context'
 import { deleteMemberOrCancelInvitation, updateMemberRole } from '@/service/common'
+import { useCustomRoles } from '@/service/use-custom-roles'
+import { isBuiltinRoleKey } from '../role-utils'
 
 type IOperationProps = {
   member: Member
@@ -31,6 +33,8 @@ const isNonOwnerRole = (role: Member['role']) => role !== 'owner'
 const Operation = ({ member, operatorRole, onOperate }: IOperationProps) => {
   const { t } = useTranslation()
   const { datasetOperatorEnabled } = useProviderContext()
+  const { data: customRolesData } = useCustomRoles()
+  const customRoles = useMemo(() => customRolesData?.data ?? [], [customRolesData])
   const RoleMap = {
     owner: t('members.owner', { ns: 'common' }),
     admin: t('members.admin', { ns: 'common' }),
@@ -38,6 +42,11 @@ const Operation = ({ member, operatorRole, onOperate }: IOperationProps) => {
     normal: t('members.normal', { ns: 'common' }),
     dataset_operator: t('members.datasetOperator', { ns: 'common' }),
   }
+  // A member's effective selection: custom role id when set, else built-in key.
+  const selectedCustomRole = member.custom_role_id
+    ? customRoles.find(role => role.id === member.custom_role_id)
+    : undefined
+  const triggerLabel = selectedCustomRole?.name ?? RoleMap[member.role] ?? RoleMap.normal
   const roleList = useMemo((): OperationRoleKey[] => {
     if (operatorRole === 'owner') {
       return [
@@ -65,11 +74,16 @@ const Operation = ({ member, operatorRole, onOperate }: IOperationProps) => {
     catch {
     }
   }
-  const handleUpdateMemberRole = async (role: string) => {
+  const handleUpdateMemberRole = async (value: string) => {
     try {
+      // Built-in key → plain role update (drops the custom-role layer);
+      // custom role id → assign with a derived bottom role on the backend.
+      const isCustom = !isBuiltinRoleKey(value)
       await updateMemberRole({
         url: `/workspaces/current/members/${member.id}/update-role`,
-        body: { role },
+        body: isCustom
+          ? { role: 'normal', custom_role_id: value }
+          : { role: value },
       })
       onOperate()
       toast.success(t('actionMsg.modifiedSuccessfully', { ns: 'common' }))
@@ -82,7 +96,7 @@ const Operation = ({ member, operatorRole, onOperate }: IOperationProps) => {
       <DropdownMenuTrigger
         className="group flex size-full cursor-pointer items-center justify-between border-none bg-transparent px-3 text-left system-sm-regular text-text-secondary hover:bg-state-base-hover data-popup-open:bg-state-base-hover"
       >
-        {RoleMap[member.role] || RoleMap.normal}
+        {triggerLabel}
         <span aria-hidden className="i-ri-arrow-down-s-line hidden size-4 shrink-0 group-hover:block group-data-popup-open:block" />
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -97,7 +111,7 @@ const Operation = ({ member, operatorRole, onOperate }: IOperationProps) => {
               className="h-auto items-start gap-2 rounded-lg px-3 py-2"
               onClick={() => handleUpdateMemberRole(role)}
             >
-              {role === member.role
+              {!member.custom_role_id && role === member.role
                 ? <span aria-hidden className="mt-[2px] i-ri-check-line h-4 w-4 shrink-0 text-text-accent" />
                 : <span aria-hidden className="mt-[2px] h-4 w-4 shrink-0" />}
               <div>
@@ -106,6 +120,30 @@ const Operation = ({ member, operatorRole, onOperate }: IOperationProps) => {
               </div>
             </DropdownMenuItem>
           ))}
+          {customRoles.length > 0 && (
+            <>
+              <div className="px-3 pt-2 pb-1 system-xs-medium-uppercase text-text-tertiary">
+                {t('members.customRolesSection', { ns: 'common' })}
+              </div>
+              {customRoles.map(role => (
+                <DropdownMenuItem
+                  key={role.id}
+                  className="h-auto items-start gap-2 rounded-lg px-3 py-2"
+                  onClick={() => handleUpdateMemberRole(role.id)}
+                >
+                  {member.custom_role_id === role.id
+                    ? <span aria-hidden className="mt-[2px] i-ri-check-line h-4 w-4 shrink-0 text-text-accent" />
+                    : <span aria-hidden className="mt-[2px] h-4 w-4 shrink-0" />}
+                  <div>
+                    <div className="system-sm-semibold whitespace-nowrap text-text-secondary">{role.name}</div>
+                    {role.description && (
+                      <div className="system-xs-regular whitespace-nowrap text-text-tertiary">{role.description}</div>
+                    )}
+                  </div>
+                </DropdownMenuItem>
+              ))}
+            </>
+          )}
         </div>
         {canRemoveMember && (
           <>

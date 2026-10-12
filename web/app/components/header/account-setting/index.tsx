@@ -22,6 +22,7 @@ import LanguagePage from './language-page'
 import MembersPage from './members-page'
 import ModelProviderPage from './model-provider-page'
 import { useResetModelProviderListExpanded } from './model-provider-page/atoms'
+import RolesPage from './roles-page'
 
 const iconClassName = `
   w-5 h-5 mr-2
@@ -50,7 +51,7 @@ export default function AccountSetting({
   const activeMenu = activeTab
   const { t } = useTranslation()
   const { enableBilling, enableReplaceWebAppLogo } = useProviderContext()
-  const { isCurrentWorkspaceDatasetOperator } = useAppContext()
+  const { isCurrentWorkspaceDatasetOperator, isCurrentWorkspaceManager } = useAppContext()
 
   const workplaceGroupItems: GroupItem[] = (() => {
     if (isCurrentWorkspaceDatasetOperator)
@@ -70,6 +71,15 @@ export default function AccountSetting({
         activeIcon: <span className={cn('i-ri-group-2-fill', iconClassName)} />,
       },
     ]
+
+    if (isCurrentWorkspaceManager) {
+      items.push({
+        key: ACCOUNT_SETTING_TAB.ROLES,
+        name: t('settings.roles', { ns: 'common' }),
+        icon: <span className={cn('i-ri-shield-user-line', iconClassName)} />,
+        activeIcon: <span className={cn('i-ri-shield-user-fill', iconClassName)} />,
+      })
+    }
 
     if (enableBilling) {
       items.push({
@@ -228,6 +238,7 @@ export default function AccountSetting({
             <div className="px-4 pt-2 sm:px-8">
               {activeMenu === ACCOUNT_SETTING_TAB.PROVIDER && <ModelProviderPage searchText={searchValue} />}
               {activeMenu === ACCOUNT_SETTING_TAB.MEMBERS && <MembersPage />}
+              {activeMenu === ACCOUNT_SETTING_TAB.ROLES && <RolesPage />}
               {activeMenu === ACCOUNT_SETTING_TAB.BILLING && <BillingPage />}
               {activeMenu === ACCOUNT_SETTING_TAB.DATA_SOURCE && <DataSourcePage />}
               {activeMenu === ACCOUNT_SETTING_TAB.API_BASED_EXTENSION && <ApiBasedExtensionPage />}

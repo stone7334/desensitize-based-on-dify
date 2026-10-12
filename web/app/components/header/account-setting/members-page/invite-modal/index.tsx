@@ -1,5 +1,4 @@
 'use client'
-import type { RoleKey } from './role-selector'
 import type { InvitationResult } from '@/models/common'
 import { Button } from '@langgenius/dify-ui/button'
 import { cn } from '@langgenius/dify-ui/cn'
@@ -8,35 +7,35 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { useBoolean } from 'ahooks'
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ReactMultiEmail } from 'react-multi-email'
-import { emailRegex } from '@/config'
 import { useLocale } from '@/context/i18n'
 import { useProviderContextSelector } from '@/context/provider-context'
 import { inviteMember } from '@/service/common'
+import { isBuiltinRoleKey } from '../role-utils'
 import RoleSelector from './role-selector'
-import 'react-multi-email/dist/style.css'
 
 type IInviteModalProps = {
-  isEmailSetup: boolean
   onCancel: () => void
   onSend: (invitationResults: InvitationResult[]) => void
 }
 
 const InviteModal = ({
-  isEmailSetup,
   onCancel,
   onSend,
 }: IInviteModalProps) => {
   const { t } = useTranslation()
   const licenseLimit = useProviderContextSelector(s => s.licenseLimit)
   const refreshLicenseLimit = useProviderContextSelector(s => s.refreshLicenseLimit)
-  const [emails, setEmails] = useState<string[]>([])
+  const [account, setAccount] = useState<string>('')
   const isLimited = licenseLimit.workspace_members.limit > 0
-  const usedSize = emails.length + licenseLimit.workspace_members.size
+  // One account per invitation; the backend still accepts an email list.
+  const usedSize = (account.trim() ? 1 : 0) + licenseLimit.workspace_members.size
   const isLimitExceeded = isLimited && (usedSize > licenseLimit.workspace_members.limit)
 
   const locale = useLocale()
-  const [role, setRole] = useState<RoleKey>('normal')
+  // Built-in role key, or a custom role id (uuid) when a custom role is picked.
+  const [role, setRole] = useState<string>('normal')
+  const [password, setPassword] = useState<string>('')
+  const [confirmPassword, setConfirmPassword] = useState<string>('')
 
   const [isSubmitting, {
     setTrue: setIsSubmitting,
@@ -47,26 +46,40 @@ const InviteModal = ({
     if (isLimitExceeded || isSubmitting)
       return
     setIsSubmitting()
-    if (emails.map((email: string) => emailRegex.test(email)).every(Boolean)) {
-      try {
-        const { result, invitation_results } = await inviteMember({
-          url: '/workspaces/current/members/invite-email',
-          body: { emails, role, language: locale },
-        })
+    if (!password || password.length < 8) {
+      toast.error(t('members.passwordInvalid', { ns: 'common' }))
+      setIsSubmitted()
+      return
+    }
+    if (password !== confirmPassword) {
+      toast.error(t('members.passwordMismatch', { ns: 'common' }))
+      setIsSubmitted()
+      return
+    }
+    try {
+      const isCustomRole = !isBuiltinRoleKey(role)
+      const { result, invitation_results } = await inviteMember({
+        url: '/workspaces/current/members/invite-email',
+        body: {
+          emails: account.trim() ? [account.trim()] : [],
+          // Custom roles keep a valid built-in role in the payload; the
+          // backend derives the real tier from the role's menus.
+          role: isCustomRole ? 'normal' : role,
+          ...(isCustomRole ? { custom_role_id: role } : {}),
+          language: locale,
+          password,
+        },
+      })
 
-        if (result === 'success') {
-          refreshLicenseLimit()
-          onCancel()
-          onSend(invitation_results)
-        }
+      if (result === 'success') {
+        refreshLicenseLimit()
+        onCancel()
+        onSend(invitation_results)
       }
-      catch { }
     }
-    else {
-      toast.error(t('members.emailInvalid', { ns: 'common' }))
-    }
+    catch { }
     setIsSubmitted()
-  }, [isLimitExceeded, emails, role, locale, onCancel, onSend, t, isSubmitting, refreshLicenseLimit, setIsSubmitted, setIsSubmitting])
+  }, [isLimitExceeded, account, role, password, confirmPassword, locale, onCancel, onSend, t, isSubmitting, refreshLicenseLimit, setIsSubmitted, setIsSubmitting])
 
   return (
     <Dialog
@@ -87,49 +100,20 @@ const InviteModal = ({
           </DialogTitle>
         </div>
         <div className="mb-3 text-[13px] text-text-tertiary">{t('members.inviteTeamMemberTip', { ns: 'common' })}</div>
-        {!isEmailSetup && (
-          <div className="grow basis-0 overflow-y-auto pb-4">
-            <div className="relative mb-1 rounded-xl border border-components-panel-border p-2 shadow-xs">
-              <div className="absolute top-0 left-0 size-full rounded-xl opacity-40" style={{ background: 'linear-gradient(92deg, rgba(255, 171, 0, 0.25) 18.12%, rgba(255, 255, 255, 0.00) 167.31%)' }}></div>
-              <div className="relative flex size-full items-start">
-                <div className="mr-0.5 shrink-0 p-0.5">
-                  <div className="i-ri-error-warning-fill size-5 text-text-warning" />
-                </div>
-                <div className="system-xs-medium text-text-primary">
-                  <span>{t('members.emailNotSetup', { ns: 'common' })}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
 
         <div>
           <div className="mb-2 text-sm font-medium text-text-primary">{t('members.email', { ns: 'common' })}</div>
-          <div className="mb-8 flex h-36 flex-col items-stretch">
-            <ReactMultiEmail
-              className={cn('size-full border-components-input-border-active bg-components-input-bg-normal! px-3 pt-2 outline-hidden', 'appearance-none overflow-y-auto rounded-lg text-sm text-text-primary!')}
+          <div className="mb-8">
+            <input
+              type="text"
+              className="w-full rounded-lg border border-components-input-border-active bg-components-input-bg-normal px-3 py-2 text-sm text-text-primary outline-hidden"
               autoFocus
-              emails={emails}
-              inputClassName="bg-transparent"
-              onChange={setEmails}
-              getLabel={(email, index, removeEmail) => (
-                <div data-tag key={index} className={cn('bg-components-button-secondary-bg!')}>
-                  <div data-tag-item>{email}</div>
-                  <button
-                    type="button"
-                    data-tag-handle
-                    aria-label={`${t('operation.remove', { ns: 'common' })} ${email}`}
-                    className="border-none bg-transparent p-0 text-inherit"
-                    onClick={() => removeEmail(index)}
-                  >
-                    ×
-                  </button>
-                </div>
-              )}
               placeholder={t('members.emailPlaceholder', { ns: 'common' }) || ''}
+              value={account}
+              onChange={e => setAccount(e.target.value)}
             />
             <div className={
-              cn('flex items-center justify-end system-xs-regular text-text-tertiary', (isLimited && usedSize > licenseLimit.workspace_members.limit) ? 'text-text-destructive' : '')
+              cn('mt-1 flex items-center justify-end system-xs-regular text-text-tertiary', (isLimited && usedSize > licenseLimit.workspace_members.limit) ? 'text-text-destructive' : '')
             }
             >
               <span>{usedSize}</span>
@@ -140,11 +124,32 @@ const InviteModal = ({
           <div className="mb-6">
             <RoleSelector value={role} onChange={setRole} />
           </div>
+          <div className="mb-6">
+            <div className="mb-2 text-sm font-medium text-text-primary">{t('members.password', { ns: 'common' })}</div>
+            <input
+              type="password"
+              autoComplete="new-password"
+              className="w-full rounded-lg border border-components-input-border-active bg-components-input-bg-normal px-3 py-2 text-sm text-text-primary outline-hidden"
+              placeholder={t('members.passwordPlaceholder', { ns: 'common' }) || ''}
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+            />
+            <div className="mt-1 mb-2 text-xs text-text-tertiary">{t('members.passwordTip', { ns: 'common' })}</div>
+            <div className="mb-2 text-sm font-medium text-text-primary">{t('members.confirmPassword', { ns: 'common' })}</div>
+            <input
+              type="password"
+              autoComplete="new-password"
+              className="w-full rounded-lg border border-components-input-border-active bg-components-input-bg-normal px-3 py-2 text-sm text-text-primary outline-hidden"
+              placeholder={t('members.confirmPassword', { ns: 'common' }) || ''}
+              value={confirmPassword}
+              onChange={e => setConfirmPassword(e.target.value)}
+            />
+          </div>
           <Button
             tabIndex={0}
             className="w-full"
             onClick={handleSend}
-            disabled={!emails.length || isLimitExceeded || isSubmitting}
+            disabled={!account.trim() || !password || !confirmPassword || isLimitExceeded || isSubmitting}
             variant="primary"
           >
             {t('members.sendInvite', { ns: 'common' })}

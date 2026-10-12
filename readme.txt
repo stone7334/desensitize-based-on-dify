@@ -5,18 +5,22 @@
 conda activate dify312
 使用 uv 管理依赖。 通过运行以下命令使用 uv 安装所需依赖：
 uv sync --dev
+
 2.启动api服务，进入api目录后执行 ：
 cd dify
 cd api
 conda activate dify312
 uv run flask run --host 0.0.0.0 --port=5001 --debug
+
 3.启动worker服务，如果要从队列中消费异步任务，例如数据集文件导入和数据集文档更新进入api目录后执行 ：
 cd dify
 cd api
 conda activate dify312
 uv run celery -A app.celery worker -P solo --without-gossip --without-mingle --loglevel INFO -Q dataset,dataset_summary,priority_dataset,priority_pipeline,pipeline,mail,ops_trace,app_deletion,plugin,workflow_storage,conversation,workflow,schedule_poller,schedule_executor,triggered_workflow_dispatcher,trigger_refresh_executor,retention,workflow_based_app_execution
+
 4.启动启动 Beat 服务，如需调试 celery 定时任务或运行定时触发器节点：
 uv run celery -A app.celery beat
+
 5.启动前端，区分生产和开发环境：
 cd dify
     cd web
@@ -25,6 +29,7 @@ cd dify
 ----
 pnpm build
 pnpm start # 启动正式环境（生产模式）
+
 6.启动vllm服务，用于qwen3-4b敏感信息检测模型
 cd d:\DEV\dify114\dify\api
 conda activate dify312
@@ -36,7 +41,6 @@ http://localhost:3001
 
 ********************************   二、启动密码   *****************************************************
 dify管理员用户密码：jibing@cloudstorm.com.cn,jibing,1234qwer
-
 wsl ubuntu password：1111
 
 

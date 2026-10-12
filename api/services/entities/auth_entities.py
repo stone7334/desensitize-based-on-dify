@@ -40,7 +40,9 @@ class ChangeEmailPhase(StrEnum):
 
 
 class LoginPayloadBase(BaseModel):
-    email: EmailStr
+    # email doubles as the login username; accounts created with an arbitrary
+    # string identifier must be able to sign in, so no email-format check here.
+    email: str
     password: str
 
 

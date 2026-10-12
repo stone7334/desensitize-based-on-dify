@@ -79,6 +79,7 @@ const createProviderContext = ({
 const createAppContextValue = (): AppContextValue => ({
   userProfile: userProfilePlaceholder,
   mutateUserProfile: vi.fn(),
+  accessibleMenus: [],
   currentWorkspace: {
     ...initialWorkspaceInfo,
     custom_config: {

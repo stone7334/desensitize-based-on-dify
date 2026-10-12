@@ -93,6 +93,8 @@
   "setAdminAccountDesc": "管理员拥有的最大权限，可用于创建应用和管理 LLM 供应商等。",
   "setYourAccount": "设置您的账户",
   "signBtn": "登录",
+  "signInAppName": "敏感信息AI智能检测系统",
+  "signInTitle": "登录",
   "signup.createAccount": "创建您的账户",
   "signup.haveAccount": "已有账户？",
   "signup.noAccount": "没有账户？",

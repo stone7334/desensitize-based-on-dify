@@ -6,7 +6,6 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { trackEvent } from '@/app/components/base/amplitude'
 import Input from '@/app/components/base/input'
-import { emailRegex } from '@/config'
 import { useLocale } from '@/context/i18n'
 import Link from '@/next/link'
 import { useRouter, useSearchParams } from '@/next/navigation'
@@ -38,10 +37,8 @@ export default function MailAndPasswordAuth({ isInvite, isEmailSetup, allowRegis
       toast.error(t('error.emailEmpty', { ns: 'login' }))
       return
     }
-    if (!emailRegex.test(email)) {
-      toast.error(t('error.emailInValid', { ns: 'login' }))
-      return
-    }
+    // No email-format check here: accounts may be arbitrary string
+    // identifiers; validity is verified by the backend credentials check.
     if (!password?.trim()) {
       toast.error(t('error.passwordEmpty', { ns: 'login' }))
       return
@@ -105,7 +102,8 @@ export default function MailAndPasswordAuth({ isInvite, isEmailSetup, allowRegis
             onChange={e => setEmail(e.target.value)}
             disabled={isInvite}
             id="email"
-            type="email"
+            // text instead of email so string accounts pass native form validation
+            type="text"
             autoComplete="email"
             placeholder={t('emailPlaceholder', { ns: 'login' }) || ''}
             tabIndex={1}
