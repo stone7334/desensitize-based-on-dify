@@ -182,7 +182,7 @@
   "datasetMenus.localDocDetection": "文档上传检测（批量任务）",
   "datasetMenus.modelComparison": "模型比对分析",
   "datasetMenus.noRelatedApp": "无关联应用",
-  "datasetMenus.offlineDocDetection": "批量文档本地检测",
+  "datasetMenus.offlineDocDetection": "文档禁传检测（批量任务）",
   "datasetMenus.pipeline": "流水线",
   "datasetMenus.relatedApp": "个关联应用",
   "datasetMenus.sensitiveDetection": "敏感检测",

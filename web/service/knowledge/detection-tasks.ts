@@ -1,9 +1,22 @@
 // eslint-disable-next-line no-restricted-imports
 import { del, get, post } from '../base'
 
-export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'interrupted'
+export type TaskStatus
+  = | 'not_started'
+    | 'pending'
+    | 'running'
+    | 'completed'
+    | 'failed'
+    | 'interrupted'
 
-export type TaskFileStatus = 'pending' | 'uploading' | 'indexing' | 'detecting' | 'detected' | 'failed'
+export type TaskFileStatus
+  = | 'not_started'
+    | 'pending'
+    | 'uploading'
+    | 'indexing'
+    | 'detecting'
+    | 'detected'
+    | 'failed'
 
 // Mirrors TaskKind in api/models/detection_task.py:
 // 1 = single-document re-detection (document detail page),

@@ -79,7 +79,9 @@ const adaptMaskingTask = (m: DocMaskingTask): DetectionTask => ({
   dataset_id: m.dataset_id,
   name: m.name,
   description: m.description,
-  status: m.status as TaskStatus,
+  // Masking has no dispatch queue: PENDING means "created, never started".
+  // Map it to the detection "未开始" status instead of 排队中.
+  status: (m.status === 'pending' ? 'not_started' : m.status) as TaskStatus,
   mode: m.mode,
   kind: TASK_KIND_MASKING,
   total_files: m.total_files,
@@ -143,7 +145,10 @@ type DetectionTasksProps = {
   datasetId: string
 }
 
-const TASK_POLL_INTERVAL = 2000
+// 详情/进度轮询：仅当选中任务处于检测中/排队中时启动（5 秒）
+const TASK_POLL_INTERVAL = 5000
+// 左侧列表条件轮询：列表中存在排队中/检测中任务时每 10 秒刷新，全部终态则停止
+const TASK_LIST_POLL_INTERVAL = 10_000
 
 // Range-date trigger rendered inside the filter bar; same look as the
 // app-overview time range picker.
@@ -178,13 +183,8 @@ const TaskRate: FC<{
     )
   }
   if (taskDetail.status === 'running') {
-    if (!taskDetail.processing_started_at) {
-      return (
-        <span className="text-text-tertiary">
-          {t('detectionTasks.detail.rate.queuing', { ns: 'dataset' })}
-        </span>
-      )
-    }
+    // RUNNING 即在执行检测全流程（上传/分段/向量化/检测）；首个 token 产出前
+    // 无法计量速率，显示"估算中"而非"排队中"（排队中仅表示 PENDING 状态）。
     if (instantRate && instantRate > 0) {
       return (
         <span>
@@ -418,6 +418,18 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     refetchOnMount: 'always', // 切回来组件 mount 时必重拉，不看缓存
     refetchOnWindowFocus: 'always', // 切回页面/tab 必重拉
     staleTime: 0,
+    // 条件轮询：列表里存在排队中/检测中的检测任务（或脱敏中的任务）时
+    // 每 10 秒自动刷新，让未被选中的任务状态变化（如被串行领取）也能
+    // 反映到左列；全部是终态时停止，不浪费请求。
+    refetchInterval: (query) => {
+      const rows = query.state.data?.tasks ?? []
+      const hasActive = rows.some(t =>
+        t.kind === TASK_KIND_MASKING
+          ? t.status === 'running'
+          : t.status === 'running' || t.status === 'pending',
+      )
+      return hasActive ? TASK_LIST_POLL_INTERVAL : false
+    },
   })
 
   const taskList = useMemo(() => taskListData?.tasks ?? [], [taskListData])
@@ -516,9 +528,9 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       })
   }, [selectedTaskId, datasetId, filePage, filePageSize, selectedTaskIsMasking])
 
-  // Poll running task progress
+  // Poll selected task progress (检测中 or 排队中；未开始任务不轮询)
   useEffect(() => {
-    if (!taskDetail || taskDetail.status !== 'running')
+    if (!taskDetail || (taskDetail.status !== 'running' && taskDetail.status !== 'pending'))
       return
 
     const interval = setInterval(async () => {
@@ -546,27 +558,33 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         setTaskFiles(progress.files)
 
         // 方案 A：滑动窗口计算瞬时生成速率 (completion_tokens ÷ 单次调用墙钟, tok/s)
-        const snapshotAt = progress.task.last_snapshot_at
-          ? new Date(progress.task.last_snapshot_at).getTime()
-          : Date.now()
-        rateWindowRef.current.push({ at: snapshotAt, tokens: progress.task.live_completion_tokens || 0 })
-        const cutoff = Date.now() - 15_000
-        rateWindowRef.current = rateWindowRef.current.filter(s => s.at >= cutoff)
-        if (rateWindowRef.current.length >= 2) {
-          const first = rateWindowRef.current[0]
-          const last = rateWindowRef.current[rateWindowRef.current.length - 1]
-          const dt = Math.max(1, Math.round((last.at - first.at) / 1000))
-          const dk = Math.max(0, last.tokens - first.tokens)
-          if (progress.task.processing_started_at)
-            setInstantRate(Math.round(dk / dt))
+        // 仅在检测中时累积采样，排队中的 0 token 快照不进入窗口
+        if (progress.task.status === 'running') {
+          const snapshotAt = progress.task.last_snapshot_at
+            ? new Date(progress.task.last_snapshot_at).getTime()
+            : Date.now()
+          rateWindowRef.current.push({ at: snapshotAt, tokens: progress.task.live_completion_tokens || 0 })
+          const cutoff = Date.now() - 15_000
+          rateWindowRef.current = rateWindowRef.current.filter(s => s.at >= cutoff)
+          if (rateWindowRef.current.length >= 2) {
+            const first = rateWindowRef.current[0]
+            const last = rateWindowRef.current[rateWindowRef.current.length - 1]
+            const dt = Math.max(1, Math.round((last.at - first.at) / 1000))
+            const dk = Math.max(0, last.tokens - first.tokens)
+            if (progress.task.processing_started_at)
+              setInstantRate(Math.round(dk / dt))
+          }
         }
 
-        if (progress.task.status !== 'running') {
-          setIsRunning(false)
+        // 状态一变就同步左侧列表（含 排队中→检测中、→终态），不再只限结束时
+        if (progress.task.status !== taskDetail.status) {
           refetchTaskList()
-          // 结束后清空滑动窗口
-          rateWindowRef.current = []
-          setInstantRate(null)
+          if (progress.task.status !== 'running') {
+            setIsRunning(false)
+            // 结束后清空滑动窗口
+            rateWindowRef.current = []
+            setInstantRate(null)
+          }
         }
       }
       catch {
@@ -722,6 +740,18 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   // Masking tasks use masking-specific status wording (脱敏中) while the
   // detection tasks keep the generic 进行中/解析中 labels. The wording follows
   // each task's own kind so the 全部 (mixed-kind) list renders per row.
+  // 生成速率列宽：全部 / 文档上传检测视图下表头"生成速率 (TOK/S)"会折行，
+  // 加宽 2 个汉字字符。用标准类 w-36（=144px）而非任意值类 w-[144px]，
+  // 避免旧构建未生成任意值类导致宽度不生效；表头另加 whitespace-nowrap
+  // 兜底禁止折行。其余视图维持原宽。
+  const rateColClass = appliedTaskKind === TASK_KIND_ALL || appliedTaskKind === TASK_KIND_DOCUMENT
+    ? 'w-36'
+    : 'w-[120px]'
+
+  // 状态语义（后端已实现租户级严格串行调度，见 api/tasks/detection_task.py
+  // 的 _try_claim_serial_execution）：RUNNING 表示任务正在执行检测全流程，
+  // 上传文件、分段、向量化/索引、LLM 敏感检测均属"检测中"；同租户同一时刻
+  // 最多只有一个 RUNNING 任务。"排队中"仅表示 PENDING（等待前序任务完成）。
   const statusBadge = (status: string, kind?: number) => {
     switch (status) {
       case 'completed':
@@ -761,6 +791,19 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
               {kind === TASK_KIND_MASKING
                 ? t('docMasking.statusRunning', { ns: 'datasetDocuments' })
                 : t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' })}
+            </span>
+          </span>
+        )
+      case 'not_started':
+        // 创建后尚未点击开始检测：仅落库，未进入排队
+        return (
+          <span
+            className="inline-flex items-center whitespace-nowrap"
+            title={t('sensitiveDetection.taskStatus.notStarted', { ns: 'datasetDocuments' })}
+          >
+            <span className="i-ri-play-circle-line size-4 text-text-quaternary" />
+            <span className="ml-2 text-xs text-text-tertiary">
+              {t('sensitiveDetection.taskStatus.notStarted', { ns: 'datasetDocuments' })}
             </span>
           </span>
         )
@@ -838,11 +881,22 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         text: 'text-text-accent',
         label: t('sensitiveDetection.statusDetecting', { ns: 'datasetDocuments' }),
       },
+      not_started: {
+        // 任务未开始时文件尚未进入排队，显示"未开始"而非"排队中"
+        icon: 'i-ri-play-circle-line text-text-quaternary',
+        text: 'text-text-tertiary',
+        label: t('sensitiveDetection.taskStatus.notStarted', { ns: 'datasetDocuments' }),
+      },
       pending: {
-        icon: 'i-ri-time-line text-text-tertiary',
+        // 兼容历史数据：任务已是未开始但文件仍为 pending 的旧记录
+        icon: taskDetail?.status === 'not_started'
+          ? 'i-ri-play-circle-line text-text-quaternary'
+          : 'i-ri-time-line text-text-tertiary',
         text: 'text-text-tertiary',
         // 右侧任务文件表格状态列用"排队中"；本地文件列表等模块仍引用"未检测"，互不影响
-        label: t('list.status.queuing', { ns: 'datasetDocuments' }),
+        label: taskDetail?.status === 'not_started'
+          ? t('sensitiveDetection.taskStatus.notStarted', { ns: 'datasetDocuments' })
+          : t('list.status.queuing', { ns: 'datasetDocuments' }),
       },
     }
     const badge = badgeMap[status] ?? badgeMap.pending
@@ -999,25 +1053,26 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                               />
                             </div>
                           </td>
-                          <td className="w-8">#</td>
-                          <td>
+                          <td className="w-8 whitespace-nowrap">#</td>
+                          <td className="whitespace-nowrap">
                             {t('sensitiveDetection.columnTaskName', { ns: 'datasetDocuments' })}
                           </td>
-                          <td className="w-24">
+                          <td className="w-24 whitespace-nowrap">
                             {t('sensitiveDetection.columnStatus', { ns: 'datasetDocuments' })}
                           </td>
-                          <td className="w-14">
+                          <td className="w-14 whitespace-nowrap">
                             {t('sensitiveDetection.columnProgress', { ns: 'datasetDocuments' })}
                           </td>
-                          <td className="w-12">
+                          <td className="w-12 whitespace-nowrap">
                             {t('sensitiveDetection.columnMode', { ns: 'datasetDocuments' })}
                           </td>
-                          <td className="w-16">{t('detectionTasks.col.tokens', { ns: 'dataset' })}</td>
-                          <td className="w-20">{t('detectionTasks.col.startedAt', { ns: 'dataset' })}</td>
-                          <td className="w-20">{t('detectionTasks.col.completedAt', { ns: 'dataset' })}</td>
-                          <td className="w-16">{t('detectionTasks.col.durationSec', { ns: 'dataset' })}</td>
-                          <td className="w-[120px]">{t('detectionTasks.col.rate', { ns: 'dataset' })}</td>
-                          <td className="w-16">{t('detectionTasks.col.prompt', { ns: 'dataset' })}</td>
+                          <td className="w-16 whitespace-nowrap">{t('detectionTasks.col.tokens', { ns: 'dataset' })}</td>
+                          <td className="w-20 whitespace-nowrap">{t('detectionTasks.col.startedAt', { ns: 'dataset' })}</td>
+                          <td className="w-20 whitespace-nowrap">{t('detectionTasks.col.completedAt', { ns: 'dataset' })}</td>
+                          {/* 耗时(秒) 单行约 62px，w-16(64px) 放不下会折行，加宽到 w-20 并禁折行 */}
+                          <td className="w-20 whitespace-nowrap">{t('detectionTasks.col.durationSec', { ns: 'dataset' })}</td>
+                          <td className={`${rateColClass} whitespace-nowrap`}>{t('detectionTasks.col.rate', { ns: 'dataset' })}</td>
+                          <td className="w-16 whitespace-nowrap">{t('detectionTasks.col.prompt', { ns: 'dataset' })}</td>
                         </tr>
                       </thead>
                       <tbody className="text-text-secondary">
@@ -1039,10 +1094,8 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                             taskRateText = t('detectionTasks.rate.na.raner', { ns: 'dataset' })
                           }
                           else if (task.kind !== TASK_KIND_MASKING && task.status === 'running') {
-                            // 左表不轮询，无瞬时速度；已进入 processing 阶段有 started 但未结束时提示进行中
-                            taskRateText = processingStartedAt
-                              ? t('detectionTasks.rate.running', { ns: 'dataset' })
-                              : t('detectionTasks.rate.queuing', { ns: 'dataset' })
+                            // 左表不轮询，无瞬时速度；RUNNING 即在执行检测全流程（上传/解析/检测）
+                            taskRateText = t('detectionTasks.rate.running', { ns: 'dataset' })
                           }
                           else if (task.total_completion_tokens != null && task.total_llm_latency != null && task.total_llm_latency > 0) {
                             taskRateText = Math.round(task.total_completion_tokens / task.total_llm_latency).toLocaleString()
@@ -1122,7 +1175,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                   ? elapsedSec.toLocaleString()
                                   : '-'}
                               </td>
-                              <td className="w-[120px] px-3 py-1.5 text-xs text-text-secondary">
+                              <td className={`${rateColClass} px-3 py-1.5 text-xs text-text-secondary`}>
                                 {taskRateText}
                               </td>
                               <td className="w-16 px-3 py-1.5 text-xs">
@@ -1255,7 +1308,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           })}
                         </span>
                       )}
-                      {/* rate: running → instant tok/s / queuing; completed → avg tok/s using processing_started_at to skip queuing */}
+                      {/* rate: running → instant tok/s / estimating; completed → avg tok/s using processing_started_at to skip queuing */}
                       <TaskRate taskDetail={taskDetail} instantRate={instantRate} t={t} />
                     </div>
                   </div>
@@ -1270,7 +1323,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                             {t('sensitiveDetection.stopTask', { ns: 'datasetDocuments' })}
                           </Button>
                         )
-                      : (taskDetail.status === 'pending' || taskDetail.status === 'failed' || taskDetail.status === 'interrupted')
+                      : (taskDetail.status === 'not_started' || taskDetail.status === 'pending' || taskDetail.status === 'failed' || taskDetail.status === 'interrupted')
                         // Single-document tasks are re-run from the document
                         // detail page (检测并保存), not via the batch run endpoint.
                         && taskDetail.kind !== TASK_KIND_DOCUMENT && (

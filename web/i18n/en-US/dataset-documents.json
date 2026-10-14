@@ -697,6 +697,7 @@
   "sensitiveDetection.taskStatus.completed": "Completed",
   "sensitiveDetection.taskStatus.failed": "Failed",
   "sensitiveDetection.taskStatus.interrupted": "Interrupted",
+  "sensitiveDetection.taskStatus.notStarted": "Not Started",
   "sensitiveDetection.taskStatus.pending": "Pending",
   "sensitiveDetection.taskStatus.running": "Running",
   "sensitiveDetection.taskStopped": "Task stopped",

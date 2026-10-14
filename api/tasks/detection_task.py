@@ -17,6 +17,17 @@ display a live progress bar showing "file X of Y, chunk M of N".
 Interrupt handling: between files, the task checks if the task
 status was set to ``interrupted`` by the stop endpoint and exits
 gracefully if so.
+
+Serial execution (hard invariant): the whole detection pipeline is
+tenant-level strictly serial.  Within a task the file loop below
+processes one file at a time (upload → indexing → detection → next
+file).  Across tasks, :func:`_try_claim_serial_execution` gates the
+PENDING → RUNNING transition so at most one detection task per tenant
+is RUNNING at any moment; everything a task does after being picked up
+(upload, segmentation, embedding/indexing, LLM detection) is considered
+"检测中" execution, and every other task stays PENDING (排队中) until the
+running one fully settles.  Stale RUNNING rows left by a killed worker
+are re-queued by ``_recover_stale_running_detection_tasks`` on startup.
 """
 
 import json
@@ -44,7 +55,7 @@ from celery import shared_task
 from celery.exceptions import Retry
 from celery.signals import worker_init
 from flask import current_app, g
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 
 # Pre-import cleanup modules to avoid gevent lazy-import issues
 from core.db.session_factory import session_factory
@@ -730,6 +741,61 @@ def _archive_task_prompt_snapshot(task_id: str) -> None:
         db.session.rollback()
 
 
+def _try_claim_serial_execution(task_id: str) -> bool:
+    """Single-flight claim gating the PENDING → RUNNING transition.
+
+    检测流水线是租户级严格串行的：同租户下任一时刻最多只有一个 RUNNING 检测
+    任务。任务被领取后的所有动作（上传文件、分段、向量化/索引、LLM 敏感检测）
+    都属于"检测中"执行阶段；其余任务保持 PENDING（排队中）等待，由调用方以
+    ``self.retry(countdown=3)`` 轮询重试。
+
+    The check-then-set runs inside a Postgres transaction-scoped advisory
+    lock (``pg_advisory_xact_lock``, auto-released on commit/rollback) so
+    two worker greenlets/processes picking two tasks concurrently cannot
+    both pass the "no RUNNING task" check and double-claim.  The claim
+    itself is a conditional UPDATE (WHERE status = PENDING), so a stop
+    request that lands while the task waits in queue wins the race and the
+    claim is a no-op.
+
+    Returns True when the caller may proceed:
+    - the task is not PENDING anymore (already claimed / terminal) — e.g.
+      the segment-card re-detection re-dispatch of a live RUNNING task —
+      nothing to claim; the impl re-checks the terminal states itself;
+    - or the claim succeeded (task transitioned PENDING → RUNNING).
+
+    Returns False when another detection task of the same tenant is still
+    executing; the caller must retry later and leave the task PENDING.
+    """
+    task = db.session.scalar(select(DetectionTask).where(DetectionTask.id == task_id).limit(1))
+    if not task or task.status != TaskStatus.PENDING:
+        return True
+
+    db.session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": f"detection-task-serial:{task.tenant_id}"},
+    )
+    running_count = db.session.scalar(
+        select(func.count(DetectionTask.id)).where(
+            DetectionTask.tenant_id == task.tenant_id,
+            DetectionTask.status == TaskStatus.RUNNING,
+        )
+    )
+    if running_count:
+        # Rollback ends the transaction and releases the advisory lock
+        # before the caller backs off with self.retry(countdown=3).
+        db.session.rollback()
+        return False
+
+    db.session.execute(
+        DetectionTask.__table__.update()
+        .where(DetectionTask.id == task_id, DetectionTask.status == TaskStatus.PENDING)
+        .values(status=TaskStatus.RUNNING)
+    )
+    # Commit both the claim and the advisory lock release atomically.
+    db.session.commit()
+    return True
+
+
 @shared_task(queue="dataset", bind=True, max_retries=None)
 def run_detection_task(self, task_id: str):
     """Execute a detection task asynchronously with a global safety net.
@@ -754,6 +820,14 @@ def _run_detection_task_impl(self, task_id: str):
     submitting each file for indexing and re-enqueues itself via
     ``self.retry(countdown=3)`` to check back later. This frees the
     Worker to process the indexing task.
+
+    Serial execution: the task may only start working after
+    :func:`_try_claim_serial_execution` transitions it PENDING → RUNNING
+    (tenant-level single-flight).  While another detection task of the
+    same tenant is executing, this tick re-enqueues itself without
+    touching any file rows; the first-tick reset/aggregation below is
+    deferred until the claim succeeds (``claimed_now``), so queued tasks
+    never mutate their files while waiting.
     """
     logger.info("Detection task tick: %s (retry=%s)", task_id, self.request.retries)
 
@@ -766,7 +840,22 @@ def _run_detection_task_impl(self, task_id: str):
         logger.info("Task %s interrupted, stopping", task_id)
         return
 
-    if self.request.retries == 0:
+    claimed_now = False
+    if task.status == TaskStatus.PENDING:
+        if not _try_claim_serial_execution(task_id):
+            logger.info("Detection task %s queued: another task is executing (serial)", task_id)
+            raise self.retry(countdown=3)
+        claimed_now = True
+        # Re-read after the claim: a stop request may have landed while the
+        # task waited in queue (status no longer RUNNING) — never resurrect
+        # an interrupted/failed task by running the reset block below.
+        task = db.session.scalar(select(DetectionTask).where(DetectionTask.id == task_id).limit(1))
+        if not task or task.status != TaskStatus.RUNNING:
+            status = task.status if task else None
+            logger.info("Detection task %s settled (status=%s) right after claim, stopping", task_id, status)
+            return
+
+    if self.request.retries == 0 or claimed_now:
         # Reset in-flight / previously-failed files back to PENDING so a
         # restart retries everything that has not succeeded yet, while
         # DETECTED rows are left untouched (never re-processed, no extra
@@ -777,6 +866,7 @@ def _run_detection_task_impl(self, task_id: str):
                 DetectionTaskFile.task_id == task_id,
                 DetectionTaskFile.status.in_(
                     [
+                        TaskFileStatus.NOT_STARTED,
                         TaskFileStatus.UPLOADING,
                         TaskFileStatus.INDEXING,
                         TaskFileStatus.DETECTING,
@@ -1586,7 +1676,7 @@ def _run_detection_task_impl(self, task_id: str):
 # ---------------------------------------------------------------------------
 
 
-@shared_task(queue="dataset", bind=True)
+@shared_task(queue="dataset", bind=True, max_retries=None)
 def run_document_detection_task(self, task_id: str, segment_ids: list[str] | None = None):
     """Run sensitive detection for a single already-indexed document.
 
@@ -1597,8 +1687,17 @@ def run_document_detection_task(self, task_id: str, segment_ids: list[str] | Non
 
     ``segment_ids`` restricts the sweep to specific segments (single-chunk
     re-detection from the segment card); ``None`` detects the whole document.
+
+    Serial execution: a PENDING task is claimed through
+    :func:`_try_claim_serial_execution` first (tenant-level single-flight)
+    and re-enqueues itself while another detection task of the same tenant
+    is executing — hence ``max_retries=None``.  A re-dispatch of an already
+    RUNNING task (segment re-detection) passes the gate untouched.
     """
     try:
+        if not _try_claim_serial_execution(task_id):
+            logger.info("Document detection task %s queued: another task is executing (serial)", task_id)
+            raise self.retry(countdown=3)
         _run_document_detection_task_impl(task_id, segment_ids=segment_ids)
     except Retry:
         raise

@@ -398,7 +398,9 @@ class DetectionTaskListApi(Resource):
             dataset_id=dataset_id_str,
             name=args.name,
             description=args.description,
-            status=TaskStatus.PENDING,
+            # 新建批量任务默认"未开始"：仅落库不派发，点击开始检测后
+            # 才置 PENDING 进入串行领取门（此时"排队中"才是真排队）。
+            status=TaskStatus.NOT_STARTED,
             mode=mode,
             total_files=len(validated),
             completed_files=0,
@@ -426,7 +428,9 @@ class DetectionTaskListApi(Resource):
                 file_name=file_name,
                 file_size=file_size,
                 char_count=None,
-                status=TaskFileStatus.PENDING,
+                # 与任务的 NOT_STARTED 对应：开始检测时的重置逻辑
+                # 会把文件归位为 PENDING 后才派发执行。
+                status=TaskFileStatus.NOT_STARTED,
                 document_id=None,
                 error_message=None,
             )
@@ -809,6 +813,7 @@ class DetectionTaskRunApi(Resource):
                 DetectionTaskFile.task_id == task_id_str,
                 DetectionTaskFile.status.in_(
                     [
+                        TaskFileStatus.NOT_STARTED,
                         TaskFileStatus.UPLOADING,
                         TaskFileStatus.INDEXING,
                         TaskFileStatus.DETECTING,
@@ -871,8 +876,12 @@ class DetectionTaskRunApi(Resource):
             )
         )
 
+        # Restart goes through the serial execution gate: the task is
+        # re-queued as PENDING and the worker claims it (PENDING → RUNNING)
+        # only when no other detection task of this tenant is executing, so
+        # a restart can never run in parallel with the current task.
         task_update = {
-            "status": TaskStatus.RUNNING,
+            "status": TaskStatus.PENDING,
             "current_file_index": 0,
             "current_chunk_index": 0,
             "current_chunk_total": 0,
@@ -897,7 +906,7 @@ class DetectionTaskRunApi(Resource):
         if earliest_started is not None:
             task_update["started_at"] = earliest_started
 
-        task.status = TaskStatus.RUNNING
+        task.status = TaskStatus.PENDING
         db.session.execute(
             DetectionTask.__table__.update().where(DetectionTask.id == task_id_str).values(**task_update)
         )
@@ -1545,7 +1554,8 @@ class DataRelationOverviewApi(Resource):
                 "pending": _count_rows(
                     select(func.count(DetectionTaskFile.id)).where(
                         DetectionTaskFile.task_id == t.id,
-                        DetectionTaskFile.status == TaskFileStatus.PENDING,
+                        # 未开始的文件归入待处理桶，保证各分桶之和等于总数
+                        DetectionTaskFile.status.in_([TaskFileStatus.PENDING, TaskFileStatus.NOT_STARTED]),
                     )
                 ),
             }

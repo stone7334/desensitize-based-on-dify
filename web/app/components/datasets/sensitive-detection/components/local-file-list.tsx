@@ -5,7 +5,6 @@ import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { CheckboxGroup } from '@langgenius/dify-ui/checkbox-group'
 import { cn } from '@langgenius/dify-ui/cn'
 import { Pagination } from '@langgenius/dify-ui/pagination'
-import { StatusDot } from '@langgenius/dify-ui/status-dot'
 import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
@@ -81,7 +80,6 @@ const LocalFileList: FC<LocalFileListProps> = ({
   selectedPaths,
   onSelectedPathsChange,
   pagination,
-  fileStage = {},
   isDetecting,
   onNavigateDocument,
 }) => {
@@ -110,65 +108,12 @@ const LocalFileList: FC<LocalFileListProps> = ({
 
   const allSelected = allPaths.length > 0 && allPaths.every(p => selectedPaths.includes(p))
 
-  const renderStatus = (file: LocalFileInfo) => {
-    const stage = fileStage[file.absolute_path]
-    const hasDocId = !!file.document_id
-    if (stage === 'detected' || hasDocId || file.available) {
-      return (
-        <span
-          className="inline-flex items-center"
-          title={t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
-        >
-          <StatusDot status="success" className="mr-2" />
-          <span className="text-xs text-util-colors-green-green-600">
-            {t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
-          </span>
-        </span>
-      )
-    }
-    if (stage === 'failed') {
-      return (
-        <span
-          className="inline-flex items-center"
-          title={t('sensitiveDetection.detectFailed', { ns: 'datasetDocuments' })}
-        >
-          <StatusDot status="error" className="mr-2" />
-          <span className="text-xs text-util-colors-red-red-600">
-            {t('sensitiveDetection.localFile.statusFailed', { ns: 'datasetDocuments' })}
-          </span>
-        </span>
-      )
-    }
-    if (stage === 'uploading' || stage === 'indexing' || stage === 'detecting') {
-      const label = stage === 'uploading'
-        ? t('sensitiveDetection.localFile.statusUploading', { ns: 'datasetDocuments' })
-        : stage === 'indexing'
-          ? t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' })
-          : t('sensitiveDetection.notReady', { ns: 'datasetDocuments' })
-      return (
-        <span
-          className="inline-flex items-center"
-          title={label}
-        >
-          <span className="i-ri-loader-2-line size-4 animate-spin text-text-accent" />
-          <span className="ml-2 text-xs text-text-accent">
-            {t('sensitiveDetection.localFile.statusInProgress', { ns: 'datasetDocuments' })}
-          </span>
-        </span>
-      )
-    }
-    return (
-      <span
-        className="inline-flex items-center"
-        title={t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' })}
-      >
-        <StatusDot status="disabled" className="mr-2" />
-        <span className="text-xs text-text-tertiary">
-          {t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' })}
-        </span>
-      </span>
-    )
-  }
+  // 临时占位：批量任务文件列表的状态列暂不展示具体状态，统一显示"-"。
+  // 原状态渲染逻辑（按 fileStage/document_id/available 判定 已检测/失败/
+  // 检测中/未检测）已移除，需要恢复时从 git 历史找回。
+  const renderStatus = (_file: LocalFileInfo) => (
+    <span className="text-xs text-text-tertiary">-</span>
+  )
 
   return (
     <div className="relative mt-3 flex size-full flex-col">

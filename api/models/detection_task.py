@@ -36,6 +36,9 @@ from .types import LongText, StringUUID
 
 
 class TaskStatus:
+    # NOT_STARTED: created but never dispatched — 开始检测后进入 PENDING
+    # （真正排队等待串行领取门），与 PENDING 的语义区分开。
+    NOT_STARTED = "not_started"
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
@@ -59,6 +62,9 @@ class TaskKind:
 
 
 class TaskFileStatus:
+    # NOT_STARTED: 批量任务创建后、点击开始检测前，文件尚未进入排队；
+    # 开始检测/领取任务时的重置逻辑会把它归位为 PENDING。
+    NOT_STARTED = "not_started"
     PENDING = "pending"
     UPLOADING = "uploading"
     INDEXING = "indexing"

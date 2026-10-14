@@ -675,6 +675,7 @@
   "sensitiveDetection.taskStatus.completed": "已完成",
   "sensitiveDetection.taskStatus.failed": "失敗",
   "sensitiveDetection.taskStatus.interrupted": "已中斷",
+  "sensitiveDetection.taskStatus.notStarted": "未開始",
   "sensitiveDetection.taskStatus.pending": "待執行",
   "sensitiveDetection.taskStatus.running": "進行中",
   "sensitiveDetection.taskStopped": "任務已停止",
