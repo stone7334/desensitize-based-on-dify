@@ -42,11 +42,34 @@ import {
   stopDocMaskingTask,
 } from '@/service/knowledge/doc-masking-tasks'
 
-// Front-end-only category id for the doc-masking task list. Detection kinds
-// are 1 (single document) and 2 (batch); masking is a separate table/API so
-// it uses 3 purely as a radio/query-key value and is never sent to the
-// detection endpoint.
+// Front-end-only category ids for the task list radio. Detection kinds are
+// 1 (single document) and 2 (batch); masking is a separate table/API so it
+// uses 3 purely as a radio/query-key value and is never sent to the
+// detection endpoint. 0 = 全部: merge the detection list and the masking
+// list on the client (never sent to any endpoint as a kind filter).
+const TASK_KIND_ALL = 0
 const TASK_KIND_MASKING = 3
+
+// Backend list endpoints cap per-request limit at 100; the 全部 view fetches
+// every page of both sources and paginates the merged rows on the client.
+const MERGE_PAGE_LIMIT = 100
+
+// Fetch every page of a paginated task list so the 全部 view can merge both
+// sources (detection + masking) with complete, correctly ordered rows.
+const fetchAllTaskPages = async <T extends { total: number }>(
+  fetchPage: (page: number) => Promise<T>,
+  pick: (res: T) => DetectionTask[],
+): Promise<DetectionTask[]> => {
+  const first = await fetchPage(1)
+  const rows = [...pick(first)]
+  const pages = Math.ceil(first.total / MERGE_PAGE_LIMIT)
+  const rest = await Promise.all(
+    Array.from({ length: Math.max(0, pages - 1) }, (_, i) => fetchPage(i + 2)),
+  )
+  for (const res of rest)
+    rows.push(...pick(res))
+  return rows
+}
 
 // Adapt masking task rows to the detection list/detail shape so the existing
 // tables can render them unchanged. Fields masking does not collect are
@@ -295,6 +318,16 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   }, [isDragging])
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
+  // The selected task's OWN kind decides which detail/poll/run/stop API to
+  // call (masking tasks have their own endpoints). In the 全部 list the
+  // category radio no longer implies the kind, so track it at selection time.
+  const [selectedTaskIsMasking, setSelectedTaskIsMasking] = useState(false)
+  const selectTask = useCallback((task: Pick<DetectionTask, 'id' | 'kind'> | null) => {
+    // eslint-disable-next-line react/set-state-in-effect
+    setSelectedTaskId(task?.id ?? null)
+    // eslint-disable-next-line react/set-state-in-effect
+    setSelectedTaskIsMasking(task?.kind === TASK_KIND_MASKING)
+  }, [])
   const [taskDetail, setTaskDetail] = useState<DetectionTask | null>(null)
   const [taskFiles, setTaskFiles] = useState<DetectionTaskFile[]>([])
   const [isRunning, setIsRunning] = useState(false)
@@ -344,6 +377,42 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
           limit: res.limit,
         }))
       }
+      // 全部: merge both sources (detection kinds 1+2 + masking) into one
+      // created_at-descending view; pagination is applied client-side.
+      if (queryParams.kind === TASK_KIND_ALL) {
+        return Promise.all([
+          fetchAllTaskPages(
+            page => listDetectionTasks(datasetId, {
+              name: queryParams.name,
+              dateFrom: queryParams.dateFrom,
+              dateTo: queryParams.dateTo,
+              page,
+              limit: MERGE_PAGE_LIMIT,
+            }),
+            res => res.tasks,
+          ),
+          fetchAllTaskPages(
+            page => listDocMaskingTasks(datasetId, {
+              name: queryParams.name,
+              dateFrom: queryParams.dateFrom,
+              dateTo: queryParams.dateTo,
+              page,
+              limit: MERGE_PAGE_LIMIT,
+            }),
+            res => res.tasks.map(adaptMaskingTask),
+          ),
+        ]).then(([detRows, maskRows]) => {
+          const merged = [...detRows, ...maskRows]
+            .sort((a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime())
+          const start = (queryParams.page - 1) * queryParams.limit
+          return {
+            tasks: merged.slice(start, start + queryParams.limit),
+            total: merged.length,
+            page: queryParams.page,
+            limit: queryParams.limit,
+          }
+        })
+      }
       return listDetectionTasks(datasetId, queryParams)
     },
     refetchOnMount: 'always', // 切回来组件 mount 时必重拉，不看缓存
@@ -382,10 +451,9 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     if (!selectedTaskId && taskList.length > 0) {
       const urlTaskId = new URLSearchParams(window.location.search).get('taskId')
       const target = urlTaskId && taskList.some(t => t.id === urlTaskId) ? urlTaskId : taskList[0].id
-      // eslint-disable-next-line react/set-state-in-effect
-      setSelectedTaskId(target)
+      selectTask(taskList.find(t => t.id === target) ?? null)
     }
-  }, [taskList, selectedTaskId])
+  }, [taskList, selectedTaskId, selectTask])
 
   // Reset file page when switching tasks
   useEffect(() => {
@@ -417,7 +485,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       return
     }
 
-    if (appliedTaskKind === TASK_KIND_MASKING) {
+    if (selectedTaskIsMasking) {
       // Masking detail returns all files at once; paginate on the client.
       getDocMaskingTask(datasetId, selectedTaskId)
         .then((data) => {
@@ -446,7 +514,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         setTaskFiles([])
         setFilePagination(null)
       })
-  }, [selectedTaskId, datasetId, filePage, filePageSize, appliedTaskKind])
+  }, [selectedTaskId, datasetId, filePage, filePageSize, selectedTaskIsMasking])
 
   // Poll running task progress
   useEffect(() => {
@@ -457,7 +525,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       try {
         // Masking progress: adapt rows + client-side file slice; it carries no
         // token/latency metrics so the rate window is skipped entirely.
-        if (appliedTaskKind === TASK_KIND_MASKING) {
+        if (selectedTaskIsMasking) {
           const progress = await getDocMaskingTaskProgress(datasetId, taskDetail.id)
           const adaptedTask = adaptMaskingTask(progress.task)
           const all = (progress.files ?? []).map(adaptMaskingFile)
@@ -508,14 +576,14 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
 
     return () => clearInterval(interval)
     // eslint-disable-next-line react/exhaustive-deps
-  }, [taskDetail?.status, taskDetail?.id, datasetId, appliedTaskKind, filePage, filePageSize])
+  }, [taskDetail?.status, taskDetail?.id, datasetId, selectedTaskIsMasking, filePage, filePageSize])
 
   const handleRunTask = useCallback(async () => {
     if (!taskDetail)
       return
     setIsRunning(true)
     try {
-      const updated = appliedTaskKind === TASK_KIND_MASKING
+      const updated = selectedTaskIsMasking
         ? adaptMaskingTask(await runDocMaskingTask(datasetId, taskDetail.id))
         : await runDetectionTask(datasetId, taskDetail.id)
       setTaskDetail(updated)
@@ -525,13 +593,13 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       toast.error((e as Error)?.message || t('sensitiveDetection.taskStartFailed', { ns: 'datasetDocuments' }))
       setIsRunning(false)
     }
-  }, [taskDetail, datasetId, t, appliedTaskKind])
+  }, [taskDetail, datasetId, t, selectedTaskIsMasking])
 
   const handleStopTask = useCallback(async () => {
     if (!taskDetail)
       return
     try {
-      const updated = appliedTaskKind === TASK_KIND_MASKING
+      const updated = selectedTaskIsMasking
         ? adaptMaskingTask(await stopDocMaskingTask(datasetId, taskDetail.id))
         : await stopDetectionTask(datasetId, taskDetail.id)
       setTaskDetail(updated)
@@ -541,7 +609,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     catch (e: unknown) {
       toast.error((e as Error)?.message || t('sensitiveDetection.stopTaskFailed', { ns: 'datasetDocuments' }))
     }
-  }, [taskDetail, datasetId, t, appliedTaskKind])
+  }, [taskDetail, datasetId, t, selectedTaskIsMasking])
 
   const handleViewDocument = useCallback((documentId: string) => {
     router.push(`/datasets/${datasetId}/documents/${documentId}`)
@@ -559,11 +627,11 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     // Apply the pending category radio; when it changed, drop the selected
     // task so the right panel doesn't keep showing the other category.
     if (selectedTaskKind !== appliedTaskKind)
-      setSelectedTaskId(null)
+      selectTask(null)
     setAppliedTaskKind(selectedTaskKind)
     setSelectedTaskIds(new Set())
     setCurrentPage(1)
-  }, [filterName, filterDateFrom, filterDateTo, selectedTaskKind, appliedTaskKind])
+  }, [filterName, filterDateFrom, filterDateTo, selectedTaskKind, appliedTaskKind, selectTask])
 
   const handleClearFilters = useCallback(() => {
     setFilterName('')
@@ -623,7 +691,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     if (!window.confirm(t('sensitiveDetection.confirmBatchDelete', { ns: 'datasetDocuments' })))
       return
     try {
-      const result = appliedTaskKind === TASK_KIND_MASKING
+      const result = selectedTaskIsMasking
         ? await batchDeleteDocMaskingTasks(datasetId, Array.from(selectedTaskIds))
         : await batchDeleteDetectionTasks(datasetId, Array.from(selectedTaskIds))
       if (result.deleted_count > 0) {
@@ -631,14 +699,14 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       }
       setSelectedTaskIds(new Set())
       if (selectedTaskId && selectedTaskIds.has(selectedTaskId)) {
-        setSelectedTaskId(null)
+        selectTask(null)
       }
       refetchTaskList()
     }
     catch (e: unknown) {
       toast.error((e as Error)?.message || t('sensitiveDetection.deleteTaskFailed', { ns: 'datasetDocuments' }))
     }
-  }, [selectedTaskIds, datasetId, t, selectedTaskId, refetchTaskList, appliedTaskKind])
+  }, [selectedTaskIds, datasetId, t, selectedTaskId, refetchTaskList, selectTask, selectedTaskIsMasking])
 
   const embeddingProgress = useMemo(() => {
     if (!taskDetail)
@@ -652,10 +720,9 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   }, [taskDetail])
 
   // Masking tasks use masking-specific status wording (脱敏中) while the
-  // detection categories keep the generic 进行中/解析中 labels.
-  const isMaskingCategory = appliedTaskKind === TASK_KIND_MASKING
-
-  const statusBadge = (status: string) => {
+  // detection tasks keep the generic 进行中/解析中 labels. The wording follows
+  // each task's own kind so the 全部 (mixed-kind) list renders per row.
+  const statusBadge = (status: string, kind?: number) => {
     switch (status) {
       case 'completed':
         return (
@@ -685,13 +752,13 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         return (
           <span
             className="inline-flex items-center whitespace-nowrap"
-            title={isMaskingCategory
+            title={kind === TASK_KIND_MASKING
               ? t('docMasking.statusRunning', { ns: 'datasetDocuments' })
               : t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' })}
           >
             <span className="i-ri-loader-2-line size-4 animate-spin text-text-accent" />
             <span className="ml-2 text-xs text-text-accent">
-              {isMaskingCategory
+              {kind === TASK_KIND_MASKING
                 ? t('docMasking.statusRunning', { ns: 'datasetDocuments' })
                 : t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' })}
             </span>
@@ -736,7 +803,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     }
   }
 
-  const fileStatusIcon = (status: string) => {
+  const fileStatusIcon = (status: string, kind?: number) => {
     // 徽标：图标 + 中文，样式与左侧任务列表状态列一致
     const badgeMap: Record<string, { icon: string, text: string, label: string }> = {
       detected: {
@@ -762,7 +829,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       indexing: {
         icon: 'i-ri-loader-2-line animate-spin text-text-accent',
         text: 'text-text-accent',
-        label: isMaskingCategory
+        label: kind === TASK_KIND_MASKING
           ? t('docMasking.statusMasking', { ns: 'datasetDocuments' })
           : t('sensitiveDetection.localFile.statusProcessing', { ns: 'datasetDocuments' }),
       },
@@ -774,7 +841,8 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
       pending: {
         icon: 'i-ri-time-line text-text-tertiary',
         text: 'text-text-tertiary',
-        label: t('sensitiveDetection.localFile.statusPending', { ns: 'datasetDocuments' }),
+        // 右侧任务文件表格状态列用"排队中"；本地文件列表等模块仍引用"未检测"，互不影响
+        label: t('list.status.queuing', { ns: 'datasetDocuments' }),
       },
     }
     const badge = badgeMap[status] ?? badgeMap.pending
@@ -839,6 +907,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
               className="flex items-center gap-3"
             >
               {[
+                { kind: TASK_KIND_ALL, label: t('detectionTasks.category.all', { ns: 'dataset' }) },
                 { kind: TASK_KIND_DOCUMENT, label: t('detectionTasks.category.document', { ns: 'dataset' }) },
                 { kind: TASK_KIND_BATCH, label: t('detectionTasks.category.batch', { ns: 'dataset' }) },
                 { kind: TASK_KIND_MASKING, label: t('detectionTasks.category.masking', { ns: 'dataset' }) },
@@ -947,7 +1016,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           <td className="w-20">{t('detectionTasks.col.startedAt', { ns: 'dataset' })}</td>
                           <td className="w-20">{t('detectionTasks.col.completedAt', { ns: 'dataset' })}</td>
                           <td className="w-16">{t('detectionTasks.col.durationSec', { ns: 'dataset' })}</td>
-                          <td className="w-24">{t('detectionTasks.col.rate', { ns: 'dataset' })}</td>
+                          <td className="w-[120px]">{t('detectionTasks.col.rate', { ns: 'dataset' })}</td>
                           <td className="w-16">{t('detectionTasks.col.prompt', { ns: 'dataset' })}</td>
                         </tr>
                       </thead>
@@ -991,7 +1060,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           return (
                             <tr
                               key={task.id}
-                              onClick={() => setSelectedTaskId(task.id)}
+                              onClick={() => selectTask(task)}
                               className={`cursor-pointer border-b border-divider-subtle ${
                                 selectedTaskId === task.id
                                   ? 'bg-state-base-hover'
@@ -1021,7 +1090,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                 )}
                               </td>
                               <td className="w-24 px-3 py-1.5">
-                                {statusBadge(task.status)}
+                                {statusBadge(task.status, task.kind)}
                               </td>
                               <td className="w-14 px-3 py-1.5 text-xs text-text-tertiary">
                                 {task.completed_files}
@@ -1053,7 +1122,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                   ? elapsedSec.toLocaleString()
                                   : '-'}
                               </td>
-                              <td className="w-24 px-3 py-1.5 text-xs text-text-secondary">
+                              <td className="w-[120px] px-3 py-1.5 text-xs text-text-secondary">
                                 {taskRateText}
                               </td>
                               <td className="w-16 px-3 py-1.5 text-xs">
@@ -1149,7 +1218,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                       </p>
                     )}
                     <div className="mt-2 flex items-center gap-3 text-xs text-text-tertiary">
-                      {statusBadge(taskDetail.status)}
+                      {statusBadge(taskDetail.status, taskDetail.kind)}
                       <span>
                         {t('detectionTasks.detail.fileProgress', {
                           ns: 'dataset',
@@ -1437,7 +1506,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                     </td>
                                     <td className="w-24 px-3 py-1.5 text-left">
                                       <div className="flex items-center">
-                                        {fileStatusIcon(file.status)}
+                                        {fileStatusIcon(file.status, taskDetail?.kind)}
                                       </div>
                                     </td>
                                     <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">

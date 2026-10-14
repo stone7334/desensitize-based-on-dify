@@ -14,7 +14,7 @@ from flask_restx import Resource, fields
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select, type_coerce, update
 from sqlalchemy.dialects.postgresql import JSONB
-from werkzeug.exceptions import Forbidden, NotFound
+from werkzeug.exceptions import Forbidden, InternalServerError, NotFound
 
 import services
 from controllers.common.schema import register_schema_model
@@ -1003,6 +1003,94 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str, scope_ctx=None)
     yield f"data: {json.dumps({'event': 'done', 'updated': updated, 'failed': failed, 'total': total})}\n\n"
 
 
+def _stream_detect_preview(
+    document_id: str,
+    tenant_id: str,
+    segment_ids: list[str] | None = None,
+    scope_ctx=None,
+):
+    """Generator that detects sensitive entities segment-by-segment and yields
+    SSE-formatted progress events **without persisting results to the database**.
+
+    Powers the "检测仅浏览" button on the document detail page. Unlike
+    :func:`_stream_detect_and_persist`, this generator:
+
+    - Reads ``seg.get_sign_content()`` (signed URLs) instead of ``seg.content``
+      so image references in the formatted text remain valid for the frontend
+      preview renderer.
+    - Does **not** write ``sensitive_entities_*`` columns, token-usage records,
+      or image-detection results to the database.
+    - Includes a ``formatted_text`` field in every ``progress`` event so the
+      frontend can render annotations immediately in memory.
+
+    Yields ``data: {json}\\n\\n`` lines with one of these shapes:
+    - ``{"event": "start", "total": N, "mode": "2"}``
+    - ``{"event": "progress", "current": i, "total": N, "segment_id": "...", "entities": k, "formatted_text": "..."}``
+    - ``{"event": "done", "updated": U, "failed": F, "total": N}``
+    - ``{"event": "model_unavailable", "segment_id": "...", "message": "..."}``
+    """
+    segment_query = (
+        select(DocumentSegment)
+        .where(
+            DocumentSegment.document_id == document_id,
+            DocumentSegment.tenant_id == tenant_id,
+            DocumentSegment.enabled == True,
+            DocumentSegment.status == SegmentStatus.COMPLETED,
+        )
+        .order_by(DocumentSegment.position.asc())
+    )
+    if segment_ids:
+        segment_query = segment_query.where(DocumentSegment.id.in_(segment_ids))
+    segments = db.session.scalars(segment_query).all()
+
+    # Filter out empty segments up front so "total" reflects real work.
+    pending = [(i + 1, seg) for i, seg in enumerate(segments) if seg.content and seg.content.strip()]
+    total = len(pending)
+
+    _, _, get_all_sensitive_info = _get_raner_funcs()
+    mode = get_current_pii_mode()
+
+    yield f"data: {json.dumps({'event': 'start', 'total': total, 'mode': mode})}\n\n"
+
+    updated = 0
+    failed = 0
+    for idx, seg in pending:
+        # Use sign_content (signed URLs) so image references in the formatted
+        # text remain valid for the frontend preview renderer.
+        raw = seg.get_sign_content()
+        try:
+            ents, _ = get_all_sensitive_info(
+                raw, mode=mode, tenant_id=tenant_id, return_metadata=True, scope_ctx=scope_ctx
+            )
+            formatted = _format_text_with_entities(raw, ents or [])
+            updated += 1
+            ent_count = len(ents) if ents else 0
+        except (InvokeAuthorizationError, InvokeServerUnavailableError) as e:
+            # Environment-level fault (model backend down / auth broken):
+            # emit a dedicated event and abort detection.
+            logger.exception("Model service unavailable during preview (segment %s, mode %s)", seg.id, mode)
+            payload = {'event': 'model_unavailable', 'segment_id': str(seg.id), 'message': str(e)}
+            yield f"data: {json.dumps(payload)}\n\n"
+            return
+        except Exception:
+            logger.exception("Sensitive detection failed for preview segment %s", seg.id)
+            failed += 1
+            ent_count = 0
+            formatted = raw
+
+        progress_payload = {
+            "event": "progress",
+            "current": idx,
+            "total": total,
+            "segment_id": str(seg.id),
+            "entities": ent_count,
+            "formatted_text": formatted,
+        }
+        yield f"data: {json.dumps(progress_payload)}\n\n"
+
+    yield f"data: {json.dumps({'event': 'done', 'updated': updated, 'failed': failed, 'total': total})}\n\n"
+
+
 @console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/segments/detect-sensitive-save-stream")
 class DatasetSensitiveDetectSaveStreamApi(Resource):
     @console_ns.doc("dataset_sensitive_detect_save_stream")
@@ -1070,6 +1158,91 @@ class DatasetSensitiveDetectSaveStreamApi(Resource):
             headers={
                 "Cache-Control": "no-cache",
                 "X-Accel-Buffering": "no",  # disable nginx buffering
+            },
+        )
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/segments/detect-preview-stream")
+class DatasetSensitiveDetectPreviewStreamApi(Resource):
+    @console_ns.doc("dataset_sensitive_detect_preview_stream")
+    @console_ns.doc(description="Stream sensitive-entity detection progress (SSE) without persisting results")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "document_id": "Document ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self, dataset_id: UUID, document_id: UUID):
+        """Stream sensitive-entity detection progress as Server-Sent Events
+        **without saving results to the database**.
+
+        Powers the "检测仅浏览" button on the document detail page. Unlike
+        :class:`DatasetSensitiveDetectSaveStreamApi`, this endpoint:
+
+        - Does not write ``sensitive_entities_*`` columns or token-usage records.
+        - Does not run image detection.
+        - Sends ``formatted_text`` in every ``progress`` event so the frontend
+          can render annotations immediately in memory.
+
+        Pass an optional JSON body ``{"segment_ids": ["..."]}`` to restrict the
+        sweep to specific segments (the current page); omit it to detect the
+        whole document.
+        """
+        current_user, current_tenant_id = current_account_with_tenant()
+
+        dataset_id_str = str(dataset_id)
+        dataset = DatasetService.get_dataset(dataset_id_str)
+        if not dataset:
+            raise NotFound("Dataset not found.")
+        try:
+            DatasetService.check_dataset_permission(dataset, current_user)
+        except services.errors.account.NoPermissionError as e:
+            raise Forbidden(str(e))
+
+        document_id_str = str(document_id)
+        document = DocumentService.get_document(dataset_id_str, document_id_str)
+        if not document:
+            raise NotFound("Document not found.")
+
+        if not current_user.is_dataset_editor:
+            raise Forbidden()
+
+        # Optional segment restriction (current page only).
+        body = request.get_json(silent=True) or {}
+        raw_ids = body.get("segment_ids")
+        if raw_ids and isinstance(raw_ids, list):
+            segment_ids = [sid.strip() for sid in raw_ids if isinstance(sid, str) and sid.strip()] or None
+        else:
+            segment_ids = None
+
+        mode = get_current_pii_mode()
+
+        # Pre-check model availability BEFORE constructing the streaming
+        # Response so that model-availability errors surface as a proper
+        # 400 JSON response instead of an SSE stream.
+        scope_ctx = None
+        try:
+            if mode in ("2", "3"):
+                from internal.memprivacy.memprivacy_infer import _ensure_model_available
+
+                _ensure_model_available(tenant_id=current_tenant_id, mode=mode)
+                scope_ctx = load_memprivacy_scope_context()
+            else:
+                from internal.raner_local.raner_infer import _ensure_raner_available
+
+                _ensure_raner_available()
+        except ValueError as e:
+            raise ModelNotConfiguredError(str(e))
+        except ScopeContextError as e:
+            logger.exception("Detection taxonomy unavailable before preview streaming task")
+            raise InternalServerError(str(e))
+
+        return Response(
+            stream_with_context(
+                _stream_detect_preview(document_id_str, current_tenant_id, segment_ids, scope_ctx=scope_ctx)
+            ),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
             },
         )
 

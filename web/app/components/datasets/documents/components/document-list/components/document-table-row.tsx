@@ -142,7 +142,11 @@ const DocumentTableRow = React.memo(({
         {formatTime(doc.created_at, t('dateTimeFormat', { ns: 'datasetHitTesting' }) as string)}
       </td>
       <td>
-        <StatusItem status={doc.display_status} detecting={doc.sensitive_detecting} />
+        <StatusItem
+          status={doc.display_status}
+          detecting={doc.sensitive_detection_state === 'running'}
+          queued={doc.sensitive_detection_state === 'queued'}
+        />
       </td>
       <td>
         <Operations

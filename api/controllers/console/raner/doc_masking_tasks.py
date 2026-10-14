@@ -36,6 +36,7 @@ from core.rag.extractor.doc_converter import (
 from extensions.ext_database import db
 from internal.txt_mask.text_encoding import read_text_file
 from libs.login import current_account_with_tenant, login_required
+from models.account import TenantAccountJoin, TenantAccountRole
 from models.dataset import Dataset
 from models.doc_masking_task import (
     DocMaskingTask,
@@ -43,6 +44,7 @@ from models.doc_masking_task import (
     DocMaskingTaskFileStatus,
     DocMaskingTaskStatus,
 )
+from services.custom_role_service import CustomRoleService
 from services.dataset_service import DatasetService
 
 from .ner import (
@@ -302,6 +304,32 @@ def _check_dataset_permission(dataset_id_str: str, current_user) -> Dataset:
 
         raise Forbidden()
     return dataset
+
+
+def _can_view_across_datasets(current_user, current_tenant_id: str) -> bool:
+    """Whether the current member checked the ``cross_dataset_view`` pseudo-menu.
+
+    Resolves the member's ``TenantAccountJoin`` (built-in role + layered
+    custom role) the same way the workspace info endpoint does, then defers
+    to ``CustomRoleService.can_view_across_datasets``. Members without a join
+    row (or with an unknown role value) fall back to False so the lookup
+    stays dataset-scoped.
+    """
+    join = db.session.scalar(
+        select(TenantAccountJoin)
+        .where(
+            TenantAccountJoin.tenant_id == current_tenant_id,
+            TenantAccountJoin.account_id == current_user.id,
+        )
+        .limit(1)
+    )
+    if join is None:
+        return False
+    try:
+        role = TenantAccountRole(join.role)
+    except ValueError:
+        return False
+    return CustomRoleService.can_view_across_datasets(current_tenant_id, role, join.custom_role_id)
 
 
 # ---------------------------------------------------------------------------
@@ -629,6 +657,12 @@ class DocMaskingTaskByFileApi(Resource):
     while task rows store the realpath casing (``D:\\...``); the Windows
     filesystem itself is case-insensitive. Returns ``null`` when no completed
     masked copy exists.
+
+    Scoping: rows are filtered to the URL dataset by default. Members whose
+    custom role checked the ``cross_dataset_view`` pseudo-menu may resolve
+    masked copies recorded under ANY dataset of the same tenant — the output
+    is a physical file next to the original, visible from every dataset
+    browsing the same folder (same convention as ``mappings``).
     """
 
     @console_ns.doc("get_doc_masking_task_by_file")
@@ -650,16 +684,21 @@ class DocMaskingTaskByFileApi(Resource):
         # Validates whitelist / traversal and confirms the original exists.
         normalized = _validate_local_file_path(file_path, DOC_MASKING_ALLOWED_EXTENSIONS)
 
+        conditions = [
+            DocMaskingTaskFile.tenant_id == current_tenant_id,
+            # Case-insensitive path match (Windows drive-letter casing)
+            func.lower(DocMaskingTaskFile.file_path) == normalized.lower(),
+            DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+            DocMaskingTaskFile.output_path.is_not(None),
+        ]
+        # Dataset-scoped by default; the cross_dataset_view pseudo-menu lifts
+        # the scoping to the whole tenant (see class docstring).
+        if not _can_view_across_datasets(current_user, current_tenant_id):
+            conditions.append(DocMaskingTaskFile.dataset_id == dataset_id_str)
+
         row = db.session.execute(
             select(DocMaskingTaskFile)
-            .where(
-                DocMaskingTaskFile.tenant_id == current_tenant_id,
-                DocMaskingTaskFile.dataset_id == dataset_id_str,
-                # Case-insensitive path match (Windows drive-letter casing)
-                func.lower(DocMaskingTaskFile.file_path) == normalized.lower(),
-                DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
-                DocMaskingTaskFile.output_path.is_not(None),
-            )
+            .where(*conditions)
             .order_by(DocMaskingTaskFile.completed_at.desc().nullslast(), DocMaskingTaskFile.id.desc())
             .limit(1)
         ).scalar_one_or_none()
@@ -785,6 +824,11 @@ class DocMaskingTaskFileEntitiesApi(Resource):
     ``location`` (paragraph / table-row-column); image entities carry the
     image part ordinal/name and a 0-1000 ``image_bbox``. Rows masked before
     the detail columns existed return empty lists.
+
+    Scoping follows ``by-file``: dataset-scoped by default, lifted to the
+    whole tenant for members whose custom role checked the
+    ``cross_dataset_view`` pseudo-menu (otherwise the sidebar would 404
+    exactly when the cross-dataset preview starts working).
     """
 
     @console_ns.doc("get_doc_masking_task_file_entities")
@@ -799,13 +843,16 @@ class DocMaskingTaskFileEntitiesApi(Resource):
 
         _check_dataset_permission(dataset_id_str, current_user)
 
-        row = db.session.scalar(
-            select(DocMaskingTaskFile).where(
-                DocMaskingTaskFile.id == str(file_id),
-                DocMaskingTaskFile.tenant_id == current_tenant_id,
-                DocMaskingTaskFile.dataset_id == dataset_id_str,
-            )
-        )
+        conditions = [
+            DocMaskingTaskFile.id == str(file_id),
+            DocMaskingTaskFile.tenant_id == current_tenant_id,
+        ]
+        # Mirrors ``by-file``: dataset-scoped unless the member's custom role
+        # checked the cross_dataset_view pseudo-menu.
+        if not _can_view_across_datasets(current_user, current_tenant_id):
+            conditions.append(DocMaskingTaskFile.dataset_id == dataset_id_str)
+
+        row = db.session.scalar(select(DocMaskingTaskFile).where(*conditions))
         if not row:
             return {"error": "Task file not found"}, 404
 

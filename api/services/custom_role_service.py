@@ -40,7 +40,14 @@ MenuKey = Literal[
     "tools",
     "plugins",
     "members",
+    "cross_dataset_view",
 ]
+
+# Pseudo-menu capability (not a nav menu): members of a custom role with this
+# key checked may resolve masked artifacts and their entity details across all
+# datasets of the tenant. Excluded from every built-in menu set, so built-in
+# roles keep the dataset-scoped behaviour and only custom roles opt in.
+CROSS_DATASET_MENU_KEY = "cross_dataset_view"
 
 MENU_MIN_ROLE: dict[str, TenantAccountRole] = {
     # explore/apps/tools/plugins are visible to plain normal members in the
@@ -55,6 +62,7 @@ MENU_MIN_ROLE: dict[str, TenantAccountRole] = {
     "tools": TenantAccountRole.NORMAL,
     "plugins": TenantAccountRole.NORMAL,
     "members": TenantAccountRole.ADMIN,
+    "cross_dataset_view": TenantAccountRole.NORMAL,
 }
 
 # Menus a dataset_operator can see, mirroring current header behaviour
@@ -77,15 +85,28 @@ class CustomRoleService:
 
     @staticmethod
     def get_builtin_menus(role: TenantAccountRole) -> list[str]:
-        """Fixed menu set for a built-in role, reproducing current header behaviour."""
+        """Fixed menu set for a built-in role, reproducing current header behaviour.
+
+        The ``cross_dataset_view`` pseudo-menu is never part of a built-in set:
+        it only exists as an explicit opt-in checkbox on custom roles, so
+        built-in members keep today's dataset-scoped lookups.
+        """
         if role in (TenantAccountRole.OWNER, TenantAccountRole.ADMIN):
-            return list(MENU_MIN_ROLE.keys())
+            return [key for key in MENU_MIN_ROLE if key != CROSS_DATASET_MENU_KEY]
         if role == TenantAccountRole.EDITOR:
-            return [key for key, min_role in MENU_MIN_ROLE.items() if min_role != TenantAccountRole.ADMIN]
+            return [
+                key
+                for key, min_role in MENU_MIN_ROLE.items()
+                if min_role != TenantAccountRole.ADMIN and key != CROSS_DATASET_MENU_KEY
+            ]
         if role == TenantAccountRole.DATASET_OPERATOR:
             return list(_DATASET_OPERATOR_MENUS)
         # NORMAL
-        return [key for key, min_role in MENU_MIN_ROLE.items() if min_role == TenantAccountRole.NORMAL]
+        return [
+            key
+            for key, min_role in MENU_MIN_ROLE.items()
+            if min_role == TenantAccountRole.NORMAL and key != CROSS_DATASET_MENU_KEY
+        ]
 
     @staticmethod
     def resolve_bottom_role(menus: list[str]) -> TenantAccountRole:
@@ -261,3 +282,13 @@ class CustomRoleService:
             if role_row is not None:
                 return list(role_row.menus)
         return CustomRoleService.get_builtin_menus(role)
+
+    @staticmethod
+    def can_view_across_datasets(tenant_id: str, role: TenantAccountRole, custom_role_id: str | None) -> bool:
+        """Whether the workspace identity may view masked artifacts tenant-wide.
+
+        Only custom roles that checked the ``cross_dataset_view`` pseudo-menu
+        qualify; built-in roles never carry it (see :meth:`get_builtin_menus`),
+        so their lookups stay dataset-scoped.
+        """
+        return CROSS_DATASET_MENU_KEY in CustomRoleService.get_accessible_menus(tenant_id, role, custom_role_id)

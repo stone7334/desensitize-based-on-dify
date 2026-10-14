@@ -42,6 +42,7 @@ if not _api_dir_in_path:
 # any greenlet runs.
 from celery import shared_task
 from celery.exceptions import Retry
+from celery.signals import worker_init
 from flask import current_app, g
 from sqlalchemy import delete, func, select
 
@@ -81,6 +82,7 @@ from models.detection_task import (
     DetectionTask,
     DetectionTaskFile,
     TaskFileStatus,
+    TaskKind,
     TaskStatus,
 )
 from models.model import UploadFile
@@ -232,8 +234,32 @@ def _detect_segments_and_update_progress(
     completion_tokens = 0
     llm_latency = 0.0
 
+    # 预写总段数 + 起始段号，让前端在首段推理期间就能显示
+    # 「共 X 段 / 检测到第 1 段」，而不必等到第一段处理完
+    # （L312-313 才首次写入 total）。
+    if total > 0:
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(DetectionTask.id == task_id)
+            .values(
+                current_chunk_index=1,
+                current_chunk_total=total,
+            )
+        )
+        db.session.commit()
+
     for idx, seg in pending:
         logger.info("Detecting segment %d/%d (id=%s, len=%d)", idx, total, seg.id, len(seg.content))
+        # 段处理前预写进度，让前端在推理期间就显示「检测到第 idx 段」。
+        db.session.execute(
+            DetectionTask.__table__.update()
+            .where(DetectionTask.id == task_id)
+            .values(
+                current_chunk_index=idx,
+                current_chunk_total=total,
+            )
+        )
+        db.session.commit()
         raw = seg.content
         try:
             result = _preloaded_get_all_sensitive_info(
@@ -1961,3 +1987,53 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
         total_segments,
         failed,
     )
+
+
+@worker_init.connect
+def _recover_stale_running_detection_tasks(sender=None, **kwargs):
+    """Re-enqueue detection tasks left RUNNING by a killed/restarted worker.
+
+    The RUNNING flag is written when the worker picks a task up (early ack),
+    so when the worker process exits mid-task (restart, crash, deploy) the DB
+    keeps the stale RUNNING state forever: the task is never scheduled again
+    and the UI shows a false 检测中. ``worker_init`` fires before the consumer
+    starts, so anything still RUNNING here is guaranteed stale (no race with
+    a freshly picked-up task).
+
+    Each stale task is re-dispatched (oldest first) and reset to PENDING, so
+    in solo/single-process mode it queues behind any work already queued and
+    resumes when reached: the re-run path resets in-flight files to PENDING
+    and keeps DETECTED ones (file-level resume, no double token cost).
+    """
+    from app import app  # local import: resolve the Flask app at signal time
+
+    with app.app_context():
+        stale_tasks = db.session.scalars(
+            select(DetectionTask)
+            .where(DetectionTask.status == TaskStatus.RUNNING)
+            .order_by(DetectionTask.created_at.asc(), DetectionTask.id.asc())
+        ).all()
+        if not stale_tasks:
+            return
+        for task in stale_tasks:
+            try:
+                # kind=1 tasks run via run_document_detection_task, kind=2
+                # (batch) via run_detection_task — same split as creation.
+                if task.kind == TaskKind.DOCUMENT:
+                    run_document_detection_task.delay(task.id)
+                else:
+                    run_detection_task.delay(task.id)
+                db.session.execute(
+                    DetectionTask.__table__.update()
+                    .where(DetectionTask.id == task.id, DetectionTask.status == TaskStatus.RUNNING)
+                    .values(status=TaskStatus.PENDING)
+                )
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                logger.exception("Startup recovery failed for detection task %s", task.id)
+        logger.warning(
+            "Startup recovery: re-enqueued %d detection task(s) left RUNNING by a previous worker: %s",
+            len(stale_tasks),
+            ", ".join(t.id for t in stale_tasks),
+        )

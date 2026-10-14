@@ -38,6 +38,8 @@ export type SensitiveDetectionContextValue = {
   isDetecting: boolean
   /** Whether detection-and-save (persist to DB) is currently running */
   isSaving: boolean
+  /** Whether the in-flight detect-and-save task is still queued (PENDING) */
+  isQueued: boolean
   /** Streaming detection progress: current segment index (1-based, 0 = not started) */
   saveProgressCurrent: number
   /** Streaming detection progress: total segments to process */
@@ -71,8 +73,8 @@ export type SensitiveDetectionContextValue = {
    *  resolve the scroll once the segment DOM has appeared.
    */
   setTargetEntity: (target: TargetEntityLocation) => void
-  /** Run detection on the current page segments */
-  runDetection: () => Promise<void>
+  /** Run detection on the current page segments (streaming, no DB write) */
+  runDetection: (datasetId: string, documentId: string) => Promise<void>
   /** Detect sensitive info across ALL document segments and persist annotated content to DB */
   runDetectionAndSave: (datasetId: string, documentId: string) => Promise<void>
   /** Detect sensitive info for ONE segment (single-chunk re-detect) and persist to DB */
@@ -93,6 +95,7 @@ export const SensitiveDetectionContext = createContext<SensitiveDetectionContext
   annotatedChunks: {},
   isDetecting: false,
   isSaving: false,
+  isQueued: false,
   saveProgressCurrent: 0,
   saveProgressTotal: 0,
   detectProgressCurrent: 0,

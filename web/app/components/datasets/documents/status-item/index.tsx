@@ -32,6 +32,8 @@ type StatusItemProps = {
   errorMessage?: string
   /** In-flight single-document sensitive detection: overrides the dot with a spinner */
   detecting?: boolean
+  /** Queued single-document sensitive detection (task still PENDING): shows "排队中" */
+  queued?: boolean
   detail?: {
     enabled: boolean
     archived: boolean
@@ -40,7 +42,7 @@ type StatusItemProps = {
   datasetId?: string
   onUpdate?: (operationName?: string) => void
 }
-const StatusItem = ({ status, reverse = false, scene = 'list', textCls = '', errorMessage, detecting = false, datasetId = '', detail, onUpdate }: StatusItemProps) => {
+const StatusItem = ({ status, reverse = false, scene = 'list', textCls = '', errorMessage, detecting = false, queued = false, datasetId = '', detail, onUpdate }: StatusItemProps) => {
   const { t } = useTranslation()
   const DOC_INDEX_STATUS_MAP = useIndexStatus()
   const localStatus = status.toLowerCase() as keyof typeof DOC_INDEX_STATUS_MAP
@@ -78,9 +80,12 @@ const StatusItem = ({ status, reverse = false, scene = 'list', textCls = '', err
   const embedding = useMemo(() => {
     return ['queuing', 'indexing', 'paused'].includes(localStatus)
   }, [localStatus])
+  const showQueued = queued && !detecting
   const statusTextColor = detecting
     ? 'text-text-primary'
-    : STATUS_TEXT_COLOR_MAP[statusItem.status]
+    : showQueued
+      ? STATUS_TEXT_COLOR_MAP.warning
+      : STATUS_TEXT_COLOR_MAP[statusItem.status]
   return (
     <div className={cn('flex items-center', detecting && '-ml-[7px]', reverse ? 'flex-row-reverse' : '', scene === 'detail' ? s.statusItemDetail : '')}>
       {detecting
@@ -88,10 +93,14 @@ const StatusItem = ({ status, reverse = false, scene = 'list', textCls = '', err
             <i className={cn('i-ri-loader-2-line size-3.5 animate-spin motion-reduce:animate-none', reverse ? 'ml-2' : 'mr-2', 'text-text-primary')} aria-hidden="true" />
           )
         : (
-            <StatusDot status={statusItem.status} className={reverse ? 'ml-2' : 'mr-2'} />
+            <StatusDot status={showQueued ? 'warning' : statusItem.status} className={reverse ? 'ml-2' : 'mr-2'} />
           )}
       <span className={cn(`${statusTextColor} text-sm`, textCls)}>
-        {detecting ? t('list.status.sensitiveDetecting', { ns: 'datasetDocuments' }) : statusItem.text}
+        {detecting
+          ? t('list.status.sensitiveDetecting', { ns: 'datasetDocuments' })
+          : showQueued
+            ? t('list.status.queuing', { ns: 'datasetDocuments' })
+            : statusItem.text}
       </span>
       {errorMessage && (
         <Infotip

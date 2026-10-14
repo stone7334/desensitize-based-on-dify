@@ -61,6 +61,7 @@ const MetadataDocument: FC<Props> = ({
   const fetchAllEntities = useSensitiveDetectionSelector(s => s.fetchAllEntities)
   const isDetecting = useSensitiveDetectionSelector(s => s.isDetecting)
   const isSaving = useSensitiveDetectionSelector(s => s.isSaving)
+  const isQueued = useSensitiveDetectionSelector(s => s.isQueued)
   const saveProgressCurrent = useSensitiveDetectionSelector(s => s.saveProgressCurrent)
   const saveProgressTotal = useSensitiveDetectionSelector(s => s.saveProgressTotal)
   const detectProgressCurrent = useSensitiveDetectionSelector(s => s.detectProgressCurrent)
@@ -87,8 +88,8 @@ const MetadataDocument: FC<Props> = ({
   const imageEngineLabel = IMAGE_ENGINE_LABELS[imageEngine] || IMAGE_ENGINE_LABELS.vl
 
   const handleStartDetection = React.useCallback(() => {
-    runDetection()
-  }, [runDetection])
+    runDetection(datasetId, documentId)
+  }, [runDetection, datasetId, documentId])
 
   const handleDetectAndSave = React.useCallback(() => {
     runDetectionAndSave(datasetId, documentId)
@@ -239,9 +240,11 @@ const MetadataDocument: FC<Props> = ({
             <div className="mt-2">
               <div className="flex items-center gap-1 system-xs-medium text-text-tertiary">
                 <i className="i-ri-loader-2-line size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                {saveProgressTotal > 0
-                  ? t('metadata.sensitiveDetection.progressSaving', { ns: 'dataset', current: saveProgressCurrent, total: saveProgressTotal })
-                  : t('metadata.sensitiveDetection.detecting', { ns: 'dataset' })}
+                {isQueued
+                  ? t('metadata.sensitiveDetection.queued', { ns: 'dataset' })
+                  : saveProgressTotal > 0
+                    ? t('metadata.sensitiveDetection.progressSaving', { ns: 'dataset', current: saveProgressCurrent, total: saveProgressTotal })
+                    : t('metadata.sensitiveDetection.detecting', { ns: 'dataset' })}
               </div>
               <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
                 <div

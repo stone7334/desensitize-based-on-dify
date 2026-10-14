@@ -921,3 +921,105 @@ export async function detectAndSaveStream(
     throw new Error('Stream ended without done event')
   return doneEvent
 }
+
+// ---------------------------------------------------------------------------
+// 预览流式检测（"检测仅浏览"）— 与 detectAndSaveStream 结构一致，但每段
+// progress 事件多带 formatted_text 字段，且后端不写入数据库。
+// ---------------------------------------------------------------------------
+
+export type PreviewStreamProgressEvent
+  = | { event: 'start', total: number, mode: string }
+    | { event: 'progress', current: number, total: number, segment_id: string, entities: number, formatted_text: string }
+    | { event: 'done', updated: number, failed: number, total: number }
+    | { event: 'model_unavailable', segment_id: string, message: string }
+
+/**
+ * Stream preview detection progress via Server-Sent Events.
+ *
+ * Unlike :func:`detectAndSaveStream`, this calls the preview endpoint which
+ * does **not** persist results — every ``progress`` event carries a
+ * ``formatted_text`` field so the frontend can render annotations in memory.
+ * Uses native ``fetch`` + ReadableStream (no ky timeout).
+ */
+export async function detectPreviewStream(
+  datasetId: string,
+  documentId: string,
+  segmentIds: string[],
+  onProgress: (event: PreviewStreamProgressEvent) => void,
+): Promise<Extract<PreviewStreamProgressEvent, { event: 'done' }>> {
+  const url = `${API_PREFIX}/datasets/${datasetId}/documents/${documentId}/segments/detect-preview-stream`
+  const response = await fetch(url, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      [CSRF_HEADER_NAME]: Cookies.get(CSRF_COOKIE_NAME()) || '',
+    },
+    body: JSON.stringify({ segment_ids: segmentIds }),
+  })
+
+  if (!response.ok) {
+    let errorMessage = `Stream request failed: ${response.status}`
+    try {
+      const data = await response.clone().json()
+      if (data?.message)
+        errorMessage = data.message
+    }
+    catch {
+      // JSON parsing failed — keep the default message
+    }
+    throw new Error(errorMessage)
+  }
+
+  if (!response.body)
+    throw new Error('Stream request failed: no response body')
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let doneEvent: Extract<PreviewStreamProgressEvent, { event: 'done' }> | null = null
+  let abortError: ModelUnavailableError | null = null
+
+  while (true) {
+    if (abortError)
+      break
+    const { done, value } = await reader.read()
+    if (done)
+      break
+    buffer += decoder.decode(value, { stream: true })
+
+    let idx = buffer.indexOf('\n\n')
+    while (idx !== -1) {
+      const chunk = buffer.slice(0, idx)
+      buffer = buffer.slice(idx + 2)
+      for (const line of chunk.split('\n')) {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data:'))
+          continue
+        const jsonStr = trimmed.slice(5).trim()
+        if (!jsonStr)
+          continue
+        try {
+          const evt = JSON.parse(jsonStr) as PreviewStreamProgressEvent
+          if (evt.event === 'model_unavailable') {
+            abortError = new ModelUnavailableError(evt.message || 'Model service unavailable')
+            break
+          }
+          onProgress(evt)
+          if (evt.event === 'done')
+            doneEvent = evt
+        }
+        catch {
+          // ignore malformed lines
+        }
+      }
+      idx = buffer.indexOf('\n\n')
+    }
+  }
+
+  if (abortError)
+    throw abortError
+  if (!doneEvent)
+    throw new Error('Stream ended without done event')
+  return doneEvent
+}

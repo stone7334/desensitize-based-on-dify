@@ -338,7 +338,7 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
       toast.error(t('sensitiveDetection.selectDocuments', { ns: 'datasetDocuments' }))
       return
     }
-    setNewTaskName(`检测任务 ${new Date().toLocaleString()}`)
+    setNewTaskName(`文档上传检测（批量任务） ${new Date().toLocaleString()}`)
     setNewTaskDesc('')
     setCreateTaskLoadingFalse()
     setShowCreateTaskDialog(true)

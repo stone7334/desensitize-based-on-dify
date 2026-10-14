@@ -133,6 +133,7 @@
   "customRole.edit": "編輯角色",
   "customRole.empty": "暫無自訂角色",
   "customRole.emptyTip": "建立自訂角色，並勾選其成員可見的選單。",
+  "customRole.menuCrossDatasetView": "允許跨敏感資訊庫查閱",
   "customRole.menuRequired": "請至少選擇一個選單",
   "customRole.menuSection": "可見選單",
   "customRole.menuSectionTip": "該角色的成員僅能看到勾選的選單；其系統權限檔位隨所勾選選單的最高檔自動推導。",

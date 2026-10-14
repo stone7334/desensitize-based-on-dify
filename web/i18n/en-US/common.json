@@ -133,6 +133,7 @@
   "customRole.edit": "Edit Role",
   "customRole.empty": "No custom roles yet",
   "customRole.emptyTip": "Create a custom role and pick which menus its members can see.",
+  "customRole.menuCrossDatasetView": "Allow cross-dataset masked-file viewing",
   "customRole.menuRequired": "Select at least one menu",
   "customRole.menuSection": "Visible menus",
   "customRole.menuSectionTip": "Members with this role only see the selected menus. Their system permission tier follows the highest tier among the selected menus.",

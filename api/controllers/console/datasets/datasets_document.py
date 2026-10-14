@@ -45,7 +45,7 @@ from libs.helper import to_timestamp
 from libs.login import current_account_with_tenant, login_required
 from models import DatasetProcessRule, Document, DocumentSegment, UploadFile
 from models.dataset import DocumentPipelineExecutionLog
-from models.detection_task import DetectionTask, DetectionTaskFile, TaskKind, TaskStatus
+from models.detection_task import DetectionTask, DetectionTaskFile, TaskFileStatus, TaskKind, TaskStatus
 from models.enums import IndexingStatus, SegmentStatus
 from services.dataset_service import DatasetService, DocumentService
 from services.entities.knowledge_entities.knowledge_entities import KnowledgeConfig, ProcessRule, RetrievalModel
@@ -430,26 +430,61 @@ class DatasetDocumentListApi(Resource):
         else:
             data = marshal(documents, document_fields)
 
-        # Flag documents with an in-flight single-document sensitive-detection
-        # task so the frontend list can show a "detecting" status + spinner.
+        # Flag documents with an in-flight single-document (kind=DOCUMENT) or
+        # batch (kind=BATCH) sensitive-detection task so the frontend list can
+        # tell "queuing" apart from "detecting".  The worker consumes tasks
+        # serially, so anything not yet picked up must render as "排队中"
+        # instead of the running spinner shown for a RUNNING task.
+        # Batch tasks run file-by-file: a RUNNING batch task still has PENDING
+        # files, so per-file status decides the state; files still
+        # uploading/indexing are skipped so their natural indexing status shows.
         document_ids = [str(document.id) for document in documents]
-        detecting_ids: set[str] = set()
+        running_ids: set[str] = set()
+        queued_ids: set[str] = set()
         if document_ids:
-            detecting_ids = set(
-                db.session.scalars(
-                    select(DetectionTaskFile.document_id)
-                    .join(DetectionTask, DetectionTask.id == DetectionTaskFile.task_id)
-                    .where(
-                        DetectionTask.tenant_id == current_tenant_id,
-                        DetectionTask.dataset_id == dataset_id_str,
-                        DetectionTask.kind == TaskKind.DOCUMENT,
-                        DetectionTask.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
-                        DetectionTaskFile.document_id.in_(document_ids),
-                    )
-                ).all()
-            )
+            rows = db.session.execute(
+                select(
+                    DetectionTaskFile.document_id,
+                    DetectionTask.kind,
+                    DetectionTask.status,
+                    DetectionTaskFile.status,
+                )
+                .join(DetectionTask, DetectionTask.id == DetectionTaskFile.task_id)
+                .where(
+                    DetectionTask.tenant_id == current_tenant_id,
+                    DetectionTask.dataset_id == dataset_id_str,
+                    DetectionTask.kind.in_([TaskKind.DOCUMENT, TaskKind.BATCH]),
+                    DetectionTask.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+                    DetectionTaskFile.document_id.in_(document_ids),
+                )
+            ).all()
+            for doc_id, kind, task_status, file_status in rows:
+                doc_id = str(doc_id)
+                if kind == TaskKind.DOCUMENT:
+                    # Task-level status is authoritative: the single linked
+                    # file mirrors the whole task lifecycle.
+                    state = "running" if task_status == TaskStatus.RUNNING else "queued"
+                elif file_status == TaskFileStatus.DETECTING:
+                    state = "running"
+                elif file_status == TaskFileStatus.PENDING:
+                    state = "queued"
+                else:
+                    # UPLOADING/INDEXING files keep their natural indexing status.
+                    continue
+                if state == "running":
+                    running_ids.add(doc_id)
+                else:
+                    queued_ids.add(doc_id)
         for item in data:
-            item["sensitive_detecting"] = str(item.get("id")) in detecting_ids
+            doc_id = str(item.get("id"))
+            # A RUNNING task takes precedence over a PENDING one for the same
+            # document (should not normally coexist thanks to task idempotency).
+            if doc_id in running_ids:
+                item["sensitive_detection_state"] = "running"
+            elif doc_id in queued_ids:
+                item["sensitive_detection_state"] = "queued"
+            else:
+                item["sensitive_detection_state"] = None
 
         response = {
             "data": data,

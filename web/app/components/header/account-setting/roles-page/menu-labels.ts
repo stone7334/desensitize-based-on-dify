@@ -9,4 +9,11 @@ export const MENU_LABEL_KEY = {
   tools: 'menus.tools',
   plugins: 'menus.plugins',
   members: 'settings.members',
+  // Pseudo-menu capability (no nav entry): cross-dataset masked-file viewing.
+  cross_dataset_view: 'customRole.menuCrossDatasetView',
 } as const
+
+// The capability key is stored inside the role's ``menus`` JSON by the backend,
+// but the UI renders it as a standalone checkbox below the menu grid instead
+// of a menu entry.
+export const CROSS_DATASET_MENU_KEY = 'cross_dataset_view'

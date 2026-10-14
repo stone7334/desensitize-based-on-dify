@@ -413,8 +413,11 @@ export type SimpleDocumentDetail = InitialDocumentDetail & {
   updated_at: number
   hit_count: number
   dataset_process_rule_id?: string
-  /** True while a background single-document sensitive-detection task is in flight */
-  sensitive_detecting?: boolean
+  /**
+   * In-flight single-document sensitive-detection state: 'running' renders a
+   * spinner ("检测中"), 'queued' renders "排队中". Absent/null = idle.
+   */
+  sensitive_detection_state?: 'running' | 'queued' | null
   data_source_detail_dict?: {
     upload_file: {
       name: string

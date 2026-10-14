@@ -9,7 +9,7 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCreateCustomRole, useUpdateCustomRole } from '@/service/use-custom-roles'
-import { MENU_LABEL_KEY } from './menu-labels'
+import { CROSS_DATASET_MENU_KEY, MENU_LABEL_KEY } from './menu-labels'
 
 type FormValues = { name: string, description: string }
 
@@ -27,7 +27,14 @@ type RoleFormModalProps = {
 const RoleFormModal = ({ open, onOpenChange, menuRegistry, ...rest }: RoleFormModalProps) => {
   const { t } = useTranslation()
   const editingRole = rest.mode === 'edit' ? rest.role : null
-  const [selectedMenus, setSelectedMenus] = useState<string[]>(editingRole?.menus ?? [])
+  const [selectedMenus, setSelectedMenus] = useState<string[]>(
+    (editingRole?.menus ?? []).filter(key => key !== CROSS_DATASET_MENU_KEY),
+  )
+  // Standalone capability stored inside ``menus`` on the backend but rendered
+  // as its own checkbox below the menu grid (never as a menu entry).
+  const [crossDatasetView, setCrossDatasetView] = useState(
+    editingRole?.menus.includes(CROSS_DATASET_MENU_KEY) ?? false,
+  )
   const createMutation = useCreateCustomRole()
   const updateMutation = useUpdateCustomRole()
   const isSaving = createMutation.isPending || updateMutation.isPending
@@ -42,7 +49,8 @@ const RoleFormModal = ({ open, onOpenChange, menuRegistry, ...rest }: RoleFormMo
       toast.error(t('customRole.menuRequired', { ns: 'common' }))
       return
     }
-    const body = { name: values.name, description: values.description || null, menus: selectedMenus }
+    const menus = crossDatasetView ? [...selectedMenus, CROSS_DATASET_MENU_KEY] : selectedMenus
+    const body = { name: values.name, description: values.description || null, menus }
     const onSuccess = () => {
       toast.success(t(editingRole ? 'customRole.updateSuccess' : 'customRole.createSuccess', { ns: 'common' }))
       onOpenChange(false)
@@ -89,7 +97,7 @@ const RoleFormModal = ({ open, onOpenChange, menuRegistry, ...rest }: RoleFormMo
             <div className="system-sm-medium text-text-secondary">{t('customRole.menuSection', { ns: 'common' })}</div>
             <div className="mt-1 system-xs-regular text-text-tertiary">{t('customRole.menuSectionTip', { ns: 'common' })}</div>
             <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 rounded-xl border border-components-panel-border bg-components-input-bg-normal p-3">
-              {menuRegistry.map(menu => (
+              {menuRegistry.filter(menu => menu.key !== CROSS_DATASET_MENU_KEY).map(menu => (
                 <label
                   key={menu.key}
                   className="flex cursor-pointer items-center gap-2 rounded-lg py-1 system-sm-regular text-text-secondary"
@@ -104,6 +112,18 @@ const RoleFormModal = ({ open, onOpenChange, menuRegistry, ...rest }: RoleFormMo
               ))}
             </div>
           </div>
+
+          {/* Standalone capability row: cross-dataset masked-file viewing.
+              Deliberately NOT a menu-grid entry — kept directly visible and
+              toggleable at the bottom of the config area. */}
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-components-panel-border bg-components-input-bg-normal px-3 py-2.5 system-sm-regular text-text-secondary">
+            <Checkbox
+              checked={crossDatasetView}
+              onCheckedChange={() => setCrossDatasetView(prev => !prev)}
+              aria-label={t(MENU_LABEL_KEY.cross_dataset_view, { ns: 'common' })}
+            />
+            {t(MENU_LABEL_KEY.cross_dataset_view, { ns: 'common' })}
+          </label>
 
           <div className="mt-2 flex items-center justify-end gap-2">
             <Button type="button" onClick={() => onOpenChange(false)}>

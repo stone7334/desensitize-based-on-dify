@@ -25,6 +25,7 @@ from controllers.console import console_ns
 from controllers.console.wraps import account_initialization_required, setup_required
 from extensions.ext_database import db
 from internal.memprivacy.memprivacy_infer import ScopeContextError
+from libs.datetime_utils import beijing_now
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import (
     ChildChunk,
@@ -1194,8 +1195,8 @@ class DocumentDetectionTaskApi(Resource):
         task = DetectionTask(
             tenant_id=current_tenant_id,
             dataset_id=dataset_id_str,
-            name=doc_name,
-            status=TaskStatus.RUNNING,
+            name=f"{doc_name} {beijing_now().strftime('%Y/%m/%d %H:%M:%S')}",
+            status=TaskStatus.PENDING,
             mode=mode,
             kind=TaskKind.DOCUMENT,
             total_files=1,

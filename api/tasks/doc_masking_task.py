@@ -30,6 +30,7 @@ import tempfile
 
 from celery import shared_task
 from celery.exceptions import Retry
+from celery.signals import worker_init
 from sqlalchemy import func, select
 
 from core.rag.extractor.doc_converter import convert_docx_to_doc, convert_xlsx_to_xls
@@ -535,3 +536,49 @@ def _run_doc_masking_task_impl(self, task_id: str):
         final_completed,
         final_failed,
     )
+
+
+@worker_init.connect
+def _recover_stale_running_doc_masking_tasks(sender=None, **kwargs):
+    """Re-enqueue masking tasks left RUNNING by a killed/restarted worker.
+
+    Mirrors the recovery in ``tasks/detection_task.py``: the RUNNING flag is
+    written when the worker picks the task up (early ack), so a worker exit
+    mid-task leaves a stale RUNNING row that is never scheduled again and
+    shows a false 脱敏中 in the UI. ``worker_init`` fires before the consumer
+    starts, so anything still RUNNING here is guaranteed stale.
+
+    Re-dispatch (oldest first) and reset to PENDING; the re-run path resets
+    MASKING/FAILED/INTERRUPTED files to PENDING and keeps MASKED ones, so
+    resumed tasks continue where they left off.
+    """
+    from app import app  # local import: resolve the Flask app at signal time
+
+    with app.app_context():
+        stale_tasks = db.session.scalars(
+            select(DocMaskingTask)
+            .where(DocMaskingTask.status == DocMaskingTaskStatus.RUNNING)
+            .order_by(DocMaskingTask.created_at.asc(), DocMaskingTask.id.asc())
+        ).all()
+        if not stale_tasks:
+            return
+        for task in stale_tasks:
+            try:
+                run_doc_masking_task.delay(task.id)
+                db.session.execute(
+                    DocMaskingTask.__table__.update()
+                    .where(
+                        DocMaskingTask.id == task.id,
+                        DocMaskingTask.status == DocMaskingTaskStatus.RUNNING,
+                    )
+                    .values(status=DocMaskingTaskStatus.PENDING)
+                )
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                logger.exception("Startup recovery failed for doc masking task %s", task.id)
+        logger.warning(
+            "Startup recovery: re-enqueued %d doc masking task(s) left RUNNING by a previous worker: %s",
+            len(stale_tasks),
+            ", ".join(t.id for t in stale_tasks),
+        )

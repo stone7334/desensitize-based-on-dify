@@ -12,7 +12,7 @@ import {
   getDocumentDetectionTask,
   startDocumentDetectionTask,
 } from '@/service/knowledge/detection-tasks'
-import { detectSensitiveInfo, fetchSensitiveEntities } from '@/service/knowledge/ner'
+import { detectPreviewStream, fetchSensitiveEntities, ModelUnavailableError } from '@/service/knowledge/ner'
 import { useSegmentListKey } from '@/service/knowledge/use-segment'
 import { SensitiveDetectionContext } from './sensitive-detection-context'
 
@@ -28,6 +28,8 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
   const [annotatedChunks, setAnnotatedChunks] = useState<Record<string, string>>({})
   const [isDetecting, setIsDetecting] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
+  /** True while the in-flight detect-and-save task is still queued (PENDING) */
+  const [isQueued, setIsQueued] = useState(false)
   const [saveProgressCurrent, setSaveProgressCurrent] = useState(0)
   const [saveProgressTotal, setSaveProgressTotal] = useState(0)
   const [detectProgressCurrent, setDetectProgressCurrent] = useState(0)
@@ -270,8 +272,15 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     }
   }, [currentSegments, isSegmentInCurrentPage, performScrollAndHighlight])
 
-  const runDetection = useCallback(async () => {
+  const runDetection = useCallback(async (datasetId: string, documentId: string) => {
     if (!currentSegments.length)
+      return
+
+    // Only detect segments that have non-empty content.
+    const nonEmptySegIds = currentSegments
+      .filter(seg => (seg.sign_content || seg.content || '').trim())
+      .map(seg => seg.id)
+    if (!nonEmptySegIds.length)
       return
 
     setIsDetecting(true)
@@ -281,32 +290,36 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     let failedCount = 0
 
     try {
-      for (let i = 0; i < currentSegments.length; i++) {
-        const seg = currentSegments[i]
-        const text = seg.sign_content || seg.content || ''
-        if (!text.trim()) {
-          setDetectProgressCurrent(i + 1)
-          continue
+      await detectPreviewStream(datasetId, documentId, nonEmptySegIds, (evt) => {
+        if (evt.event === 'start') {
+          setDetectProgressTotal(evt.total)
+          return
         }
+        if (evt.event === 'progress') {
+          results[evt.segment_id] = evt.formatted_text
+          setAnnotatedChunks({ ...results })
+          setDetectProgressCurrent(evt.current)
+          return
+        }
+        if (evt.event === 'done') {
+          failedCount = evt.failed
+        }
+      })
 
-        try {
-          const data = await detectSensitiveInfo(text)
-          if (data?.formatted_text) {
-            results[seg.id] = data.formatted_text
-          }
-        }
-        catch {
-          failedCount++
-        }
-        setDetectProgressCurrent(i + 1)
-      }
       setAnnotatedChunks(results)
-
       if (failedCount > 0) {
         toast.error(t('metadata.sensitiveDetection.error', { ns: 'dataset' }))
       }
       else {
         toast.success(t('metadata.sensitiveDetection.success', { ns: 'dataset' }))
+      }
+    }
+    catch (e: unknown) {
+      if (e instanceof ModelUnavailableError) {
+        toast.error(e.message || t('metadata.sensitiveDetection.error', { ns: 'dataset' }))
+      }
+      else {
+        toast.error(e instanceof Error ? e.message : t('metadata.sensitiveDetection.error', { ns: 'dataset' }))
       }
     }
     finally {
@@ -341,6 +354,7 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     saveDocRef.current = null
     isSavingRef.current = false
     setIsSaving(false)
+    setIsQueued(false)
     setSaveProgressCurrent(0)
     setSaveProgressTotal(0)
   }, [])
@@ -387,6 +401,7 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
         setSaveProgressTotal(task.current_chunk_total)
         setSaveProgressCurrent(task.current_chunk_index)
       }
+      setIsQueued(task.status === 'pending')
       if (task.status === 'running' || task.status === 'pending')
         return
       await finishSaveTask(docCtx.datasetId, docCtx.documentId, task, progress.files)
@@ -504,6 +519,7 @@ export const SensitiveDetectionProvider = ({ children }: { children: React.React
     annotatedChunks,
     isDetecting,
     isSaving,
+    isQueued,
     saveProgressCurrent,
     saveProgressTotal,
     detectProgressCurrent,
