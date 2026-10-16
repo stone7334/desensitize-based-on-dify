@@ -19,6 +19,16 @@ type PdfFileCompareProps = {
   datasetId: string
   filePath: string
   onBack: () => void
+  /**
+   * 文档禁传检测 (detection-only mode, additive, default off): renders a
+   * single original panel — no masked lookup, no right panel / linked
+   * scrolling / connecting line — and takes the detected entities from
+   * `entities` instead of querying the doc-masking result columns.
+   */
+  detectionOnly?: boolean
+  /** External entity list for detectionOnly; skips the internal query. */
+  entities?: UnifiedEntity[]
+  entitiesLoading?: boolean
 }
 
 /** Normalised 0–1000 bbox extents (flat AABB or four-point polygon). */
@@ -934,7 +944,14 @@ const PdfConnectionOverlay: FC<{
   )
 }
 
-const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }) => {
+const PdfFileCompare: FC<PdfFileCompareProps> = ({
+  datasetId,
+  filePath,
+  onBack,
+  detectionOnly = false,
+  entities: externalEntities,
+  entitiesLoading: externalEntitiesLoading = false,
+}) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
   const [loadingMasked, setLoadingMasked] = useState(true)
@@ -974,10 +991,11 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
   const { data: entitiesData, isLoading: entitiesLoading } = useQuery({
     queryKey: ['doc-masking-file-entities', datasetId, taskFileId],
     queryFn: () => getMaskedTaskFileEntities(datasetId, taskFileId as string),
-    enabled: !!taskFileId,
+    // Detection-only mode takes entities from props — no doc-masking query.
+    enabled: !!taskFileId && !detectionOnly,
   })
 
-  const entities = useMemo<UnifiedEntity[]>(() => {
+  const queriedEntities = useMemo<UnifiedEntity[]>(() => {
     if (!entitiesData)
       return []
     const textEnts = (entitiesData.text_entities || []).map((e, i) => ({
@@ -1005,6 +1023,10 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
     return [...textEnts, ...imageEnts]
   }, [entitiesData])
 
+  // Effective entity list: injected (detectionOnly) or queried (doc-masking).
+  const entities = detectionOnly ? (externalEntities ?? []) : queriedEntities
+  const effectiveEntitiesLoading = detectionOnly ? externalEntitiesLoading : entitiesLoading
+
   // uid -> highlight colour, reused by colour blocks, pulse and mapping.
   const colorMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -1016,8 +1038,11 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
     return map
   }, [entities])
 
-  // Latest masked output for this original file.
+  // Latest masked output for this original file.  Detection-only mode has
+  // no masked output to look up.
   useEffect(() => {
+    if (detectionOnly)
+      return
     let cancelled = false
     getMaskedFileByOriginalPath(datasetId, filePath)
       .then((res) => {
@@ -1041,7 +1066,7 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
     return () => {
       cancelled = true
     }
-  }, [datasetId, filePath])
+  }, [datasetId, filePath, detectionOnly])
 
   // Linked scrolling. The two panels are NOT pixel-identical documents:
   // PPTX/Word previews are converted to PDF separately by LibreOffice (the
@@ -1062,7 +1087,8 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
   useEffect(() => {
     const left = leftContainer
     const right = rightContainer
-    if (!scrollSync || !left || !right)
+    // Detection-only mode has a single panel — no linked scrolling.
+    if (!scrollSync || detectionOnly || !left || !right)
       return
 
     let applying = false
@@ -1227,7 +1253,7 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
         cancelAnimationFrame(rafId)
       window.clearTimeout(settleTimer)
     }
-  }, [scrollSync, leftContainer, rightContainer])
+  }, [scrollSync, leftContainer, rightContainer, detectionOnly])
 
   const handleEntityClick = useCallback((ent: UnifiedEntity) => {
     // Suspend linked scrolling up front: the library scrollTo and the
@@ -1334,25 +1360,28 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
             <span className="truncate system-sm-semibold text-text-secondary" title={originalName}>{originalName}</span>
           </div>
           <div className="flex shrink-0 items-center">
-            <div
-              className="flex h-8 items-center gap-1.5 rounded-lg border-[0.5px] border-components-button-secondary-border bg-components-button-secondary-bg px-2.5 shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px]"
-              title={t('docMasking.toggleScrollSync', { ns: 'datasetDocuments' })}
-            >
-              <StatusDot status={scrollSync ? 'success' : 'disabled'} />
-              <span className={cn(
-                'system-xs-semibold-uppercase whitespace-nowrap',
-                scrollSync ? 'text-util-colors-green-green-600' : 'text-text-tertiary',
-              )}
+            {/* Linked-scroll toggle needs two panels — hidden in detectionOnly. */}
+            {!detectionOnly && (
+              <div
+                className="flex h-8 items-center gap-1.5 rounded-lg border-[0.5px] border-components-button-secondary-border bg-components-button-secondary-bg px-2.5 shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px]"
+                title={t('docMasking.toggleScrollSync', { ns: 'datasetDocuments' })}
               >
-                {t('docMasking.scrollSync', { ns: 'datasetDocuments' })}
-              </span>
-              <Switch
-                className="ml-1"
-                checked={scrollSync}
-                onCheckedChange={toggleScrollSync}
-              />
-            </div>
-            {taskFileId && (
+                <StatusDot status={scrollSync ? 'success' : 'disabled'} />
+                <span className={cn(
+                  'system-xs-semibold-uppercase whitespace-nowrap',
+                  scrollSync ? 'text-util-colors-green-green-600' : 'text-text-tertiary',
+                )}
+                >
+                  {t('docMasking.scrollSync', { ns: 'datasetDocuments' })}
+                </span>
+                <Switch
+                  className="ml-1"
+                  checked={scrollSync}
+                  onCheckedChange={toggleScrollSync}
+                />
+              </div>
+            )}
+            {(taskFileId || detectionOnly) && (
               <button
                 type="button"
                 aria-label={t('docMasking.toggleEntitySidebar', { ns: 'datasetDocuments' })}
@@ -1379,12 +1408,14 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
           {/* Left: original */}
           <div
             className="flex min-w-0 shrink-0 flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg"
-            style={{ width: `${leftPercent}%` }}
+            style={{ width: detectionOnly ? '100%' : `${leftPercent}%` }}
           >
             <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
               <span className="i-ri-file-pdf-line size-4 shrink-0 text-text-tertiary" />
               <span className="truncate system-sm-semibold text-text-secondary" title={originalName}>
-                {t('docMasking.originalFileLabel', { ns: 'datasetDocuments', name: originalName })}
+                {detectionOnly
+                  ? originalName
+                  : t('docMasking.originalFileLabel', { ns: 'datasetDocuments', name: originalName })}
               </span>
             </div>
             <div className="relative min-h-0 grow">
@@ -1405,67 +1436,75 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({ datasetId, filePath, onBack }
             </div>
           </div>
 
-          {/* Divider */}
-          <div
-            onMouseDown={handleResizeStart}
-            className={`group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center ${
-              isDraggingRef.current ? 'bg-text-accent/30' : 'hover:bg-text-accent/20'
-            }`}
-          >
-            <div className={`h-8 w-0.5 rounded-full transition-colors ${
-              isDraggingRef.current ? 'bg-text-accent' : 'bg-text-tertiary/50 group-hover:bg-text-accent'
-            }`}
-            />
-          </div>
-
-          {/* Right: masked */}
-          <div className="flex min-w-0 grow flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg">
-            <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
-              <span className="i-ri-file-pdf-line size-4 shrink-0 text-text-tertiary" />
-              <span className="truncate system-sm-semibold text-text-secondary" title={maskedName}>
-                {t('docMasking.maskedFileLabel', { ns: 'datasetDocuments', name: maskedName || '-' })}
-              </span>
-            </div>
-            <div className="relative min-h-0 grow">
-              {loadingMasked && <Loading type="area" />}
-              {!loadingMasked && maskedNotFound && (
-                <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
-                  {notFoundText}
-                </div>
-              )}
-              {!loadingMasked && !maskedNotFound && maskedPath && (
-                <PdfPreview
-                  datasetId={datasetId}
-                  path={maskedPath}
-                  errorText={loadErrorText}
-                  mode="masked"
-                  entities={entities}
-                  jumpUid={jumpUid}
-                  jumpNonce={jumpNonce}
-                  colorMap={colorMap}
-                  onScrollContainer={setRightContainer}
-                  textGeometry={textGeometry}
-                  onJumpScroll={handleJumpScroll}
+          {/* Divider, masked panel and connecting line exist only in the
+              compare mode; detection-only shows the original panel alone. */}
+          {!detectionOnly && (
+            <>
+              {/* Divider */}
+              <div
+                onMouseDown={handleResizeStart}
+                className={`group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center ${
+                  isDraggingRef.current ? 'bg-text-accent/30' : 'hover:bg-text-accent/20'
+                }`}
+              >
+                <div className={`h-8 w-0.5 rounded-full transition-colors ${
+                  isDraggingRef.current ? 'bg-text-accent' : 'bg-text-tertiary/50 group-hover:bg-text-accent'
+                }`}
                 />
-              )}
-            </div>
-          </div>
+              </div>
 
-          {/* Cross-panel connection line (last child so it paints above both panels) */}
-          <PdfConnectionOverlay
-            wrapperRef={containerRef}
-            leftEl={leftContainer}
-            rightEl={rightContainer}
-            jumpUid={jumpUid}
-            jumpNonce={jumpNonce}
-            colorMap={colorMap}
-          />
+              {/* Right: masked */}
+              <div className="flex min-w-0 grow flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg">
+                <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
+                  <span className="i-ri-file-pdf-line size-4 shrink-0 text-text-tertiary" />
+                  <span className="truncate system-sm-semibold text-text-secondary" title={maskedName}>
+                    {t('docMasking.maskedFileLabel', { ns: 'datasetDocuments', name: maskedName || '-' })}
+                  </span>
+                </div>
+                <div className="relative min-h-0 grow">
+                  {loadingMasked && <Loading type="area" />}
+                  {!loadingMasked && maskedNotFound && (
+                    <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
+                      {notFoundText}
+                    </div>
+                  )}
+                  {!loadingMasked && !maskedNotFound && maskedPath && (
+                    <PdfPreview
+                      datasetId={datasetId}
+                      path={maskedPath}
+                      errorText={loadErrorText}
+                      mode="masked"
+                      entities={entities}
+                      jumpUid={jumpUid}
+                      jumpNonce={jumpNonce}
+                      colorMap={colorMap}
+                      onScrollContainer={setRightContainer}
+                      textGeometry={textGeometry}
+                      onJumpScroll={handleJumpScroll}
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Cross-panel connection line (last child so it paints above both panels) */}
+              <PdfConnectionOverlay
+                wrapperRef={containerRef}
+                leftEl={leftContainer}
+                rightEl={rightContainer}
+                jumpUid={jumpUid}
+                jumpNonce={jumpNonce}
+                colorMap={colorMap}
+              />
+            </>
+          )}
         </div>
 
-        {showSidebar && taskFileId && (
+        {/* Detection-only mode always offers the sidebar (entities come
+            from the offline detection results via props). */}
+        {showSidebar && (taskFileId || detectionOnly) && (
           <MaskingEntitySidebar
             entities={entities}
-            loading={entitiesLoading}
+            loading={effectiveEntitiesLoading}
             onEntityClick={handleEntityClick}
           />
         )}

@@ -22,6 +22,7 @@ either a ``default`` or is marked ``init=False``.
 """
 
 from datetime import datetime
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy import DateTime, func
@@ -30,7 +31,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from libs.uuid_utils import uuidv7
 
 from .base import TypeBase
-from .types import LongText, StringUUID
+from .types import AdjustedJSON, LongText, StringUUID
 
 # --- Status constants ---------------------------------------------------
 
@@ -55,10 +56,17 @@ class TaskKind:
       existing document (``file_path`` is empty).
     - ``BATCH`` (2): local-file batch task (upload → index → detect), the
       original behaviour.  Historical rows default to this value.
+    - ``OFFLINE_BATCH`` (3): 文档禁传检测（批量任务） — local files are
+      detected directly via the doc-masking pipelines (no upload/index
+      stage, no documents created, no masked copies written to disk);
+      detected entities are persisted on the file rows
+      (``sensitive_text_entities`` / ``sensitive_image_entities``).
+      Executed by ``tasks/offline_detection_task.py``.
     """
 
     DOCUMENT = 1
     BATCH = 2
+    OFFLINE_BATCH = 3
 
 
 class TaskFileStatus:
@@ -225,6 +233,12 @@ class DetectionTaskFile(TypeBase):
     )
     document_id: Mapped[str | None] = mapped_column(StringUUID, nullable=True, default=None)
     error_message: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
+    # 文档禁传检测（kind=OFFLINE_BATCH）only: detected-entity detail from the
+    # doc-masking pipelines. Empty lists are stored as NULL (same convention
+    # as the doc-masking ``masked_text_entities*`` columns). Always NULL for
+    # kind 1/2 tasks.
+    sensitive_text_entities: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    sensitive_image_entities: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     uploaded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     detected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     total_tokens: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)

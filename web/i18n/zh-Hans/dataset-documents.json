@@ -131,6 +131,7 @@
   "detail.originalPreview.loadError": "原文加载失败，请稍后重试",
   "detail.originalPreview.title": "原文预览",
   "detail.originalPreview.toggle": "打开/关闭原文预览",
+  "detectionTasks.previewNotDetected": "该文件尚未完成文档禁传检测",
   "docMasking.back": "返回",
   "docMasking.collapseAll": "全部折叠",
   "docMasking.columnMaskedTime": "脱敏时间",

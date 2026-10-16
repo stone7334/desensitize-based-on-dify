@@ -62,7 +62,7 @@ logger = logging.getLogger(__name__)
 # .xls is converted to .xlsx by doc_converter.convert_xls_to_xlsx.  PPTX is
 # masked in place by internal.pptx_mask (OOXML edit, no conversion).
 DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {
-    "docx", "doc", "xlsx", "xls", "pdf", "pptx", "txt",
+    "docx", "doc", "xlsx", "xls", "pdf", "pptx", "txt", "csv",
     "jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff",
 }
 
@@ -1032,12 +1032,14 @@ class LocalFileDownloadApi(Resource):
                 download_name=file_name,
             )
 
-        # Plain-text files are decoded on the server (UTF-8/BOM/GB18030/…) and
-        # always re-served as UTF-8 so the browser-based compare view
+        # Plain-text / CSV files are decoded on the server (UTF-8/BOM/GB18030/…)
+        # and always re-served as UTF-8 so the browser-based compare view
         # (txt-file-compare.tsx) can render both the original and the masked
         # copy with identical offsets. The on-disk encoding is preserved by
-        # the masker; only the preview bytes are re-encoded.
-        if ext == "txt":
+        # the masker; only the preview bytes are re-encoded. csv is served
+        # through the same text branch (additive, for the 文档禁传检测
+        # preview — the masking pipeline itself never touches csv).
+        if ext in ("txt", "csv"):
             text, _codec = read_text_file(normalized)
             # send_file appends "; charset=utf-8" itself for in-memory bytes;
             # passing an explicit charset here would duplicate it.

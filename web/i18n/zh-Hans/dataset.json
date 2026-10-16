@@ -53,6 +53,7 @@
   "detectionTasks.category.batch": "文档上传检测（批量任务）",
   "detectionTasks.category.document": "文档上传检测",
   "detectionTasks.category.masking": "批量文档本地脱敏",
+  "detectionTasks.category.offlineBatch": "文档禁传检测（批量任务）",
   "detectionTasks.col.completedAt": "检测结束时间",
   "detectionTasks.col.durationSec": "耗时(秒)",
   "detectionTasks.col.index": "#",

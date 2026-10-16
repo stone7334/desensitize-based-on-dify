@@ -5,6 +5,7 @@ import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { CheckboxGroup } from '@langgenius/dify-ui/checkbox-group'
 import { cn } from '@langgenius/dify-ui/cn'
 import { Pagination } from '@langgenius/dify-ui/pagination'
+import { StatusDot } from '@langgenius/dify-ui/status-dot'
 import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
@@ -73,6 +74,19 @@ type LocalFileListProps = {
   fileStage?: LocalFilePerStage
   isDetecting: boolean
   onNavigateDocument: (documentId: string) => void
+  /**
+   * 文档禁传检测（批量任务）optional wiring — both props are additive and
+   * default to the legacy behaviour when omitted (the 文档上传检测 page
+   * passes neither):
+   * - `detectedPaths`: paths with a DETECTED offline-batch result → the
+   *   whole row's text turns green and the status cell shows the green
+   *   status dot + 已检测 (same styling as masking-local-file-list).
+   * - `onFilePreview`: opens the detection-result preview window for the
+   *   path (file name becomes clickable with the hand cursor / hover
+   *   underline).
+   */
+  detectedPaths?: Set<string>
+  onFilePreview?: (path: string) => void
 }
 
 const LocalFileList: FC<LocalFileListProps> = ({
@@ -82,9 +96,11 @@ const LocalFileList: FC<LocalFileListProps> = ({
   pagination,
   isDetecting,
   onNavigateDocument,
+  detectedPaths,
+  onFilePreview,
 }) => {
   const { t } = useTranslation()
-  const pageSize = pagination.limit ?? 10
+  const pageSize = pagination.limit ?? 50
   const totalPages = Math.max(Math.ceil(pagination.total / pageSize), 1)
 
   const allPaths = useMemo(() => files.map(f => f.absolute_path), [files])
@@ -111,9 +127,25 @@ const LocalFileList: FC<LocalFileListProps> = ({
   // 临时占位：批量任务文件列表的状态列暂不展示具体状态，统一显示"-"。
   // 原状态渲染逻辑（按 fileStage/document_id/available 判定 已检测/失败/
   // 检测中/未检测）已移除，需要恢复时从 git 历史找回。
-  const renderStatus = (_file: LocalFileInfo) => (
-    <span className="text-xs text-text-tertiary">-</span>
-  )
+  // 文档禁传检测（批量任务）传入了 detectedPaths 时改为绿色状态点 + 已检测。
+  const renderStatus = (file: LocalFileInfo) => {
+    if (detectedPaths?.has(file.absolute_path)) {
+      return (
+        <span
+          className="inline-flex items-center"
+          title={t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
+        >
+          <StatusDot status="success" className="mr-2" />
+          <span className="text-xs">
+            {t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
+          </span>
+        </span>
+      )
+    }
+    return (
+      <span className="text-xs text-text-tertiary">-</span>
+    )
+  }
 
   return (
     <div className="relative mt-3 flex size-full flex-col">
@@ -164,10 +196,21 @@ const LocalFileList: FC<LocalFileListProps> = ({
             {files.map((file, index) => {
               const isSelected = selectedPaths.includes(file.absolute_path)
               const docId = file.document_id
+              // 文档禁传检测（批量任务）：已检测的行整行文字置绿（与
+              // masking-local-file-list 一致），文件名可点击进预览。
+              const isDetected = detectedPaths?.has(file.absolute_path) ?? false
+              // 文档禁传检测（批量任务）页所有文件均可点击预览——未检测的
+              // 行预览纯原文（无敏感标注）。文档上传检测页不传 onFilePreview，
+              // canPreview 恒为 false，行为不变。
+              const canPreview = !!onFilePreview
+              const rowTextColor = isDetected ? 'text-util-colors-green-green-600' : ''
               return (
                 <tr
                   key={file.absolute_path}
-                  className={`h-8 border-b border-divider-subtle hover:bg-background-default-hover ${docId ? 'cursor-pointer' : ''}`}
+                  className={cn(
+                    'h-8 border-b border-divider-subtle hover:bg-background-default-hover',
+                    (docId || canPreview) && 'cursor-pointer',
+                  )}
                 >
                   <td className="text-left align-middle text-xs text-text-tertiary" onClick={e => e.stopPropagation()}>
                     <div className="flex items-center">
@@ -183,33 +226,45 @@ const LocalFileList: FC<LocalFileListProps> = ({
                   <td>
                     <div
                       className="mr-6 flex max-w-[460px] items-center"
-                      onClick={() => docId && onNavigateDocument(docId)}
+                      onClick={() => {
+                        // 文档禁传检测（批量任务）：已检测行优先进预览窗口；
+                        // 文档上传检测页不传 detectedPaths/onFilePreview，
+                        // canPreview 恒为 false，保持原有跳文档详情行为不变。
+                        if (canPreview)
+                          onFilePreview?.(file.absolute_path)
+                        else if (docId)
+                          onNavigateDocument(docId)
+                      }}
                       title={file.absolute_path}
                     >
                       <FileTypeIcon
                         type={EXT_TO_FILE_TYPE[file.extension] ?? FileAppearanceTypeEnum.document}
                         size="sm"
                       />
-                      <span className={`grow truncate text-sm ${docId ? 'cursor-pointer hover:underline' : ''}`}>
+                      <span
+                        className={`grow truncate text-sm ${
+                          docId || canPreview ? 'cursor-pointer hover:underline' : ''
+                        } ${rowTextColor}`}
+                      >
                         {file.name}
                       </span>
                     </div>
                   </td>
-                  <td className="text-xs text-text-tertiary">
+                  <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
                     {formatFileSize(file.size)}
                   </td>
-                  <td className="text-xs text-text-tertiary">
+                  <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
                     {formatCharCount(file.char_count)}
                   </td>
                   <td className="text-left">
                     {renderStatus(file)}
                   </td>
-                  <td className="text-xs text-text-tertiary">
+                  <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
                     {file.mtime
                       ? formatTime({ date: file.mtime * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
                       : '-'}
                   </td>
-                  <td className="text-xs text-text-tertiary">
+                  <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
                     {file.upload_time
                       ? formatTime({ date: file.upload_time * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
                       : '-'}

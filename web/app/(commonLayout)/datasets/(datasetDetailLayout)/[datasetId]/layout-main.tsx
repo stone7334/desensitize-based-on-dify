@@ -3,10 +3,14 @@ import type { RemixiconComponentType } from '@remixicon/react'
 import type { FC } from 'react'
 import { cn } from '@langgenius/dify-ui/cn'
 import {
+  RiBarChartFill,
+  RiBarChartLine,
   RiDashboardFill,
   RiDashboardLine,
   RiEqualizer2Fill,
   RiEqualizer2Line,
+  RiFileChartFill,
+  RiFileChartLine,
   RiFileShield2Fill,
   RiFileShield2Line,
   RiFileTextFill,
@@ -135,6 +139,20 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
         href: `/datasets/${datasetId}/detectionTasks`,
         icon: RiTaskLine,
         selectedIcon: RiTaskFill,
+        disabled: false,
+      },
+      {
+        name: t('datasetMenus.fileGrading', { ns: 'common' }),
+        href: `/datasets/${datasetId}/fileGrading`,
+        icon: RiFileChartLine,
+        selectedIcon: RiFileChartFill,
+        disabled: false,
+      },
+      {
+        name: t('datasetMenus.fileGradingAnalysis', { ns: 'common' }),
+        href: `/datasets/${datasetId}/fileGradingAnalysis`,
+        icon: RiBarChartLine,
+        selectedIcon: RiBarChartFill,
         disabled: false,
       },
       {

@@ -64,6 +64,13 @@ class CreateDetectionTaskRequest(BaseModel):
     description: str | None = Field(default=None, description="Task description")
     file_paths: list[str] = Field(..., description="Absolute local file paths to detect")
     mode: str | None = Field(default=None, description="Detection mode override (1/2/3)")
+    kind: int = Field(
+        default=TaskKind.BATCH,
+        description=(
+            "Task kind: 2 = local-file batch (upload/index/detect), "
+            "3 = 文档禁传检测（批量任务, offline detection-only)"
+        ),
+    )
 
 
 class UpdateTaskStatusRequest(BaseModel):
@@ -287,10 +294,11 @@ class DetectionTaskListApi(Resource):
         )
 
         # Task-kind filter (1 = single-document detection, 2 = local-file
-        # batch).  Returned regardless of the active filter so the sidebar
-        # category tree can show badges for both roots.
+        # batch, 3 = 文档禁传检测/批量任务).  Returned regardless of the
+        # active filter so the sidebar category tree can show badges for
+        # all roots.
         kind_filter = request.args.get("kind", type=int)
-        if kind_filter in (TaskKind.DOCUMENT, TaskKind.BATCH):
+        if kind_filter in (TaskKind.DOCUMENT, TaskKind.BATCH, TaskKind.OFFLINE_BATCH):
             query = query.where(DetectionTask.kind == kind_filter)
 
         # Per-kind totals (and running counts) returned regardless of the
@@ -304,8 +312,8 @@ class DetectionTaskListApi(Resource):
             )
             .group_by(DetectionTask.kind, DetectionTask.status)
         ).all()
-        counts = {str(TaskKind.DOCUMENT): 0, str(TaskKind.BATCH): 0}
-        running_counts = {str(TaskKind.DOCUMENT): 0, str(TaskKind.BATCH): 0}
+        counts = {str(TaskKind.DOCUMENT): 0, str(TaskKind.BATCH): 0, str(TaskKind.OFFLINE_BATCH): 0}
+        running_counts = {str(TaskKind.DOCUMENT): 0, str(TaskKind.BATCH): 0, str(TaskKind.OFFLINE_BATCH): 0}
         for kind_value, status_value, count_value in kind_status_rows:
             key = str(kind_value)
             counts[key] = counts.get(key, 0) + int(count_value)
@@ -390,6 +398,12 @@ class DetectionTaskListApi(Resource):
         if not args.file_paths:
             return {"error": "file_paths is required"}, 400
 
+        # Only the two local-file kinds are creatable here; kind=1
+        # (single-document re-detection) is managed by its dedicated
+        # document-detail endpoints.
+        if args.kind not in (TaskKind.BATCH, TaskKind.OFFLINE_BATCH):
+            return {"error": "Invalid task kind."}, 400
+
         validated = _validate_local_file_paths(args.file_paths)
         mode = args.mode or get_current_pii_mode()
 
@@ -402,6 +416,9 @@ class DetectionTaskListApi(Resource):
             # 才置 PENDING 进入串行领取门（此时"排队中"才是真排队）。
             status=TaskStatus.NOT_STARTED,
             mode=mode,
+            # 2 = 文档上传检测（批量任务，upload→index→detect），3 =
+            # 文档禁传检测（批量任务，本地直接检测、不建文档）。
+            kind=args.kind,
             total_files=len(validated),
             completed_files=0,
             failed_files=0,
@@ -914,7 +931,16 @@ class DetectionTaskRunApi(Resource):
 
         from tasks.detection_task import run_detection_task
 
-        run_detection_task.delay(task_id_str)
+        # kind=3 (文档禁传检测/批量任务) runs on its own pipeline with an
+        # independent serial gate — dispatch it to the dedicated Celery
+        # task; the reset above (files → PENDING, counters re-aggregated)
+        # is shared and applies to both kinds.
+        if getattr(task, "kind", TaskKind.BATCH) == TaskKind.OFFLINE_BATCH:
+            from tasks.offline_detection_task import run_offline_detection_task
+
+            run_offline_detection_task.delay(task_id_str)
+        else:
+            run_detection_task.delay(task_id_str)
 
         return _serialize_task(task), 200
 

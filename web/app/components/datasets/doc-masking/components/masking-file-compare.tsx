@@ -21,6 +21,17 @@ type MaskingFileCompareProps = {
   datasetId: string
   filePath: string
   onBack: () => void
+  /**
+   * 文档禁传检测（批量任务）detection-only mode (additive, default off):
+   * renders a single original panel — no masked lookup, no right panel /
+   * linked scrolling / connecting line — and takes the detected entities
+   * from `entities` instead of querying the doc-masking result columns.
+   * Omitted (=false) keeps the standard before/after compare behaviour.
+   */
+  detectionOnly?: boolean
+  /** External entity list for detectionOnly; skips the internal query. */
+  entities?: UnifiedEntity[]
+  entitiesLoading?: boolean
 }
 
 /** Sidebar click target, resolved differently per panel (see DocxPreview). */
@@ -387,7 +398,14 @@ const ConnectionOverlay: FC<{
 /** localStorage key for the linked-scrolling toggle (default: on). */
 const SCROLL_SYNC_STORAGE_KEY = 'doc-masking-compare-scroll-sync'
 
-const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, onBack }) => {
+const MaskingFileCompare: FC<MaskingFileCompareProps> = ({
+  datasetId,
+  filePath,
+  onBack,
+  detectionOnly = false,
+  entities: externalEntities,
+  entitiesLoading: externalEntitiesLoading = false,
+}) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
   const [loadingMasked, setLoadingMasked] = useState(true)
@@ -416,14 +434,15 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
   const [jumpNonce, setJumpNonce] = useState(0)
 
   // Entities are fetched here (not in the sidebar) so both preview panels and
-  // the sidebar share the same list.
+  // the sidebar share the same list.  In detectionOnly mode the entities are
+  // injected via props and the masking query is skipped entirely.
   const { data: entitiesData, isLoading: entitiesLoading } = useQuery({
     queryKey: ['doc-masking-file-entities', datasetId, taskFileId],
     queryFn: () => getMaskedTaskFileEntities(datasetId, taskFileId as string),
-    enabled: !!taskFileId,
+    enabled: !!taskFileId && !detectionOnly,
   })
 
-  const entities = useMemo<UnifiedEntity[]>(() => {
+  const queriedEntities = useMemo<UnifiedEntity[]>(() => {
     if (!entitiesData)
       return []
     const text: UnifiedEntity[] = (entitiesData.text_entities || []).map((e: MaskedTextEntity, i) => ({
@@ -454,6 +473,10 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
     }))
     return [...text, ...image]
   }, [entitiesData])
+
+  // Effective entity list: injected (detectionOnly) or queried (doc-masking).
+  const entities = detectionOnly ? (externalEntities ?? []) : queriedEntities
+  const effectiveEntitiesLoading = detectionOnly ? externalEntitiesLoading : entitiesLoading
 
   // Entity token style shared by both panels — same palette as the detection
   // page tokens (resolveEntityConfig) plus the token padding/radius.
@@ -526,7 +549,8 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
   useEffect(() => {
     const left = leftPreviewRef.current
     const right = rightPreviewRef.current
-    if (!scrollSync || !left || !right)
+    // Detection-only mode has a single panel — no linked scrolling.
+    if (!scrollSync || detectionOnly || !left || !right)
       return
 
     let applying = false
@@ -628,7 +652,7 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
       window.clearTimeout(settleTimer)
     }
     // Re-bind once the masked panel finishes loading and mounts its ref.
-  }, [scrollSync, loadingMasked, maskedPath])
+  }, [scrollSync, loadingMasked, maskedPath, detectionOnly])
 
   // Masked-panel input: colour the placeholders the masker wrote.  Entities
   // carry the exact rewritten offsets (mask_start/mask_end) — no inference
@@ -664,8 +688,11 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
 
   const originalName = filePath.split(/[\\/]/).pop() || filePath
 
-  // Look up the latest masked output for this original file
+  // Look up the latest masked output for this original file (skipped in
+  // detectionOnly mode — the 文档禁传检测 pipeline has no masked output).
   useEffect(() => {
+    if (detectionOnly)
+      return
     let cancelled = false
     getMaskedFileByOriginalPath(datasetId, filePath)
       .then((res) => {
@@ -689,7 +716,7 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
     return () => {
       cancelled = true
     }
-  }, [datasetId, filePath])
+  }, [datasetId, filePath, detectionOnly])
 
   // ---- Resizable divider between the two panels ----
   const RESIZE_STORAGE_KEY = 'doc-masking-compare-left-width'
@@ -772,26 +799,29 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
           </div>
           <div className="flex shrink-0 items-center">
             {/* Linked-scroll status switch — same StatusDot + state text +
-                Switch pattern as the tracing config popup. */}
-            <div
-              className="flex h-8 items-center gap-1.5 rounded-lg border-[0.5px] border-components-button-secondary-border bg-components-button-secondary-bg px-2.5 shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px]"
-              title={t('docMasking.toggleScrollSync', { ns: 'datasetDocuments' })}
-            >
-              <StatusDot status={scrollSync ? 'success' : 'disabled'} />
-              <span className={cn(
-                'system-xs-semibold-uppercase whitespace-nowrap',
-                scrollSync ? 'text-util-colors-green-green-600' : 'text-text-tertiary',
-              )}
+                Switch pattern as the tracing config popup. Detection-only
+                mode has a single panel, so the toggle is hidden. */}
+            {!detectionOnly && (
+              <div
+                className="flex h-8 items-center gap-1.5 rounded-lg border-[0.5px] border-components-button-secondary-border bg-components-button-secondary-bg px-2.5 shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px]"
+                title={t('docMasking.toggleScrollSync', { ns: 'datasetDocuments' })}
               >
-                {t('docMasking.scrollSync', { ns: 'datasetDocuments' })}
-              </span>
-              <Switch
-                className="ml-1"
-                checked={scrollSync}
-                onCheckedChange={toggleScrollSync}
-              />
-            </div>
-            {taskFileId && (
+                <StatusDot status={scrollSync ? 'success' : 'disabled'} />
+                <span className={cn(
+                  'system-xs-semibold-uppercase whitespace-nowrap',
+                  scrollSync ? 'text-util-colors-green-green-600' : 'text-text-tertiary',
+                )}
+                >
+                  {t('docMasking.scrollSync', { ns: 'datasetDocuments' })}
+                </span>
+                <Switch
+                  className="ml-1"
+                  checked={scrollSync}
+                  onCheckedChange={toggleScrollSync}
+                />
+              </div>
+            )}
+            {(taskFileId || detectionOnly) && (
               <button
                 type="button"
                 aria-label={t('docMasking.toggleEntitySidebar', { ns: 'datasetDocuments' })}
@@ -816,15 +846,17 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
           ref={containerRef}
           className={`relative flex min-h-0 min-w-0 grow gap-1 ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
         >
-          {/* Left: original */}
+          {/* Left: original (detectionOnly: the only panel, full width) */}
           <div
             className="flex min-w-0 shrink-0 flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg"
-            style={{ width: `${leftPercent}%` }}
+            style={{ width: detectionOnly ? '100%' : `${leftPercent}%` }}
           >
             <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
               <span className="i-ri-file-word-line size-4 shrink-0 text-text-tertiary" />
               <span className="truncate system-sm-semibold text-text-secondary" title={originalName}>
-                {t('docMasking.originalFileLabel', { ns: 'datasetDocuments', name: originalName })}
+                {detectionOnly
+                  ? originalName
+                  : t('docMasking.originalFileLabel', { ns: 'datasetDocuments', name: originalName })}
               </span>
             </div>
             <div className="relative min-h-0 grow">
@@ -842,68 +874,74 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({ datasetId, filePath, 
             </div>
           </div>
 
-          {/* Resizable divider */}
-          <div
-            onMouseDown={handleResizeStart}
-            className={`group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center ${
-              isDraggingRef.current ? 'bg-text-accent/30' : 'hover:bg-text-accent/20'
-            }`}
-          >
-            <div className={`h-8 w-0.5 rounded-full transition-colors ${
-              isDraggingRef.current ? 'bg-text-accent' : 'bg-text-tertiary/50 group-hover:bg-text-accent'
-            }`}
-            />
-          </div>
-
-          {/* Right: masked */}
-          <div
-            className="flex min-w-0 grow flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg"
-          >
-            <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
-              <span className="i-ri-file-word-line size-4 shrink-0 text-text-tertiary" />
-              <span className="truncate system-sm-semibold text-text-secondary" title={maskedName}>
-                {t('docMasking.maskedFileLabel', { ns: 'datasetDocuments', name: maskedName || '-' })}
-              </span>
-            </div>
-            <div className="relative min-h-0 grow">
-              {loadingMasked && <Loading type="area" />}
-              {!loadingMasked && maskedNotFound && (
-                <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
-                  {notFoundText}
-                </div>
-              )}
-              {!loadingMasked && !maskedNotFound && maskedPath && (
-                <DocxPreview
-                  datasetId={datasetId}
-                  path={maskedPath}
-                  errorText={loadErrorText}
-                  mode="masked"
-                  maskEntities={maskedHighlightEntities}
-                  imageHighlightEntities={imageHighlightEntities}
-                  jumpTarget={jumpTarget}
-                  jumpNonce={jumpNonce}
-                  scrollRef={rightPreviewRef}
+          {!detectionOnly && (
+            <>
+              {/* Resizable divider */}
+              <div
+                onMouseDown={handleResizeStart}
+                className={`group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center ${
+                  isDraggingRef.current ? 'bg-text-accent/30' : 'hover:bg-text-accent/20'
+                }`}
+              >
+                <div className={`h-8 w-0.5 rounded-full transition-colors ${
+                  isDraggingRef.current ? 'bg-text-accent' : 'bg-text-tertiary/50 group-hover:bg-text-accent'
+                }`}
                 />
-              )}
-            </div>
-          </div>
+              </div>
 
-          {/* Connecting line between the selected entity's highlights */}
-          <ConnectionOverlay
-            wrapperRef={containerRef}
-            leftRef={leftPreviewRef}
-            rightRef={rightPreviewRef}
-            jumpTarget={jumpTarget}
-            jumpNonce={jumpNonce}
-            colorMap={entityColorMap}
-          />
+              {/* Right: masked */}
+              <div
+                className="flex min-w-0 grow flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg"
+              >
+                <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
+                  <span className="i-ri-file-word-line size-4 shrink-0 text-text-tertiary" />
+                  <span className="truncate system-sm-semibold text-text-secondary" title={maskedName}>
+                    {t('docMasking.maskedFileLabel', { ns: 'datasetDocuments', name: maskedName || '-' })}
+                  </span>
+                </div>
+                <div className="relative min-h-0 grow">
+                  {loadingMasked && <Loading type="area" />}
+                  {!loadingMasked && maskedNotFound && (
+                    <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
+                      {notFoundText}
+                    </div>
+                  )}
+                  {!loadingMasked && !maskedNotFound && maskedPath && (
+                    <DocxPreview
+                      datasetId={datasetId}
+                      path={maskedPath}
+                      errorText={loadErrorText}
+                      mode="masked"
+                      maskEntities={maskedHighlightEntities}
+                      imageHighlightEntities={imageHighlightEntities}
+                      jumpTarget={jumpTarget}
+                      jumpNonce={jumpNonce}
+                      scrollRef={rightPreviewRef}
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Connecting line between the selected entity's highlights */}
+              <ConnectionOverlay
+                wrapperRef={containerRef}
+                leftRef={leftPreviewRef}
+                rightRef={rightPreviewRef}
+                jumpTarget={jumpTarget}
+                jumpNonce={jumpNonce}
+                colorMap={entityColorMap}
+              />
+            </>
+          )}
         </div>
 
-        {/* Right: detected sensitive-type sidebar (mirrors detection page) */}
-        {showSidebar && taskFileId && (
+        {/* Right: detected sensitive-type sidebar (mirrors detection page).
+            Detection-only mode always offers the sidebar (entities come
+            from the offline detection results via props). */}
+        {showSidebar && (taskFileId || detectionOnly) && (
           <MaskingEntitySidebar
             entities={entities}
-            loading={entitiesLoading}
+            loading={effectiveEntitiesLoading}
             onEntityClick={handleEntityClick}
           />
         )}

@@ -1,3 +1,4 @@
+import type { MaskedImageEntity, MaskedTextEntity } from './doc-masking-tasks'
 // eslint-disable-next-line no-restricted-imports
 import { del, get, post } from '../base'
 
@@ -20,9 +21,13 @@ export type TaskFileStatus
 
 // Mirrors TaskKind in api/models/detection_task.py:
 // 1 = single-document re-detection (document detail page),
-// 2 = local-file batch task (upload → index → detect).
+// 2 = local-file batch task (upload → index → detect),
+// 3 = 文档禁传检测（批量任务） — offline detection-only pipeline
+// (no upload/index, no documents, no masked files; entities persisted on
+// the task-file rows).
 export const TASK_KIND_DOCUMENT = 1
 export const TASK_KIND_BATCH = 2
+export const TASK_KIND_OFFLINE_BATCH = 3
 
 export type DetectionTaskFile = {
   id: string
@@ -113,6 +118,8 @@ export type CreateDetectionTaskRequest = {
   description?: string
   file_paths: string[]
   mode?: string
+  // 2 = 文档上传检测（批量任务, default), 3 = 文档禁传检测（批量任务）.
+  kind?: number
 }
 
 export function listDetectionTasks(datasetId: string, params?: { name?: string, dateFrom?: string, dateTo?: string, page?: number, limit?: number, kind?: number }): Promise<DetectionTaskListResponse> {
@@ -200,6 +207,65 @@ export function getDetectionTaskPrompt(
   taskId: string,
 ): Promise<DetectionTaskPromptResponse> {
   return get<DetectionTaskPromptResponse>(`/datasets/${datasetId}/detection-tasks/${taskId}/prompt`)
+}
+
+// ----------------------------------------------------------------------------
+// 文档禁传检测（批量任务）— offline detection-only pipeline (kind=3).
+// Results live on the detection-task-file rows (sensitive_*_entities JSON
+// columns); no masked files are produced. The preview window resolves the
+// latest DETECTED row via by-file, then loads its entities; the file list
+// highlights already-detected rows via detected-paths. Entity types are
+// shared with the doc-masking detail columns (same masker stats).
+// ----------------------------------------------------------------------------
+
+export type OfflineDetectionTaskFileRef = {
+  id: string
+  task_id: string
+  dataset_id: string
+  file_path: string
+  file_name: string
+  status: TaskFileStatus
+  detected_at: string | null
+  completed_at: string | null
+}
+
+export type DetectionTaskFileByPathResponse = {
+  task_file: OfflineDetectionTaskFileRef | null
+}
+
+export function getDetectedFileByPath(
+  datasetId: string,
+  path: string,
+): Promise<DetectionTaskFileByPathResponse> {
+  const sp = new URLSearchParams()
+  sp.set('path', path)
+  return get<DetectionTaskFileByPathResponse>(
+    `/datasets/${datasetId}/detection-tasks/by-file?${sp.toString()}`,
+  )
+}
+
+export type DetectionTaskFileEntitiesResponse = {
+  file_id: string
+  task_id: string
+  file_name: string
+  status: TaskFileStatus
+  text_entities: MaskedTextEntity[]
+  image_entities: MaskedImageEntity[]
+  text_entities_count: number
+  image_entities_count: number
+}
+
+export function getDetectionTaskFileEntities(
+  datasetId: string,
+  fileId: string,
+): Promise<DetectionTaskFileEntitiesResponse> {
+  return get<DetectionTaskFileEntitiesResponse>(
+    `/datasets/${datasetId}/detection-task-files/${fileId}/entities`,
+  )
+}
+
+export function listDetectedFilePaths(datasetId: string): Promise<{ paths: string[] }> {
+  return get<{ paths: string[] }>(`/datasets/${datasetId}/detection-tasks/detected-paths`)
 }
 
 // ----------------------------------------------------------------------------

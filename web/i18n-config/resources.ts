@@ -15,6 +15,7 @@ import type datasetSettings from '../i18n/en-US/dataset-settings.json'
 import type dataset from '../i18n/en-US/dataset.json'
 import type education from '../i18n/en-US/education.json'
 import type explore from '../i18n/en-US/explore.json'
+import type fileGrading from '../i18n/en-US/file-grading.json'
 import type layout from '../i18n/en-US/layout.json'
 import type login from '../i18n/en-US/login.json'
 import type oauth from '../i18n/en-US/oauth.json'
@@ -48,6 +49,7 @@ export type Resources = {
   datasetSettings: typeof datasetSettings
   education: typeof education
   explore: typeof explore
+  fileGrading: typeof fileGrading
   layout: typeof layout
   login: typeof login
   oauth: typeof oauth
@@ -81,6 +83,7 @@ export const namespaces = [
   'datasetSettings',
   'education',
   'explore',
+  'fileGrading',
   'layout',
   'login',
   'oauth',

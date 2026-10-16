@@ -121,7 +121,7 @@ from .explore import (
 )
 
 # Import raner controllers
-from .raner import detection_tasks, doc_masking_tasks, ner
+from .raner import detection_task_files, detection_tasks, doc_masking_tasks, file_grading, ner
 from .socketio import workflow as socketio_workflow
 
 # Import tag controllers
@@ -175,6 +175,7 @@ __all__ = [
     "datasets_segments",
     "datasource_auth",
     "datasource_content_preview",
+    "detection_task_files",
     "detection_tasks",
     "doc_masking_tasks",
     "email_register",
@@ -182,6 +183,7 @@ __all__ = [
     "extension",
     "external",
     "feature",
+    "file_grading",
     "forgot_password",
     "generator",
     "hit_testing",

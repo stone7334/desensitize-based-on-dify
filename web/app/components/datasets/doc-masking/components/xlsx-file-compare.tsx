@@ -704,12 +704,29 @@ type XlsxFileCompareProps = {
   datasetId: string
   filePath: string
   onBack: () => void
+  /**
+   * 文档禁传检测 (detection-only mode, additive, default off): renders a
+   * single original panel — no masked lookup, no right panel / linked
+   * scrolling / connecting line — and takes the detected entities from
+   * `entities` instead of querying the doc-masking result columns.
+   */
+  detectionOnly?: boolean
+  /** External entity list for detectionOnly; skips the internal query. */
+  entities?: UnifiedEntity[]
+  entitiesLoading?: boolean
 }
 
 /** localStorage key for the linked-scrolling toggle (shared with docx compare). */
 const SCROLL_SYNC_STORAGE_KEY = 'doc-masking-compare-scroll-sync'
 
-const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack }) => {
+const XlsxFileCompare: FC<XlsxFileCompareProps> = ({
+  datasetId,
+  filePath,
+  onBack,
+  detectionOnly = false,
+  entities: externalEntities,
+  entitiesLoading: externalEntitiesLoading = false,
+}) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
   const [loadingMasked, setLoadingMasked] = useState(true)
@@ -756,10 +773,11 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
   const { data: entitiesData, isLoading: entitiesLoading } = useQuery({
     queryKey: ['doc-masking-file-entities-xlsx', datasetId, taskFileId],
     queryFn: () => getMaskedTaskFileEntities(datasetId, taskFileId as string),
-    enabled: !!taskFileId,
+    // Detection-only mode takes entities from props — no doc-masking query.
+    enabled: !!taskFileId && !detectionOnly,
   })
 
-  const entities = useMemo<UnifiedEntity[]>(() => {
+  const queriedEntities = useMemo<UnifiedEntity[]>(() => {
     if (!entitiesData)
       return []
     const text: UnifiedEntity[] = (entitiesData.text_entities ?? [])
@@ -804,6 +822,10 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
     return [...text, ...image]
   }, [entitiesData])
 
+  // Effective entity list: injected (detectionOnly) or queried (doc-masking).
+  const entities = detectionOnly ? (externalEntities ?? []) : queriedEntities
+  const effectiveEntitiesLoading = detectionOnly ? externalEntitiesLoading : entitiesLoading
+
   // Entity cell fills — identical on both panels: masking rewrites cell
   // values in place, so every entity keeps the same sheet/row/col.  The
   // fill is the type colour blended with white (solid pastel hex — Univer
@@ -823,9 +845,12 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
       }
     }), [entities])
 
-  // True once the entity query settled (success or error) — the panel
-  // builds the workbook with baked-in fills, so it waits for this.
-  const entitiesReady = !taskFileId || !entitiesLoading
+  // True once the entity list is final (query settled, or the injected list
+  // finished loading in detectionOnly) — the panel builds the workbook with
+  // baked-in fills, so it waits for this.
+  const entitiesReady = detectionOnly
+    ? !externalEntitiesLoading
+    : (!taskFileId || !entitiesLoading)
 
   const entityColorMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -923,8 +948,10 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
   }, [])
 
   // Look up the latest masked output for this original file (same endpoint
-  // as the docx compare page).
+  // as the docx compare page).  Detection-only mode has no masked output.
   useEffect(() => {
+    if (detectionOnly)
+      return
     let cancelled = false
     getMaskedFileByOriginalPath(datasetId, filePath)
       .then((res) => {
@@ -948,7 +975,7 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
     return () => {
       cancelled = true
     }
-  }, [datasetId, filePath])
+  }, [datasetId, filePath, detectionOnly])
 
   // ---- Resizable divider (copied from the docx compare page, same key so
   // the user's preferred split carries across both file kinds) ----
@@ -1059,7 +1086,7 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
                 />
               </div>
             )}
-            {taskFileId && (
+            {(taskFileId || detectionOnly) && (
               <button
                 type="button"
                 aria-label={t('docMasking.toggleEntitySidebar', { ns: 'datasetDocuments' })}
@@ -1086,12 +1113,14 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
           {/* Left: original */}
           <div
             className="flex min-w-0 shrink-0 flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg"
-            style={{ width: `${leftPercent}%` }}
+            style={{ width: detectionOnly ? '100%' : `${leftPercent}%` }}
           >
             <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
               <span className="i-ri-file-excel-line size-4 shrink-0 text-text-tertiary" />
               <span className="truncate system-sm-semibold text-text-secondary" title={originalName}>
-                {t('docMasking.originalFileLabel', { ns: 'datasetDocuments', name: originalName })}
+                {detectionOnly
+                  ? originalName
+                  : t('docMasking.originalFileLabel', { ns: 'datasetDocuments', name: originalName })}
               </span>
             </div>
             <div className="relative min-h-0 grow">
@@ -1116,72 +1145,80 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({ datasetId, filePath, onBack
             </div>
           </div>
 
-          {/* Resizable divider */}
-          <div
-            onMouseDown={handleResizeStart}
-            className={`group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center ${
-              isDraggingRef.current ? 'bg-text-accent/30' : 'hover:bg-text-accent/20'
-            }`}
-          >
-            <div className={`h-8 w-0.5 rounded-full transition-colors ${
-              isDraggingRef.current ? 'bg-text-accent' : 'bg-text-tertiary/50 group-hover:bg-text-accent'
-            }`}
-            />
-          </div>
+          {/* Divider, masked panel and connecting line exist only in the
+              compare mode; detection-only shows the original panel alone. */}
+          {!detectionOnly && (
+            <>
+              {/* Resizable divider */}
+              <div
+                onMouseDown={handleResizeStart}
+                className={`group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center ${
+                  isDraggingRef.current ? 'bg-text-accent/30' : 'hover:bg-text-accent/20'
+                }`}
+              >
+                <div className={`h-8 w-0.5 rounded-full transition-colors ${
+                  isDraggingRef.current ? 'bg-text-accent' : 'bg-text-tertiary/50 group-hover:bg-text-accent'
+                }`}
+                />
+              </div>
 
-          {/* Right: masked */}
-          <div className="flex min-w-0 grow flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg">
-            <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
-              <span className="i-ri-file-excel-line size-4 shrink-0 text-text-tertiary" />
-              <span className="truncate system-sm-semibold text-text-secondary" title={maskedName}>
-                {t('docMasking.maskedFileLabel', { ns: 'datasetDocuments', name: maskedName || '-' })}
-              </span>
-            </div>
-            <div className="relative min-h-0 grow">
-              {(loadingMasked || !rowLimit) && <Loading type="area" />}
-              {!loadingMasked && maskedNotFound && (
-                <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
-                  {notFoundText}
+              {/* Right: masked */}
+              <div className="flex min-w-0 grow flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg">
+                <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
+                  <span className="i-ri-file-excel-line size-4 shrink-0 text-text-tertiary" />
+                  <span className="truncate system-sm-semibold text-text-secondary" title={maskedName}>
+                    {t('docMasking.maskedFileLabel', { ns: 'datasetDocuments', name: maskedName || '-' })}
+                  </span>
                 </div>
-              )}
-              {!loadingMasked && !maskedNotFound && maskedPath && rowLimit && (
-                <div ref={rightPanelRef} className="absolute inset-0">
-                  {!rightReady && <Loading type="area" />}
-                  <XlsxUniverPreview
-                    handleRef={setRightRef}
-                    datasetId={datasetId}
-                    path={maskedPath}
-                    rowLimit={rowLimit}
-                    errorText={loadErrorText}
-                    entitiesReady={entitiesReady}
-                    entities={entityCells}
-                    onActiveSheetChange={idx => handleSheetChange('right', idx)}
-                    onScrollChange={scroll => handleScrollChange('right', scroll)}
-                    onReadyChange={setRightReady}
-                  />
+                <div className="relative min-h-0 grow">
+                  {(loadingMasked || !rowLimit) && <Loading type="area" />}
+                  {!loadingMasked && maskedNotFound && (
+                    <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
+                      {notFoundText}
+                    </div>
+                  )}
+                  {!loadingMasked && !maskedNotFound && maskedPath && rowLimit && (
+                    <div ref={rightPanelRef} className="absolute inset-0">
+                      {!rightReady && <Loading type="area" />}
+                      <XlsxUniverPreview
+                        handleRef={setRightRef}
+                        datasetId={datasetId}
+                        path={maskedPath}
+                        rowLimit={rowLimit}
+                        errorText={loadErrorText}
+                        entitiesReady={entitiesReady}
+                        entities={entityCells}
+                        onActiveSheetChange={idx => handleSheetChange('right', idx)}
+                        onScrollChange={scroll => handleScrollChange('right', scroll)}
+                        onReadyChange={setRightReady}
+                      />
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </div>
+              </div>
 
-          {/* Connecting line between the selected entity's cells */}
-          <XlsxConnectionOverlay
-            wrapperRef={containerRef}
-            leftPanelRef={leftPanelRef}
-            rightPanelRef={rightPanelRef}
-            leftHandle={leftHandleRef}
-            rightHandle={rightHandleRef}
-            jumpTarget={jumpTarget}
-            jumpNonce={jumpNonce}
-            colorMap={entityColorMap}
-          />
+              {/* Connecting line between the selected entity's cells */}
+              <XlsxConnectionOverlay
+                wrapperRef={containerRef}
+                leftPanelRef={leftPanelRef}
+                rightPanelRef={rightPanelRef}
+                leftHandle={leftHandleRef}
+                rightHandle={rightHandleRef}
+                jumpTarget={jumpTarget}
+                jumpNonce={jumpNonce}
+                colorMap={entityColorMap}
+              />
+            </>
+          )}
         </div>
 
-        {/* Right: detected sensitive-type sidebar (shared with docx compare) */}
-        {showSidebar && taskFileId && (
+        {/* Right: detected sensitive-type sidebar (shared with docx compare).
+            Detection-only mode always offers it (entities come from the
+            offline detection results via props). */}
+        {showSidebar && (taskFileId || detectionOnly) && (
           <MaskingEntitySidebar
             entities={entities}
-            loading={entitiesLoading}
+            loading={effectiveEntitiesLoading}
             onEntityClick={handleEntityClick}
           />
         )}

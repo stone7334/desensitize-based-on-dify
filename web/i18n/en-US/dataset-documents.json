@@ -131,6 +131,7 @@
   "detail.originalPreview.loadError": "Failed to load the original file. Please try again later",
   "detail.originalPreview.title": "Original Preview",
   "detail.originalPreview.toggle": "Toggle original preview",
+  "detectionTasks.previewNotDetected": "This file has not completed forbidden-transfer detection yet",
   "docMasking.back": "Back",
   "docMasking.collapseAll": "Collapse all",
   "docMasking.columnMaskedTime": "Masked at",

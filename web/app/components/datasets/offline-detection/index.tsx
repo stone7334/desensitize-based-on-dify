@@ -22,9 +22,11 @@ import {
   createDetectionTask,
   getDetectionTask,
   getDetectionTaskProgress,
+  listDetectedFilePaths,
   listDetectionTasks,
   runDetectionTask,
   stopDetectionTask,
+  TASK_KIND_OFFLINE_BATCH,
 } from '@/service/knowledge/detection-tasks'
 import {
   browseLocalDirectory,
@@ -73,6 +75,20 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
 
   const [fileStage, setFileStage] = useState<LocalFilePerStage>({})
 
+  // Already-detected paths (kind=3, status=detected) — drives the green
+  // 已检测 rows in the file list.  Refetched when a task finishes so rows
+  // turn green right after detection completes.
+  const [detectedPaths, setDetectedPaths] = useState<Set<string>>(() => new Set())
+  const refreshDetectedPaths = useCallback(() => {
+    listDetectedFilePaths(datasetId)
+      .then(res => setDetectedPaths(new Set(res.paths || [])))
+      .catch(() => {})
+  }, [datasetId])
+
+  useEffect(() => {
+    refreshDetectedPaths()
+  }, [refreshDetectedPaths])
+
   // ---- Task state ----
   const [currentTask, setCurrentTask] = useState<DetectionTask | null>(null)
   const [taskFiles, setTaskFiles] = useState<DetectionTaskFile[]>([])
@@ -95,7 +111,9 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
 
   useEffect(() => {
     refetchTaskList().then(async (res) => {
-      const tasks = res.tasks
+      // 文档禁传检测（批量任务）页面只挂 kind=3 的任务——文档上传检测
+      // （kind=2）等任务在管理页查看，不混入本页侧边栏。
+      const tasks = (res.tasks || []).filter(t => t.kind === TASK_KIND_OFFLINE_BATCH)
       const safeTasks = Array.isArray(tasks) ? tasks : []
       setTaskList(safeTasks)
       const runningTask = safeTasks.find(t => t.status === 'running')
@@ -141,6 +159,8 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
           }
           setLocalIsDetecting(false)
           refetchTaskList()
+          // 任务结束（完成/失败/中断）后刷新已检测路径集合，文件行即时变绿。
+          refreshDetectedPaths()
           if (progress.task.status === 'completed') {
             toast.success(t('sensitiveDetection.detectCompleted', {
               ns: 'datasetDocuments',
@@ -331,6 +351,11 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
     router.push(`/datasets/${datasetId}/documents/${documentId}`)
   }, [datasetId, router])
 
+  // 已检测文件 → 打开检测预览窗口（单栏原文 + 敏感标注 + 实体侧边栏）。
+  const handleFilePreview = useCallback((path: string) => {
+    router.push(`/datasets/${datasetId}/offlineDetection/preview?path=${encodeURIComponent(path)}`)
+  }, [datasetId, router])
+
   // -------------------------- Task create & run ----------------------------
 
   const handleOpenCreateTask = useCallback(() => {
@@ -338,7 +363,7 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
       toast.error(t('sensitiveDetection.selectDocuments', { ns: 'datasetDocuments' }))
       return
     }
-    setNewTaskName(`离线检测任务 ${new Date().toLocaleString()}`)
+    setNewTaskName(`文档禁传检测（批量任务） ${new Date().toLocaleString()}`)
     setNewTaskDesc('')
     setCreateTaskLoadingFalse()
     setShowCreateTaskDialog(true)
@@ -360,6 +385,8 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
         name: newTaskName.trim(),
         description: newTaskDesc.trim() || undefined,
         file_paths: selectedPaths,
+        // 文档禁传检测（批量任务）：独立流水线，不建文档、不产脱敏文件
+        kind: TASK_KIND_OFFLINE_BATCH,
       })
 
       setCurrentTask(task)
@@ -446,8 +473,9 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
     if (!currentTask) {
       try {
         const task = await createDetectionTask(datasetId, {
-          name: `离线快速检测 ${new Date().toLocaleString()}`,
+          name: `文档禁传检测（批量任务） ${new Date().toLocaleString()}`,
           file_paths: selectedPaths,
+          kind: TASK_KIND_OFFLINE_BATCH,
         })
         setCurrentTask(task)
         setTaskList((prev) => {
@@ -579,6 +607,10 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
                     fileStage={fileStage}
                     isDetecting={localIsDetectingFlag}
                     onNavigateDocument={handleDocumentClick}
+                    // 文档禁传检测（批量任务）：已检测行置绿 +「已检测」，
+                    // 点击文件名打开检测预览窗口
+                    detectedPaths={detectedPaths}
+                    onFilePreview={handleFilePreview}
                   />
                 )}
           </div>

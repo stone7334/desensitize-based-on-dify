@@ -32,6 +32,7 @@ import {
   stopDetectionTask,
   TASK_KIND_BATCH,
   TASK_KIND_DOCUMENT,
+  TASK_KIND_OFFLINE_BATCH,
 } from '@/service/knowledge/detection-tasks'
 import {
   batchDeleteDocMaskingTasks,
@@ -43,12 +44,13 @@ import {
 } from '@/service/knowledge/doc-masking-tasks'
 
 // Front-end-only category ids for the task list radio. Detection kinds are
-// 1 (single document) and 2 (batch); masking is a separate table/API so it
-// uses 3 purely as a radio/query-key value and is never sent to the
-// detection endpoint. 0 = 全部: merge the detection list and the masking
-// list on the client (never sent to any endpoint as a kind filter).
+// 1 (single document), 2 (batch) and 3 (文档禁传检测/批量任务 — same
+// detection API, own pipeline); masking is a separate table/API so it uses
+// 4 purely as a radio/query-key value and is never sent to the detection
+// endpoint. 0 = 全部: merge the detection list and the masking list on the
+// client (never sent to any endpoint as a kind filter).
 const TASK_KIND_ALL = 0
-const TASK_KIND_MASKING = 3
+const TASK_KIND_MASKING = 4
 
 // Backend list endpoints cap per-request limit at 100; the 全部 view fetches
 // every page of both sources and paginates the merged rows on the client.
@@ -172,7 +174,8 @@ const TaskRate: FC<{
   t: TFunction
 }> = ({ taskDetail, instantRate, t }) => {
   // Masking tasks never collect token/latency metrics — leave the rate blank.
-  if (Number(taskDetail.kind) === TASK_KIND_MASKING)
+  // 文档禁传检测（kind=3）同样无 token/延迟计量，速率列留空。
+  if (Number(taskDetail.kind) === TASK_KIND_MASKING || Number(taskDetail.kind) === TASK_KIND_OFFLINE_BATCH)
     return null
   const isRaneR = String(taskDetail.mode) === '1'
   if (isRaneR) {
@@ -330,7 +333,8 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   }, [])
   const [taskDetail, setTaskDetail] = useState<DetectionTask | null>(null)
   const [taskFiles, setTaskFiles] = useState<DetectionTaskFile[]>([])
-  const [isRunning, setIsRunning] = useState(false)
+  // 仅记录「点击了开始检测」的那个任务 id——切换任务后按钮不应继续禁用。
+  const [runningTaskId, setRunningTaskId] = useState<string | null>(null)
 
   const [filterName, setFilterName] = useState('')
   const [filterDateFrom, setFilterDateFrom] = useState('')
@@ -547,7 +551,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
           setFilePagination({ total: all.length, page: filePage, limit: filePageSize })
 
           if (adaptedTask.status !== 'running') {
-            setIsRunning(false)
+            setRunningTaskId(null)
             refetchTaskList()
           }
           return
@@ -580,7 +584,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         if (progress.task.status !== taskDetail.status) {
           refetchTaskList()
           if (progress.task.status !== 'running') {
-            setIsRunning(false)
+            setRunningTaskId(null)
             // 结束后清空滑动窗口
             rateWindowRef.current = []
             setInstantRate(null)
@@ -588,7 +592,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         }
       }
       catch {
-        setIsRunning(false)
+        setRunningTaskId(null)
       }
     }, TASK_POLL_INTERVAL)
 
@@ -599,7 +603,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   const handleRunTask = useCallback(async () => {
     if (!taskDetail)
       return
-    setIsRunning(true)
+    setRunningTaskId(taskDetail.id)
     try {
       const updated = selectedTaskIsMasking
         ? adaptMaskingTask(await runDocMaskingTask(datasetId, taskDetail.id))
@@ -609,7 +613,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     }
     catch (e: unknown) {
       toast.error((e as Error)?.message || t('sensitiveDetection.taskStartFailed', { ns: 'datasetDocuments' }))
-      setIsRunning(false)
+      setRunningTaskId(null)
     }
   }, [taskDetail, datasetId, t, selectedTaskIsMasking])
 
@@ -621,7 +625,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         ? adaptMaskingTask(await stopDocMaskingTask(datasetId, taskDetail.id))
         : await stopDetectionTask(datasetId, taskDetail.id)
       setTaskDetail(updated)
-      setIsRunning(false)
+      setRunningTaskId(null)
       toast.success(t('sensitiveDetection.taskStopped', { ns: 'datasetDocuments' }))
     }
     catch (e: unknown) {
@@ -958,12 +962,13 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
             <RadioGroup
               value={String(selectedTaskKind)}
               onValueChange={v => setSelectedTaskKind(Number(v))}
-              className="flex items-center gap-3"
+              className="flex flex-wrap items-center gap-3"
             >
               {[
                 { kind: TASK_KIND_ALL, label: t('detectionTasks.category.all', { ns: 'dataset' }) },
                 { kind: TASK_KIND_DOCUMENT, label: t('detectionTasks.category.document', { ns: 'dataset' }) },
                 { kind: TASK_KIND_BATCH, label: t('detectionTasks.category.batch', { ns: 'dataset' }) },
+                { kind: TASK_KIND_OFFLINE_BATCH, label: t('detectionTasks.category.offlineBatch', { ns: 'dataset' }) },
                 { kind: TASK_KIND_MASKING, label: t('detectionTasks.category.masking', { ns: 'dataset' }) },
               ].map(node => (
                 <div
@@ -1088,9 +1093,13 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                               ? Math.max(0, Math.round((Date.now() - startedAt.getTime()) / 1000))
                               : null
                           // 左栏任务列表：生成速率列（completion_tokens / sum per-call latency)
+                          // 文档禁传检测（kind=3）与脱敏一样不采集 token/延迟，速率列留 "-"
                           let taskRateText: string = '-'
                           const isRaner = String(task.mode) === '1'
-                          if (task.kind !== TASK_KIND_MASKING && isRaner) {
+                          if (task.kind === TASK_KIND_OFFLINE_BATCH) {
+                            taskRateText = '-'
+                          }
+                          else if (task.kind !== TASK_KIND_MASKING && isRaner) {
                             taskRateText = t('detectionTasks.rate.na.raner', { ns: 'dataset' })
                           }
                           else if (task.kind !== TASK_KIND_MASKING && task.status === 'running') {
@@ -1331,8 +1340,8 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                             variant="primary"
                             size="small"
                             onClick={handleRunTask}
-                            loading={isRunning}
-                            disabled={isRunning}
+                            loading={runningTaskId === taskDetail.id}
+                            disabled={runningTaskId === taskDetail.id}
                           >
                             {t('sensitiveDetection.batchDetect', { ns: 'datasetDocuments' })}
                           </Button>
@@ -1366,7 +1375,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           />
                         </div>
                       </div>
-                      {Number(taskDetail.kind) !== TASK_KIND_MASKING && (
+                      {/* 向量化/分段进度条：脱敏与文档禁传检测（kind=3，无
+                          upload/index 阶段）都不显示，仅文档上传检测显示 */}
+                      {Number(taskDetail.kind) !== TASK_KIND_MASKING
+                        && Number(taskDetail.kind) !== TASK_KIND_OFFLINE_BATCH && (
                         <div>
                           <div className="flex items-center justify-between text-xs text-text-tertiary">
                             <span>
@@ -1403,7 +1415,9 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                       <div>
                         <div className="flex items-center justify-between text-xs text-text-tertiary">
                           <span>
-                            {Number(taskDetail.kind) === TASK_KIND_MASKING
+                            {/* 文档禁传检测（kind=3）复用脱敏的"段落进度"口径：
+                                masker 按批次回调段落进度到 current_chunk_* */}
+                            {(Number(taskDetail.kind) === TASK_KIND_MASKING || Number(taskDetail.kind) === TASK_KIND_OFFLINE_BATCH)
                               ? t('docMasking.progressParagraph', { ns: 'datasetDocuments' })
                               : t('sensitiveDetection.progressChunk', { ns: 'datasetDocuments' })}
                             :
@@ -1504,9 +1518,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                     ? Math.max(0, Math.round((Date.now() - startedAt.getTime()) / 1000))
                                     : null
                                 // 文件级速度：完成时 = total_tokens / max(elapsed,1)；RaNER 模式 = N/A；进行中 = 进行中；否则 -
+                                // 文档禁传检测（kind=3）与脱敏一样不采集 token/延迟
                                 let fileRateText: string = '—'
                                 const fIsRaner = String(taskDetail?.mode) === '1'
-                                if (taskDetail?.kind === TASK_KIND_MASKING) {
+                                if (taskDetail?.kind === TASK_KIND_MASKING || taskDetail?.kind === TASK_KIND_OFFLINE_BATCH) {
                                   fileRateText = '—'
                                 }
                                 else if (fIsRaner) {

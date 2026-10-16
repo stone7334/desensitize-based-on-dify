@@ -774,10 +774,14 @@ def _try_claim_serial_execution(task_id: str) -> bool:
         text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
         {"key": f"detection-task-serial:{task.tenant_id}"},
     )
+    # RUNNING 统计排除 kind=3（文档禁传检测/批量任务）：该流水线走独立的
+    # 串行门（offline-detection-task-serial:{tenant_id}），与上传/索引检测
+    # 互不排队——kind 1/2 的原语义不变。
     running_count = db.session.scalar(
         select(func.count(DetectionTask.id)).where(
             DetectionTask.tenant_id == task.tenant_id,
             DetectionTask.status == TaskStatus.RUNNING,
+            DetectionTask.kind != TaskKind.OFFLINE_BATCH,
         )
     )
     if running_count:
@@ -2117,9 +2121,15 @@ def _recover_stale_running_detection_tasks(sender=None, **kwargs):
         for task in stale_tasks:
             try:
                 # kind=1 tasks run via run_document_detection_task, kind=2
-                # (batch) via run_detection_task — same split as creation.
+                # (batch) via run_detection_task, kind=3 (文档禁传检测/批量
+                # 任务) via run_offline_detection_task — same split as
+                # creation/run dispatch.
                 if task.kind == TaskKind.DOCUMENT:
                     run_document_detection_task.delay(task.id)
+                elif task.kind == TaskKind.OFFLINE_BATCH:
+                    from tasks.offline_detection_task import run_offline_detection_task
+
+                    run_offline_detection_task.delay(task.id)
                 else:
                     run_detection_task.delay(task.id)
                 db.session.execute(

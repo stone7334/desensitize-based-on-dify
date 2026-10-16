@@ -53,6 +53,7 @@
   "detectionTasks.category.batch": "Batch Document Upload Detection",
   "detectionTasks.category.document": "Single Document Detection",
   "detectionTasks.category.masking": "Batch Local Document Masking",
+  "detectionTasks.category.offlineBatch": "Document Forbidden-Transfer Detection (Batch)",
   "detectionTasks.col.completedAt": "Detection End",
   "detectionTasks.col.durationSec": "Duration(s)",
   "detectionTasks.col.index": "#",

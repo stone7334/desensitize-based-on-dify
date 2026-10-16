@@ -178,6 +178,8 @@
   "datasetMenus.documentUploadCheck": "單文檔上傳檢測",
   "datasetMenus.documents": "文件",
   "datasetMenus.emptyTip": " 知識庫尚未關聯，請前往應用程式或外掛完成關聯。",
+  "datasetMenus.fileGrading": "文件定級",
+  "datasetMenus.fileGradingAnalysis": "文件定級分析",
   "datasetMenus.hitTesting": "檢索測試",
   "datasetMenus.localDocDetection": "批次文檔上傳檢測",
   "datasetMenus.modelComparison": "模型比對分析",

@@ -93,7 +93,7 @@
   "setAdminAccountDesc": "管理員擁有的最大許可權，可用於建立應用和管理 LLM 供應商等。",
   "setYourAccount": "設置您的帳戶",
   "signBtn": "登入",
-  "signInAppName": "敏感信息AI智能檢測系統",
+  "signInAppName": "AI 敏感信息識別&定級平台",
   "signInTitle": "登入",
   "signup.createAccount": "創建您的帳戶",
   "signup.haveAccount": "已經有帳戶了嗎？",
