@@ -170,6 +170,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   const isPreviewable = (file: LocalFileInfo) => {
     const ext = file.extension?.toLowerCase()
     return ext === 'docx' || ext === 'doc' || ext === 'xlsx' || ext === 'xls' || ext === 'pdf' || ext === 'pptx' || ext === 'txt'
+      || ext === 'html' || ext === 'htm'
       || ext === 'jpg' || ext === 'jpeg' || ext === 'png' || ext === 'bmp' || ext === 'webp' || ext === 'tif' || ext === 'tiff'
   }
 

@@ -324,6 +324,7 @@
   "menus.fileMasking": "文件脱敏",
   "menus.newApp": "创建应用",
   "menus.newDataset": "创建敏感信息检测库",
+  "menus.offlineDetection": "禁传检测",
   "menus.plugins": "插件",
   "menus.pluginsTips": "集成第三方插件或创建与 ChatGPT 兼容的 AI 插件。",
   "menus.status": "beta",

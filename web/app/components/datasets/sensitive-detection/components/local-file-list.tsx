@@ -136,7 +136,7 @@ const LocalFileList: FC<LocalFileListProps> = ({
           title={t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
         >
           <StatusDot status="success" className="mr-2" />
-          <span className="text-xs">
+          <span className="text-xs text-util-colors-green-green-600">
             {t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
           </span>
         </span>
@@ -153,9 +153,12 @@ const LocalFileList: FC<LocalFileListProps> = ({
         value={selectedPaths}
         onValueChange={nextSelectedPaths => onSelectedPathsChange(nextSelectedPaths)}
         allValues={allPaths}
-        className={cn('relative h-0 grow overflow-x-auto')}
+        className={cn('dt-scroll relative h-0 grow overflow-x-auto')}
       >
-        <table className="w-full max-w-full min-w-[700px] border-collapse border-0 text-sm">
+        {/* 固定总宽 + table-fixed（与 masking-local-file-list 一致）：侧边栏
+            打开挤压容器时列宽不变，容器出横向滚动条而非压缩表头换行。
+            48+460+96+96+128+128+128+80 = 1164px，名称列自动分得 460px。 */}
+        <table className="w-[1164px] min-w-[1164px] table-fixed border-collapse border-0 text-sm">
           <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
             <tr>
               <td className="w-12">

@@ -291,6 +291,7 @@ def _run_offline_detection_task_impl(self, task_id: str):
     # masked objects they return are DISCARDED below — save() is never
     # called, so the pipeline never produces files on disk.
     from internal.docx_mask.masker import mask_docx_file
+    from internal.html_mask.masker import mask_html_file
     from internal.pdf_mask.masker import mask_pdf_file
     from internal.txt_mask.masker import mask_txt_file
     from internal.xlsx_mask.masker import mask_xlsx_file
@@ -305,6 +306,11 @@ def _run_offline_detection_task_impl(self, task_id: str):
             return mask_pdf_file
         if ext in ("txt", "csv"):
             return mask_txt_file
+        if ext in ("html", "htm"):
+            # HTML detection reuses internal.html_mask: visible text nodes are
+            # detected with paragraph_index = node index (same contract as the
+            # masking pipeline); the masked output object is discarded.
+            return mask_html_file
         # .docx and legacy .doc both route here; .doc is converted to .docx
         # inside mask_docx_file before python-docx opens it.
         return mask_docx_file

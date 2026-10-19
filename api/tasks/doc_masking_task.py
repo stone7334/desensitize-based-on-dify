@@ -212,6 +212,8 @@ def _run_doc_masking_task_impl(self, task_id: str):
     # code and vice versa).
     from internal.docx_mask.masker import build_masked_output_path as build_docx_path
     from internal.docx_mask.masker import mask_docx_file
+    from internal.html_mask.masker import build_masked_output_path as build_html_path
+    from internal.html_mask.masker import mask_html_file
     from internal.image_mask.masker import build_masked_output_path as build_image_path
     from internal.image_mask.masker import mask_image_file
     from internal.pdf_mask.masker import build_masked_output_path as build_pdf_path
@@ -249,6 +251,14 @@ def _run_doc_masking_task_impl(self, task_id: str):
             # keeps the original extension (JPEG quality 95, PNG/BMP/WebP
             # re-encoded, TIFF compression preserved).
             return build_image_path, mask_image_file
+        if ext in ("html", "htm"):
+            # HTML files are masked by internal.html_mask: visible text
+            # nodes are detected and equal-length-rewritten (like TXT),
+            # the sibling <stem>.files resource directory is synced
+            # (images burned, other assets copied) and all src/href/
+            # srcset references are rewritten to the new resource dir so
+            # the output package is self-contained.
+            return build_html_path, mask_html_file
         if ext == "txt":
             # Plain-text files: each line is treated like a docx paragraph;
             # the masker keeps the source encoding on write-back (falling

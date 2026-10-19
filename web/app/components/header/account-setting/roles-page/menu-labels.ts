@@ -5,6 +5,7 @@ export const MENU_LABEL_KEY = {
   dataset_dashboard: 'datasetMenus.dashboard',
   datasets: 'menus.datasets',
   upload_detection: 'menus.uploadDetection',
+  offline_detection: 'menus.offlineDetection',
   file_masking: 'menus.fileMasking',
   tools: 'menus.tools',
   plugins: 'menus.plugins',

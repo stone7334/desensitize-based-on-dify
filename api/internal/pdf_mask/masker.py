@@ -53,6 +53,7 @@ from collections.abc import Callable
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 
+from internal.face_mask.processor import is_face_mask_enabled, process_pil_image_inplace
 from internal.image_detect import detect_image_entities, get_image_engine
 from internal.image_mask.burn_in import char_mask_rects, load_mask_char_rules, parse_mask_char_rule
 from internal.masking_common import (
@@ -467,6 +468,8 @@ def mask_pdf_file(
     # both text pages and image (scanned) pages uniformly, regardless of
     # the PDF's page content type.
     char_rules = load_mask_char_rules()
+    # 人像检测开关（默认关闭）：开启时在每张图片涂抹黑块后追加人脸马赛克
+    face_mask_enabled = is_face_mask_enabled()
 
     # Progress unit counting mirrors docx_mask: total = text-page batches
     # (one per text page) + image objects (embedded images on text pages,
@@ -515,14 +518,14 @@ def mask_pdf_file(
                 pdf, page, page_index, tenant_id, mode, scope_ctx,
                 text_entity_details, image_engine, image_entity_details,
                 char_rules, batch_split, batch_max_chars, pdf_blackbox,
-                mask_chars, progress_cb, done, total_units,
+                mask_chars, progress_cb, done, total_units, face_mask_enabled,
             )
             images_masked += embedded_masked
         else:
             done, images_masked = _mask_image_page(
                 pdf, page, page_index, tenant_id, mode,
                 image_engine, image_entity_details, images_masked,
-                char_rules, progress_cb, done, total_units,
+                char_rules, progress_cb, done, total_units, face_mask_enabled,
             )
 
     stats = {
@@ -548,6 +551,7 @@ def _mask_text_page(
     progress_cb: Callable[[int, int], None] | None,
     done: int,
     total_units: int,
+    face_mask_enabled: bool,
 ) -> tuple[int, int]:
     """Detect + redact sensitive text on a text page.
 
@@ -640,6 +644,14 @@ def _mask_text_page(
             es = ent.get("start", 0)
             ee = ent.get("end", es)
             boxes = char_boxes[es:ee]
+            # Some PDFs park zero-width chars (e.g. spaces) at degenerate
+            # point boxes far outside the visible text run (x0==x1 at the
+            # right margin); unioning them would stretch the preview
+            # highlight well past the entity text. They render nothing, so
+            # drop them from the union.
+            visible_boxes = [b for b in boxes if b[2] > b[0] and b[3] > b[1]]
+            if visible_boxes:
+                boxes = visible_boxes
             if boxes:
                 nx0 = min(b[0] for b in boxes) / page_width * 1000
                 ny0 = min(b[1] for b in boxes) / page_height * 1000
@@ -660,7 +672,7 @@ def _mask_text_page(
     done, embedded_masked = _mask_embedded_images(
         pdf, page, page_index, tenant_id, mode, engine,
         image_entity_details, char_rules,
-        progress_cb, done, total_units,
+        progress_cb, done, total_units, face_mask_enabled,
     )
     return done, embedded_masked
 
@@ -672,6 +684,7 @@ def _mask_image_page(
     progress_cb: Callable[[int, int], None] | None,
     done: int,
     total_units: int,
+    face_mask_enabled: bool,
 ) -> tuple[int, int]:
     """Detect + redact sensitive content on an image (scanned) page.
 
@@ -735,7 +748,7 @@ def _mask_image_page(
                     local_boxes.extend(char_boxes)
                     page_entities_used[entity_index] = True
 
-        if not local_boxes:
+        if not local_boxes and not face_mask_enabled:
             continue
 
         if pixel_image.mode != "RGB":
@@ -746,15 +759,23 @@ def _mask_image_page(
         for box in local_boxes:
             draw.rectangle(box, fill="black")
 
-        new_bitmap = pdfium.PdfBitmap.from_pil(pixel_image)
-        new_image = pdfium.PdfImage.new(pdf)
-        new_image.set_bitmap(new_bitmap, pages=None)
-        new_image.set_matrix(image_object.get_matrix())
+        # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）：
+        # 无敏感命中但有人脸时同样回写替换图片对象
+        face_touched = False
+        if face_mask_enabled:
+            face_touched = process_pil_image_inplace(pixel_image)
 
-        page.remove_obj(image_object)
-        page.insert_obj(new_image)
-        page.gen_content()
-        images_masked += 1
+        if local_boxes or face_touched:
+            new_bitmap = pdfium.PdfBitmap.from_pil(pixel_image)
+            new_image = pdfium.PdfImage.new(pdf)
+            new_image.set_bitmap(new_bitmap, pages=None)
+            new_image.set_matrix(image_object.get_matrix())
+
+            page.remove_obj(image_object)
+            page.insert_obj(new_image)
+            page.gen_content()
+        if local_boxes:
+            images_masked += 1
 
     if not all(page_entities_used.values()):
         uncovered = [
@@ -796,6 +817,7 @@ def _mask_embedded_images(
     progress_cb: Callable[[int, int], None] | None,
     done: int,
     total_units: int,
+    face_mask_enabled: bool,
 ) -> tuple[int, int]:
     """Mask image objects embedded in a text page.
 
@@ -839,6 +861,7 @@ def _mask_embedded_images(
             tenant_id,
         )
 
+        local_boxes: list[tuple[int, int, int, int]] = []
         if entities:
             bounds = image_object.get_bounds()
             page_width, page_height = page.get_size()
@@ -852,7 +875,6 @@ def _mask_embedded_images(
             # ``_norm_rect_to_local_pixel`` must NOT be used here — it maps
             # PAGE-normalised boxes (scan-page detection) into an image
             # object's local space, which would misplace the boxes.
-            local_boxes: list[tuple[int, int, int, int]] = []
             for entity in entities:
                 if not (entity.get("image_char_bboxes") or entity.get("image_bbox")):
                     continue
@@ -874,55 +896,65 @@ def _mask_embedded_images(
                         int(round(y2 / 1000.0 * pixel_height)),
                     ))
 
-            if local_boxes:
-                if pixel_image.mode != "RGB":
-                    pixel_image = pixel_image.convert("RGB")
-                from PIL import ImageDraw
+        if local_boxes:
+            if pixel_image.mode != "RGB":
+                pixel_image = pixel_image.convert("RGB")
+            from PIL import ImageDraw
 
-                draw = ImageDraw.Draw(pixel_image)
-                for box in local_boxes:
-                    draw.rectangle(box, fill="black")
+            draw = ImageDraw.Draw(pixel_image)
+            for box in local_boxes:
+                draw.rectangle(box, fill="black")
 
-                new_bitmap = pdfium.PdfBitmap.from_pil(pixel_image)
-                new_image = pdfium.PdfImage.new(pdf)
-                new_image.set_bitmap(new_bitmap, pages=None)
-                new_image.set_matrix(image_object.get_matrix())
-                page.remove_obj(image_object)
-                page.insert_obj(new_image)
-                page.gen_content()
-                images_masked += 1
+        # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）：
+        # 无敏感命中但有人脸时同样回写替换图片对象
+        face_touched = False
+        if face_mask_enabled:
+            if pixel_image.mode != "RGB":
+                pixel_image = pixel_image.convert("RGB")
+            face_touched = process_pil_image_inplace(pixel_image)
 
-            for entity in entities:
-                detail = dict(entity)
-                detail["kind"] = "image"
-                detail["image_index"] = page_index
-                detail["image_part"] = f"page:{page_index + 1}"
-                detail["image_url"] = f"page:{page_index + 1}"
-                # Highlight bbox uses the SAME rect as the actual black fill
-                # (mask_char_rule selected range), so the preview overlay
-                # matches what is painted on the PDF. Coordinates are then
-                # converted from image-local 0-1000 to page-level 0-1000 so
-                # the frontend overlay aligns with the page render.
-                if not (entity.get("image_char_bboxes") or entity.get("image_bbox")):
+        if local_boxes or face_touched:
+            new_bitmap = pdfium.PdfBitmap.from_pil(pixel_image)
+            new_image = pdfium.PdfImage.new(pdf)
+            new_image.set_bitmap(new_bitmap, pages=None)
+            new_image.set_matrix(image_object.get_matrix())
+            page.remove_obj(image_object)
+            page.insert_obj(new_image)
+            page.gen_content()
+        if local_boxes:
+            images_masked += 1
+
+        for entity in entities:
+            detail = dict(entity)
+            detail["kind"] = "image"
+            detail["image_index"] = page_index
+            detail["image_part"] = f"page:{page_index + 1}"
+            detail["image_url"] = f"page:{page_index + 1}"
+            # Highlight bbox uses the SAME rect as the actual black fill
+            # (mask_char_rule selected range), so the preview overlay
+            # matches what is painted on the PDF. Coordinates are then
+            # converted from image-local 0-1000 to page-level 0-1000 so
+            # the frontend overlay aligns with the page render.
+            if not (entity.get("image_char_bboxes") or entity.get("image_bbox")):
+                entity_details.append(detail)
+                continue
+            norm_rects = char_mask_rects(entity, char_rules)
+            if norm_rects is None:
+                try:
+                    left, top, right, bottom = _bbox_extents(entity)
+                except MaskingDetectionError:
                     entity_details.append(detail)
                     continue
-                norm_rects = char_mask_rects(entity, char_rules)
-                if norm_rects is None:
-                    try:
-                        left, top, right, bottom = _bbox_extents(entity)
-                    except MaskingDetectionError:
-                        entity_details.append(detail)
-                        continue
-                    norm_rects = [[left, top, right, bottom]]
-                page_rects = [
-                    _local_norm_to_page_norm(x1, y1, x2, y2, bounds, page_width, page_height)
-                    for x1, y1, x2, y2 in norm_rects
-                ]
-                xs = [pr[0] for pr in page_rects] + [pr[2] for pr in page_rects]
-                ys = [pr[1] for pr in page_rects] + [pr[3] for pr in page_rects]
-                nx0, ny0, nx1, ny1 = min(xs), min(ys), max(xs), max(ys)
-                detail["image_bbox"] = [[nx0, ny0], [nx1, ny0], [nx1, ny1], [nx0, ny1]]
-                entity_details.append(detail)
+                norm_rects = [[left, top, right, bottom]]
+            page_rects = [
+                _local_norm_to_page_norm(x1, y1, x2, y2, bounds, page_width, page_height)
+                for x1, y1, x2, y2 in norm_rects
+            ]
+            xs = [pr[0] for pr in page_rects] + [pr[2] for pr in page_rects]
+            ys = [pr[1] for pr in page_rects] + [pr[3] for pr in page_rects]
+            nx0, ny0, nx1, ny1 = min(xs), min(ys), max(xs), max(ys)
+            detail["image_bbox"] = [[nx0, ny0], [nx1, ny0], [nx1, ny1], [nx0, ny1]]
+            entity_details.append(detail)
 
         if progress_cb:
             progress_cb(done, total_units)

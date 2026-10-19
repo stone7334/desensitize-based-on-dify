@@ -91,6 +91,70 @@ type _PageTextIndex = {
 }
 
 /**
+ * Measure the exact rendered box of a text-layer match via a DOM Range.
+ * The width interpolation in findTextGeometry assumes uniform glyph widths
+ * and overshoots for mixed CJK/Latin runs (e.g. "身份证失效日期是 2040 年"
+ * prices narrow digits at CJK width); a Range reports the true glyph
+ * extents.  Fractions of the page element are scale-independent, so the
+ * result lands in the same top-left 0-1000 normalised space.
+ * Returns null when the page's text layer is not (yet) rendered or its
+ * text differs from the pdfjs item concat (offsets would not transfer) —
+ * the caller then falls back to the width interpolation.
+ */
+function measureTextLayerBox(
+  rootEl: HTMLElement | null,
+  pageNumber: number,
+  concat: string,
+  at: number,
+  length: number,
+  pageWidth: number,
+  pageHeight: number,
+): TextGeometry | null {
+  const pageEl = rootEl?.querySelector(`.page[data-page-number="${pageNumber}"]`) as HTMLElement | null
+  const textLayer = pageEl?.querySelector('.textLayer') as HTMLElement | null
+  if (!pageEl || !textLayer)
+    return null
+  // Text-layer spans mirror the pdfjs items one-to-one; rebuild the page
+  // text and require an exact match so item offsets map 1:1 onto DOM offsets.
+  const nodes: { node: Text, start: number }[] = []
+  let domConcat = ''
+  for (const span of Array.from(textLayer.querySelectorAll('span'))) {
+    const node = span.firstChild
+    if (!node || node.nodeType !== Node.TEXT_NODE)
+      continue
+    nodes.push({ node: node as Text, start: domConcat.length })
+    domConcat += node.nodeValue ?? ''
+  }
+  if (domConcat !== concat)
+    return null
+  const lastPos = at + length - 1
+  const spanOf = (pos: number) => nodes.find(n => pos >= n.start && pos < n.start + (n.node.nodeValue?.length ?? 0))
+  const startSpan = spanOf(at)
+  const endSpan = spanOf(lastPos)
+  if (!startSpan || !endSpan)
+    return null
+  const range = document.createRange()
+  range.setStart(startSpan.node, at - startSpan.start)
+  range.setEnd(endSpan.node, lastPos + 1 - endSpan.start)
+  const rect = range.getBoundingClientRect()
+  const pageRect = pageEl.getBoundingClientRect()
+  if (!(rect.width > 0) || !(pageRect.width > 0) || !(pageRect.height > 0))
+    return null
+  const round = (v: number) => Math.round(v * 100) / 100
+  return {
+    pageNumber,
+    box: {
+      x1: round(((rect.left - pageRect.left) / pageRect.width) * 1000),
+      y1: round(((rect.top - pageRect.top) / pageRect.height) * 1000),
+      x2: round(((rect.right - pageRect.left) / pageRect.width) * 1000),
+      y2: round(((rect.bottom - pageRect.top) / pageRect.height) * 1000),
+    },
+    pageWidth,
+    pageHeight,
+  }
+}
+
+/**
  * Locate ``needle`` by scanning each page's pdfjs text layer; returns its
  * FIRST occurrence.  Used for pptx text entities, which are detected on the
  * python-pptx paragraph layer and therefore carry no PDF page geometry.
@@ -104,6 +168,7 @@ async function findTextGeometry(
   pdfDocument: PdfDocumentProxyLike,
   needle: string,
   cache: Map<number, _PageTextIndex>,
+  rootEl: HTMLElement | null = null,
 ): Promise<TextGeometry | null> {
   const numPages = typeof pdfDocument.numPages === 'number' ? pdfDocument.numPages : 0
   if (!needle.trim() || numPages < 1)
@@ -159,6 +224,11 @@ async function findTextGeometry(
     const last = index.items[lastIdx]
     if (!first || !last)
       continue
+    // Exact box from the rendered text layer when available (uniform-width
+    // interpolation below overshoots for mixed CJK/Latin runs).
+    const measured = measureTextLayerBox(rootEl, pageNumber, index.concat, at, needle.length, index.pageWidth, index.pageHeight)
+    if (measured)
+      return measured
     const fs0 = Math.abs(first.transform[3] || 0) || Math.abs(first.transform[0] || 10)
     const fs1 = Math.abs(last.transform[3] || 0) || Math.abs(last.transform[0] || 10)
     const len0 = Math.max(1, (first.str ?? '').length)
@@ -354,7 +424,7 @@ const PdfReady: FC<{
           continue
         let geo: TextGeometry | undefined = textGeometry.get(ent.key)
         if (!geo && mode === 'original') {
-          geo = await findTextGeometry(pdfDocument, needle, textIndexCacheRef.current) ?? undefined
+          geo = await findTextGeometry(pdfDocument, needle, textIndexCacheRef.current, rootRef.current) ?? undefined
           if (geo)
             resolved.push([ent.key, geo])
         }

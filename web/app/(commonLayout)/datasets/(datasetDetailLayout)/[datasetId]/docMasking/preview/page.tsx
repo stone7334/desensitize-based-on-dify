@@ -1,6 +1,7 @@
 'use client'
 import { use } from 'react'
 import { useTranslation } from 'react-i18next'
+import HtmlFileCompare from '@/app/components/datasets/doc-masking/components/html-file-compare'
 import ImageFileCompare from '@/app/components/datasets/doc-masking/components/image-file-compare'
 import MaskingFileCompare from '@/app/components/datasets/doc-masking/components/masking-file-compare'
 import PdfFileCompare from '@/app/components/datasets/doc-masking/components/pdf-file-compare'
@@ -69,6 +70,15 @@ const DocMaskingPreviewPage = (props: IProps) => {
   if (extension === 'txt') {
     return (
       <TxtFileCompare
+        datasetId={datasetId}
+        filePath={filePath}
+        onBack={handleBack}
+      />
+    )
+  }
+  if (extension === 'html' || extension === 'htm') {
+    return (
+      <HtmlFileCompare
         datasetId={datasetId}
         filePath={filePath}
         onBack={handleBack}

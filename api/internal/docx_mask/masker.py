@@ -40,6 +40,10 @@ from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
 from core.rag.extractor.doc_converter import convert_doc_to_docx
+from internal.face_mask.processor import (
+    apply_face_mask_to_part as _apply_face_mask,
+)
+from internal.face_mask.processor import is_face_mask_enabled
 from internal.image_detect import (
     detect_image_entities as _detect_image_entities,
 )
@@ -721,6 +725,8 @@ def mask_document(
     engine = _get_image_engine()
     mask_mode = get_mask_mode()
     char_rules = load_mask_char_rules()
+    # 人像检测开关（默认关闭）：开启时在每张图片涂抹黑块后追加人脸马赛克
+    face_mask_enabled = is_face_mask_enabled()
     # Strictly configured replacement characters (code_dictionary); raises
     # TextMaskConfigError when missing/invalid — file is marked FAILED.
     mask_chars = load_text_mask_chars()
@@ -782,6 +788,8 @@ def mask_document(
                 image_details.extend(details)
                 if burned:
                     images_masked += 1
+                # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）
+                _apply_face_mask(parts_by_name[name], face_mask_enabled)
 
         done += 1
         if progress_cb is not None:
@@ -804,6 +812,8 @@ def mask_document(
             image_details.extend(details)
             if burned:
                 images_masked += 1
+            # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）
+            _apply_face_mask(parts_by_name[name], face_mask_enabled)
         done += 1
         if progress_cb is not None:
             progress_cb(done, total_units)

@@ -63,6 +63,7 @@ from openpyxl.cell.cell import Cell
 from openpyxl.worksheet.worksheet import Worksheet
 
 from core.rag.extractor.doc_converter import convert_xls_to_xlsx
+from internal.face_mask.processor import is_face_mask_enabled, process_image_for_faces
 from internal.image_mask.burn_in import (
     get_mask_mode,
     load_mask_char_rules,
@@ -412,6 +413,35 @@ def _process_xlsx_image(
     except Exception as e:
         logger.exception("Failed to replace xlsx image for %s", image_url)
         raise MaskingDetectionError(f"图片替换失败（{image_url}）：{e}") from e
+
+
+def _apply_face_mask_xlsx(image, face_mask_enabled: bool) -> None:
+    """在敏感信息涂抹黑块之后，对同一工作表图片追加人脸马赛克（可选扩展）。
+
+    读取图片当前字节做人脸检测——检出人脸则以像素化 PNG 替换
+    ``image.ref``（与 ``_process_xlsx_image`` 的写回方式一致）；无人脸/
+    图片损坏/检测失败时保持当前内容不变（人脸环节任何失败都不阻断
+    文件，与文本/敏感图检测的严格失败语义相互独立）。
+    """
+    if not face_mask_enabled:
+        return
+    from PIL import Image as PILImage
+
+    try:
+        img_bytes = image._data()
+    except Exception:
+        logger.warning("face mask: failed to read xlsx image bytes, skipped", exc_info=True)
+        return
+    new_bytes = process_image_for_faces(img_bytes)
+    if new_bytes is None:
+        return
+    try:
+        image.ref = io.BytesIO(new_bytes)
+        image.format = "png"
+        with PILImage.open(io.BytesIO(new_bytes)) as im:
+            image.width, image.height = im.size
+    except Exception:
+        logger.warning("face mask: failed to replace xlsx image, skipped", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -998,6 +1028,8 @@ def mask_workbook(
     engine = _get_image_engine()
     mask_mode = get_mask_mode()
     char_rules = load_mask_char_rules()
+    # 人像检测开关（默认关闭）：开启时在每张图片涂抹黑块后追加人脸马赛克
+    face_mask_enabled = is_face_mask_enabled()
 
     # First pass: collect per-sheet info so we can compute total_units
     # matching the actual model-call granularity (batch_split vs row-level).
@@ -1111,6 +1143,8 @@ def mask_workbook(
             image_details.extend(details)
             if burned:
                 images_masked += 1
+            # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）
+            _apply_face_mask_xlsx(image, face_mask_enabled)
             done += 1
             if progress_cb is not None:
                 progress_cb(done, total_units)

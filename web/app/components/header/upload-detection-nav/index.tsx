@@ -13,7 +13,6 @@ import {
   RiFileUploadFill,
   RiFileUploadLine,
   RiShieldKeyholeLine,
-  RiShieldLine,
 } from '@remixicon/react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -35,8 +34,7 @@ const UploadDetectionNav = ({
 
   const activated = segments[0] === 'datasets'
     && (segments[2] === 'documents'
-      || segments[2] === 'sensitiveDetection'
-      || segments[2] === 'offlineDetection')
+      || segments[2] === 'sensitiveDetection')
 
   // Keep in sync with the dataset detail sidebar (layout-main.tsx) so the
   // top nav sub-menus behave exactly like their sidebar counterparts.
@@ -102,14 +100,6 @@ const UploadDetectionNav = ({
         >
           <RiShieldKeyholeLine className="size-4 shrink-0 text-text-secondary" />
           {t('datasetMenus.localDocDetection', { ns: 'common' })}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          className="h-9 gap-2 px-3 py-[6px] font-normal text-text-secondary"
-          disabled={isButtonDisabledWithPipeline}
-          onClick={() => router.push(`/datasets/${datasetId}/offlineDetection`)}
-        >
-          <RiShieldLine className="size-4 shrink-0 text-text-secondary" />
-          {t('datasetMenus.offlineDocDetection', { ns: 'common' })}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

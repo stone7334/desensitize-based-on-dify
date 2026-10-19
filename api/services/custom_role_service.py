@@ -36,6 +36,7 @@ MenuKey = Literal[
     "dataset_dashboard",
     "datasets",
     "upload_detection",
+    "offline_detection",
     "file_masking",
     "tools",
     "plugins",
@@ -58,6 +59,7 @@ MENU_MIN_ROLE: dict[str, TenantAccountRole] = {
     "dataset_dashboard": TenantAccountRole.NORMAL,
     "datasets": TenantAccountRole.EDITOR,
     "upload_detection": TenantAccountRole.NORMAL,
+    "offline_detection": TenantAccountRole.NORMAL,
     "file_masking": TenantAccountRole.NORMAL,
     "tools": TenantAccountRole.NORMAL,
     "plugins": TenantAccountRole.NORMAL,
@@ -67,7 +69,14 @@ MENU_MIN_ROLE: dict[str, TenantAccountRole] = {
 
 # Menus a dataset_operator can see, mirroring current header behaviour
 # (no Explore/Apps/Tools, but datasets plus the always-visible Plugins entry).
-_DATASET_OPERATOR_MENUS = ["dataset_dashboard", "datasets", "upload_detection", "file_masking", "plugins"]
+_DATASET_OPERATOR_MENUS = [
+    "dataset_dashboard",
+    "datasets",
+    "upload_detection",
+    "offline_detection",
+    "file_masking",
+    "plugins",
+]
 
 _ROLE_ORDER = [
     TenantAccountRole.NORMAL,

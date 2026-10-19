@@ -40,6 +40,10 @@ vi.mock('@/app/components/header/license-env', () => ({
   default: createMockComponent('license-nav'),
 }))
 
+vi.mock('@/app/components/header/offline-detection-nav', () => ({
+  default: createMockComponent('offline-detection-nav'),
+}))
+
 vi.mock('@/app/components/header/plugins-nav', () => ({
   default: createMockComponent('plugins-nav'),
 }))
@@ -63,7 +67,7 @@ vi.mock('@/next/link', () => ({
 }))
 
 let mockAccessibleMenus: string[] = []
-const allAccessibleMenus = ['explore', 'apps', 'tools', 'dataset_dashboard', 'datasets', 'upload_detection', 'file_masking', 'plugins']
+const allAccessibleMenus = ['explore', 'apps', 'tools', 'dataset_dashboard', 'datasets', 'upload_detection', 'offline_detection', 'file_masking', 'plugins']
 let mockMedia = 'desktop'
 let mockEnableBilling = false
 let mockPlanType = 'sandbox'

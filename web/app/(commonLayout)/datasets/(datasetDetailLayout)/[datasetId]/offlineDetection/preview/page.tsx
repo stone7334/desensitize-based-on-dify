@@ -4,6 +4,7 @@ import type { MaskedImageEntity, MaskedTextEntity } from '@/service/knowledge/do
 import { useQuery } from '@tanstack/react-query'
 import { use, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import HtmlFileCompare from '@/app/components/datasets/doc-masking/components/html-file-compare'
 import MaskingFileCompare from '@/app/components/datasets/doc-masking/components/masking-file-compare'
 import PdfFileCompare from '@/app/components/datasets/doc-masking/components/pdf-file-compare'
 import TxtFileCompare from '@/app/components/datasets/doc-masking/components/txt-file-compare'
@@ -149,6 +150,19 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
         detectionOnly
         entities={entities}
         entitiesLoading={entitiesLoading}
+      />
+    )
+  }
+  if (extension === 'html' || extension === 'htm') {
+    return (
+      <HtmlFileCompare
+        datasetId={datasetId}
+        filePath={filePath}
+        onBack={handleBack}
+        detectionOnly
+        entities={entities}
+        entitiesLoading={entitiesLoading}
+        taskFileId={taskFile?.id}
       />
     )
   }

@@ -22,6 +22,13 @@ logger = logging.getLogger(__name__)
 
 CSRF_WHITE_LIST = [
     re.compile(r"/console/api/apps/[a-f0-9-]+/workflows/draft"),
+    # HTML masking preview + resource serving are read-only GET endpoints
+    # guarded by dataset permission + path-traversal validation; they are
+    # loaded by browser <iframe src> / <img src> navigations that cannot
+    # carry the X-CSRF-Token header, so they are exempted here (same
+    # semantics as the local-file-download file-serving endpoints).
+    re.compile(r"/console/api/datasets/[a-f0-9-]+/doc-masking-tasks/html-preview"),
+    re.compile(r"/console/api/datasets/[a-f0-9-]+/doc-masking-tasks/html-resource"),
 ]
 
 

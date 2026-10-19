@@ -41,6 +41,7 @@ from collections.abc import Callable
 
 from PIL import Image
 
+from internal.face_mask.processor import is_face_mask_enabled, process_image_for_faces
 from internal.image_detect import detect_image_entities, get_image_engine
 from internal.image_mask.burn_in import burn_masked_image, get_mask_mode, load_mask_char_rules
 from internal.masking_common import MaskingDetectionError, MaskingInterruptedError, ModelUnavailableError
@@ -225,6 +226,8 @@ def mask_image_file(
 
     mask_mode = get_mask_mode()
     char_rules = load_mask_char_rules()
+    # 人像检测开关（默认关闭）：开启时在涂抹黑块后追加人脸马赛克
+    face_mask_enabled = is_face_mask_enabled()
 
     burned_bytes: bytes | None = None
     if entities:
@@ -235,6 +238,14 @@ def mask_image_file(
             raise MaskingDetectionError(f"图片打码失败：{exc}") from exc
 
     images_masked = 1 if burned_bytes else 0
+
+    # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）：基于当前字节
+    # （已打黑块或原图）执行，检出人脸则改写输出；马赛克不改变
+    # images_masked 计数语义（与 docx/pdf 一致，仅统计敏感黑块）
+    if face_mask_enabled:
+        face_bytes = process_image_for_faces(burned_bytes or original_bytes)
+        if face_bytes is not None:
+            burned_bytes = face_bytes
 
     # Entity detail mirrors the docx/pdf image-entity schema so the existing
     # ``MaskedImageEntity`` frontend type and sidebar work unchanged.

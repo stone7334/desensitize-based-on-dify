@@ -271,3 +271,30 @@ export function getMaskedTaskFileEntities(
     `/datasets/${datasetId}/doc-masking-task-files/${fileId}/entities`,
   )
 }
+
+/**
+ * Fetch a doc-masking html-preview document as text.
+ *
+ * The compare view needs same-origin DOM access (zoom fit, jump highlight,
+ * scroll sync), so the HTML is fetched here with auth and loaded by the
+ * component via a blob URL instead of a direct cross-origin iframe src.
+ * The backend always re-serializes the document as UTF-8, so Response.text()
+ * decodes it correctly.
+ */
+export async function fetchHtmlPreviewText(
+  datasetId: string,
+  path: string,
+  panel: 'original' | 'masked',
+  taskFileId: string | null,
+  getAbortController?: (controller: AbortController) => void,
+): Promise<string> {
+  const sp = new URLSearchParams({ path, panel })
+  if (taskFileId)
+    sp.set('task_file_id', taskFileId)
+  const res = await get<Response>(
+    `/datasets/${datasetId}/doc-masking-tasks/html-preview?${sp.toString()}`,
+    {},
+    { needAllResponseContent: true, getAbortController },
+  )
+  return res.text()
+}

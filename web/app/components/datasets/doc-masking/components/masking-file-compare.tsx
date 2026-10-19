@@ -223,16 +223,21 @@ const DocxPreview: FC<{
   // Horizontal overflow stays hidden: the doc is always fit to the panel
   // width, so only vertical scrolling is ever needed.
   return (
-    <div
-      ref={(node) => {
-        containerRef.current = node
-        if (typeof scrollRef === 'function')
-          scrollRef(node)
-        else if (scrollRef)
-          scrollRef.current = node
-      }}
-      className="h-full w-full overflow-x-hidden overflow-y-auto px-4 py-3"
-    />
+    <div className="relative h-full w-full">
+      {/* Fetch + docx-preview render take a moment — show the shared area
+          spinner (same as the txt/pdf/xlsx panels) instead of a blank panel. */}
+      {!docRendered && <Loading type="area" className="absolute inset-0 z-10" />}
+      <div
+        ref={(node) => {
+          containerRef.current = node
+          if (typeof scrollRef === 'function')
+            scrollRef(node)
+          else if (scrollRef)
+            scrollRef.current = node
+        }}
+        className="h-full w-full overflow-x-hidden overflow-y-auto px-4 py-3"
+      />
+    </div>
   )
 }
 

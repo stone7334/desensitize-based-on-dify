@@ -10,11 +10,13 @@ writes a masked copy next to each original docx on local disk.
 
 import io
 import logging
+import mimetypes
 import os
 import pathlib
 import tempfile
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote, unquote
 from uuid import UUID
 
 from flask import request, send_file
@@ -55,14 +57,18 @@ from .ner import (
 logger = logging.getLogger(__name__)
 
 # Masking supports Word (.docx + legacy .doc), Excel (.xlsx + legacy .xls),
-# PDF (.pdf, image-based/scanned files), PowerPoint (.pptx) and plain-text
-# (.txt, decoded by internal.txt_mask then always re-served as UTF-8) documents.
+# PDF (.pdf, image-based/scanned files), PowerPoint (.pptx), plain-text
+# (.txt, decoded by internal.txt_mask then always re-served as UTF-8) and
+# HTML (.html / .htm, decoded by internal.html_mask) documents.
 # Legacy .doc is converted to .docx on the fly by doc_converter.convert_doc_to_docx
 # (LibreOffice headless) before the python-docx-based masker touches it; likewise
 # .xls is converted to .xlsx by doc_converter.convert_xls_to_xlsx.  PPTX is
-# masked in place by internal.pptx_mask (OOXML edit, no conversion).
+# masked in place by internal.pptx_mask (OOXML edit, no conversion).  HTML
+# masking rewrites visible text nodes in place and syncs the sibling
+# ``<stem>.files`` resource directory (images burned, other assets copied)
+# with all references rewritten to the new resource dir.
 DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {
-    "docx", "doc", "xlsx", "xls", "pdf", "pptx", "txt", "csv",
+    "docx", "doc", "xlsx", "xls", "pdf", "pptx", "txt", "csv", "html", "htm",
     "jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff",
 }
 
@@ -1060,4 +1066,201 @@ class LocalFileDownloadApi(Resource):
             mimetype=mimetype,
             as_attachment=False,
             download_name=file_name,
+        )
+
+
+def _html_resource_dir_for(html_path: str) -> str | None:
+    """Return the absolute path of the sibling resource dir, or None.
+
+    Accepts both ``<stem>.files`` (dot) and ``<stem>_files`` (underscore,
+    the browser "save complete webpage" convention); ``.files`` wins when
+    both exist.
+    """
+    directory = os.path.dirname(html_path)
+    stem = os.path.splitext(os.path.basename(html_path))[0]
+    for suffix in (".files", "_files"):
+        candidate = os.path.join(directory, f"{stem}{suffix}")
+        if os.path.isdir(candidate):
+            return candidate
+    return None
+
+
+def _rewrite_html_refs_to_api(
+    tree, old_dir_name: str, dataset_id: str, html_path: str
+) -> None:
+    """Rewrite every resource-dir reference to an absolute API resource URL.
+
+    Used only when serving an HTML file for in-browser preview (the on-disk
+    masked HTML keeps relative references so the package stays portable).
+    """
+    base = request.host_url.rstrip("/")
+    resource_route = (
+        f"{base}/console/api/datasets/{dataset_id}/doc-masking-tasks/html-resource"
+    )
+    ref_attrs = ("src", "href", "data-src", "data-original", "poster")
+    for element in tree.iter():
+        for attr in ref_attrs:
+            val = element.get(attr)
+            if val and _is_html_resource_ref(val, old_dir_name):
+                rel = _html_rel_path(val, old_dir_name)
+                element.set(attr, f"{resource_route}?path={quote(html_path)}&rel={quote(rel)}")
+        srcset = element.get("srcset")
+        if srcset:
+            new_parts = []
+            for part in srcset.split(","):
+                tokens = part.strip().split()
+                if not tokens:
+                    new_parts.append(part)
+                    continue
+                if _is_html_resource_ref(tokens[0], old_dir_name):
+                    rel = _html_rel_path(tokens[0], old_dir_name)
+                    tokens[0] = f"{resource_route}?path={quote(html_path)}&rel={quote(rel)}"
+                new_parts.append(" ".join(tokens))
+            element.set("srcset", ", ".join(new_parts))
+
+
+def _is_html_resource_ref(value: str, resource_dir_name: str) -> bool:
+    if not value:
+        return False
+    norm = unquote(value).lstrip("./\\")
+    for sep in ("/", "\\"):
+        idx = norm.find(sep)
+        if idx != -1:
+            head = norm[:idx]
+            break
+    else:
+        head = norm
+    return head.lower() == resource_dir_name.lower()
+
+
+def _html_rel_path(value: str, resource_dir_name: str) -> str:
+    norm = unquote(value)
+    work = norm
+    while work[:2] in ("./", ".\\"):
+        work = work[2:]
+    for sep in ("/", "\\"):
+        idx = work.find(sep)
+        if idx != -1:
+            return work[idx + 1 :]
+    return ""
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/doc-masking-tasks/html-preview")
+class DocMaskingHtmlPreviewApi(Resource):
+    """Serve an HTML file for in-browser preview with resource references
+    rewritten to absolute API URLs.
+
+    When ``task_file_id`` is supplied, the endpoint loads that task file's
+    detected text entities and wraps each range in a ``data-html-uid`` span
+    (using the exact same text-node traversal as the masker, so offsets are
+    guaranteed correct).  ``panel=masked`` omits the highlight background
+    (the on-disk replacement glyphs are shown as-is) while keeping the uid
+    hook for sidebar jumps and the connecting line.
+
+    The same endpoint serves both the original and the masked copy (the
+    caller passes whichever path).
+    """
+
+    @console_ns.doc(description="Serve an HTML file with resource refs rewritten to API URLs")
+    @console_ns.doc(params={
+        "dataset_id": "Dataset ID",
+        "path": "Absolute local html file path",
+        "task_file_id": "Optional: masked task file id whose entities to highlight",
+        "panel": "Optional: 'original' (default) or 'masked' — controls highlight bg",
+    })
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID):
+        current_user, _ = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+        _check_dataset_permission(dataset_id_str, current_user)
+
+        raw_path = request.args.get("path") or ""
+        normalized = _validate_local_file_path(raw_path, {"html", "htm"})
+        panel = request.args.get("panel") or "original"
+        task_file_id = request.args.get("task_file_id")
+
+        from lxml import html as lxml_html
+
+        from internal.html_mask.masker import highlight_html_entities, tag_html_image_entities
+
+        raw = pathlib.Path(normalized).read_bytes()
+        parser = lxml_html.HTMLParser(encoding=None)
+        tree = lxml_html.fromstring(raw, parser=parser)
+
+        stem = os.path.splitext(os.path.basename(normalized))[0]
+        for suffix in (".files", "_files"):
+            candidate_name = f"{stem}{suffix}"
+            candidate_dir = os.path.join(os.path.dirname(normalized), candidate_name)
+            if os.path.isdir(candidate_dir):
+                _rewrite_html_refs_to_api(tree, candidate_name, dataset_id_str, normalized)
+                break
+
+        if task_file_id:
+            row = db.session.scalar(
+                select(DocMaskingTaskFile).where(DocMaskingTaskFile.id == task_file_id).limit(1)
+            )
+            if row is not None:
+                text_entities = _entity_list(row.masked_text_entities)
+                highlight_html_entities(tree, text_entities, panel=panel)
+                image_entities = _entity_list(row.masked_image_entities)
+                tag_html_image_entities(tree, image_entities, panel=panel)
+
+        out_bytes = lxml_html.tostring(tree, encoding="utf-8", method="html")
+        return send_file(
+            io.BytesIO(out_bytes),
+            mimetype="text/html; charset=utf-8",
+            as_attachment=False,
+            download_name=os.path.basename(normalized),
+        )
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/doc-masking-tasks/html-resource")
+class DocMaskingHtmlResourceApi(Resource):
+    """Serve a single resource file from an HTML file's sibling ``.files`` dir.
+
+    Validates that the resolved path stays inside the resource directory to
+    prevent path traversal.  Used by the html-preview rewritten references
+    for both original and masked HTML packages.
+    """
+
+    @console_ns.doc(description="Serve a resource file from an HTML .files directory")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "path": "HTML file path", "rel": "Relative resource path"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID):
+        current_user, _ = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+        _check_dataset_permission(dataset_id_str, current_user)
+
+        raw_path = request.args.get("path") or ""
+        rel = request.args.get("rel") or ""
+        normalized = _validate_local_file_path(raw_path, {"html", "htm"})
+
+        resource_dir = _html_resource_dir_for(normalized)
+        if not resource_dir:
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Resource directory not found")
+
+        target = os.path.normpath(os.path.join(resource_dir, rel))
+        resource_dir_real = os.path.realpath(resource_dir)
+        target_real = os.path.realpath(target)
+        if not target_real.startswith(resource_dir_real + os.sep) and target_real != resource_dir_real:
+            from werkzeug.exceptions import Forbidden
+
+            raise Forbidden("Resource path escapes the .files directory")
+        if not os.path.isfile(target_real):
+            from werkzeug.exceptions import NotFound
+
+            raise NotFound("Resource not found")
+
+        mime, _ = mimetypes.guess_type(target_real)
+        return send_file(
+            target_real,
+            mimetype=mime or "application/octet-stream",
+            as_attachment=False,
+            download_name=os.path.basename(target_real),
         )

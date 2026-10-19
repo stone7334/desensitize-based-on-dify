@@ -77,6 +77,10 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.oxml.ns import qn
 
+from internal.face_mask.processor import (
+    apply_face_mask_to_part as _apply_face_mask,
+)
+from internal.face_mask.processor import is_face_mask_enabled
 from internal.image_detect import (
     detect_image_entities as _detect_image_entities,
 )
@@ -1174,6 +1178,8 @@ def mask_presentation(
     mask_mode = get_mask_mode()
     char_rules = load_mask_char_rules()
     mask_chars = load_text_mask_chars()
+    # 人像检测开关（默认关闭）：开启时在每张图片涂抹黑块后追加人脸马赛克
+    face_mask_enabled = is_face_mask_enabled()
 
     slide_width = int(prs.slide_width) if prs.slide_width is not None else 0
     slide_height = int(prs.slide_height) if prs.slide_height is not None else 0
@@ -1349,6 +1355,8 @@ def mask_presentation(
         image_details.extend(details)
         if burned:
             images_masked += 1
+        # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）
+        _apply_face_mask(entry["part"], face_mask_enabled)
         done += 1
         if progress_cb is not None:
             progress_cb(done, total_units)

@@ -18,6 +18,7 @@ import EnvNav from './env-nav'
 import ExploreNav from './explore-nav'
 import FileMaskingNav from './file-masking-nav'
 import LicenseNav from './license-env'
+import OfflineDetectionNav from './offline-detection-nav'
 import { PlanBadge } from './plan-badge'
 import PluginsNav from './plugins-nav'
 import ToolsNav from './tools-nav'
@@ -91,6 +92,7 @@ const Header = () => {
           {canShowMenu('dataset_dashboard') && <DatasetDashboardNav className={navClassName} />}
           {canShowMenu('datasets') && <DatasetNav />}
           {canShowMenu('upload_detection') && <UploadDetectionNav className={navClassName} />}
+          {canShowMenu('offline_detection') && <OfflineDetectionNav className={navClassName} />}
           {canShowMenu('file_masking') && <FileMaskingNav className={navClassName} />}
         </div>
       </div>
@@ -110,6 +112,7 @@ const Header = () => {
         {canShowMenu('dataset_dashboard') && <DatasetDashboardNav className={navClassName} />}
         {canShowMenu('datasets') && <DatasetNav />}
         {canShowMenu('upload_detection') && <UploadDetectionNav className={navClassName} />}
+        {canShowMenu('offline_detection') && <OfflineDetectionNav className={navClassName} />}
         {canShowMenu('file_masking') && <FileMaskingNav className={navClassName} />}
       </div>
       <div className="flex min-w-0 flex-1 items-center justify-end pr-3 pl-2 min-[1280px]:pl-3">

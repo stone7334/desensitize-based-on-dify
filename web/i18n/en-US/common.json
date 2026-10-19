@@ -324,6 +324,7 @@
   "menus.fileMasking": "File Masking",
   "menus.newApp": "New App",
   "menus.newDataset": "Create Knowledge",
+  "menus.offlineDetection": "Block Detection",
   "menus.plugins": "Plugins",
   "menus.pluginsTips": "Integrate third-party plugins or create ChatGPT-compatible AI-Plugins.",
   "menus.status": "beta",

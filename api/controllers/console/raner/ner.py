@@ -66,7 +66,7 @@ from services.file_service import FileService
 
 logger = logging.getLogger(__name__)
 
-LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xls", "xlsx", "csv"}
+LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xls", "xlsx", "csv", "html", "htm"}
 
 # Extra extensions the local-file browse endpoint lists only for the
 # doc-masking page (``masking=1`` query param).  PPTX files can be masked
