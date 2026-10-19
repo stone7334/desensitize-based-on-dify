@@ -210,6 +210,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
     # Per-format maskers: docx and xlsx are dispatched by file extension so
     # each pipeline stays independent (xlsx_mask never touches docx_mask
     # code and vice versa).
+    from internal.audio_mask.masker import AUDIO_EXTENSIONS as AUDIO_EXTS
+    from internal.audio_mask.masker import build_masked_output_path as build_audio_path
+    from internal.audio_mask.masker import mask_audio_file
     from internal.docx_mask.masker import build_masked_output_path as build_docx_path
     from internal.docx_mask.masker import mask_docx_file
     from internal.html_mask.masker import build_masked_output_path as build_html_path
@@ -227,6 +230,17 @@ def _run_doc_masking_task_impl(self, task_id: str):
 
     def _masker_for(file_name: str):
         ext = os.path.splitext(file_name)[1].lower().lstrip(".")
+        if ext in AUDIO_EXTS:
+            # Audio containers are masked by internal.audio_mask: fsmn-vad
+            # splits the waveform into sentence segments, SenseVoiceSmall
+            # transcribes each segment, the joined texts run through the
+            # shared detection entry, and the sensitive time ranges are
+            # silenced (samples zeroed) in the masked copy. The transcript
+            # segments ride along in stats["transcript_segments"] and are
+            # persisted on the file row below. Gated by the 音频检测模型
+            # settings toggle — the masker raises ValueError (file FAILED)
+            # when the switch is off or a model dir is missing.
+            return build_audio_path, mask_audio_file
         if ext in ("xlsx", "xls"):
             # Legacy .xls is converted to .xlsx inside mask_xlsx_file
             # (core.rag.extractor.doc_converter, LibreOffice headless); the
@@ -409,6 +423,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     # detection pipeline's ``sensitive_entities*`` columns).
                     masked_text_entities=stats["text_entities"] or None,
                     masked_image_entities=stats["image_entities"] or None,
+                    # Audio masking only: VAD sentence segments for the
+                    # playback-highlight preview (NULL for other formats).
+                    transcript_segments=stats.get("transcript_segments") or None,
                     error_message=None,
                     masked_at=beijing_now(),
                     completed_at=beijing_now(),

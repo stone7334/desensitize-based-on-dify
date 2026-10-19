@@ -66,10 +66,14 @@ logger = logging.getLogger(__name__)
 # masked in place by internal.pptx_mask (OOXML edit, no conversion).  HTML
 # masking rewrites visible text nodes in place and syncs the sibling
 # ``<stem>.files`` resource directory (images burned, other assets copied)
-# with all references rewritten to the new resource dir.
+# with all references rewritten to the new resource dir.  Audio containers
+# are masked by internal.audio_mask (fsmn-vad segmentation + SenseVoiceSmall
+# transcription + sensitive-span silencing; decode/encode via ffmpeg CLI)
+# behind the 音频检测模型 settings toggle.
 DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {
     "docx", "doc", "xlsx", "xls", "pdf", "pptx", "txt", "csv", "html", "htm",
     "jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff",
+    "wav", "mp3", "flac", "m4a", "aac", "ogg", "opus", "amr",
 }
 
 
@@ -864,6 +868,9 @@ class DocMaskingTaskFileEntitiesApi(Resource):
 
         text_entities = _entity_list(row.masked_text_entities)
         image_entities = _entity_list(row.masked_image_entities)
+        # Audio masking only: VAD sentence segments for playback highlight
+        # (empty list for non-audio files / pre-migration rows).
+        transcript_segments = row.transcript_segments if isinstance(row.transcript_segments, list) else []
         return {
             "file_id": row.id,
             "task_id": row.task_id,
@@ -873,6 +880,7 @@ class DocMaskingTaskFileEntitiesApi(Resource):
             "image_entities": image_entities,
             "text_entities_count": len(text_entities),
             "image_entities_count": len(image_entities),
+            "transcript_segments": transcript_segments,
         }, 200
 
 
@@ -1052,6 +1060,28 @@ class LocalFileDownloadApi(Resource):
             return send_file(
                 io.BytesIO(text.encode("utf-8")),
                 mimetype="text/plain",
+                as_attachment=False,
+                download_name=file_name,
+            )
+
+        # Audio files are served as-is with their correct MIME type so the
+        # frontend <audio> element can play both the original and the
+        # silenced masked copy (audio-file-compare.tsx). No conversion —
+        # browsers decode mainstream containers natively.
+        audio_mimetypes = {
+            "wav": "audio/wav",
+            "mp3": "audio/mpeg",
+            "flac": "audio/flac",
+            "m4a": "audio/mp4",
+            "aac": "audio/aac",
+            "ogg": "audio/ogg",
+            "opus": "audio/ogg",
+            "amr": "audio/amr",
+        }
+        if ext in audio_mimetypes:
+            return send_file(
+                normalized,
+                mimetype=audio_mimetypes[ext],
                 as_attachment=False,
                 download_name=file_name,
             )

@@ -72,9 +72,12 @@ LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xls", "
 # doc-masking page (``masking=1`` query param).  PPTX files can be masked
 # (internal.pptx_mask) but the sensitive-detection pipeline has no pptx
 # extractor, so they must stay out of LOCAL_FILE_ALLOWED_EXTENSIONS (which
-# also gates detection task creation).
+# also gates detection task creation).  Audio containers are masked by
+# internal.audio_mask (FunASR SenseVoiceSmall, ffmpeg decode/encode) — same
+# masking-only restriction.
 LOCAL_FILE_BROWSE_MASKING_EXTRA_EXTENSIONS: set[str] = {
     "pptx", "jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff",
+    "wav", "mp3", "flac", "m4a", "aac", "ogg", "opus", "amr",
 }
 
 

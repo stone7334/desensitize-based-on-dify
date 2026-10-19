@@ -208,6 +208,20 @@ export type MaskedTextEntityLocation = {
   row_index?: number
   col_index?: number
   cell_paragraph_index?: number
+  /** Audio masking alias: the VAD segment the entity was found in. */
+  segment_index?: number
+}
+
+/**
+ * One VAD sentence segment of a masked audio file (audio masking only).
+ * ``start_ms`` / ``end_ms`` are absolute playback positions; ``text`` is
+ * the SenseVoiceSmall transcript used for detection and token mapping.
+ */
+export type TranscriptSegment = {
+  index: number
+  start_ms: number
+  end_ms: number
+  text: string
 }
 
 export type MaskedTextEntity = {
@@ -261,6 +275,8 @@ export type MaskedTaskFileEntitiesResponse = {
   image_entities: MaskedImageEntity[]
   text_entities_count: number
   image_entities_count: number
+  /** Audio masking only: VAD sentence segments (empty for other formats). */
+  transcript_segments?: TranscriptSegment[]
 }
 
 export function getMaskedTaskFileEntities(

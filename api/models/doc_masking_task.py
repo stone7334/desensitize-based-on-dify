@@ -188,6 +188,11 @@ class DocMaskingTaskFile(TypeBase):
     #   image_index, image_part(partname), image_bbox:[x1,y1,x2,y2] 0-1000}.
     masked_text_entities: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     masked_image_entities: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    # Audio masking only: VAD sentence segments
+    # (``[{index, start_ms, end_ms, text}]``) captured while transcribing —
+    # drives the preview page's playback highlight and the clickable
+    # transcript list. NULL for non-audio files.
+    transcript_segments: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     error_message: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     masked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)

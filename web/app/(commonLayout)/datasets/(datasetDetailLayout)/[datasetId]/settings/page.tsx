@@ -4,6 +4,7 @@ import { cn } from '@langgenius/dify-ui/cn'
 import { useState } from 'react'
 import { useTranslation } from '#i18n'
 import Form from '@/app/components/datasets/settings/form'
+import AudioDetectionSection from '@/app/components/datasets/settings/form/components/audio-detection-section'
 import FaceDetectionSection from '@/app/components/datasets/settings/form/components/face-detection-section'
 import ImageDetectionSection from '@/app/components/datasets/settings/form/components/image-detection-section'
 import MemprivacyScopeSection from '@/app/components/datasets/settings/form/components/memprivacy-scope-section'
@@ -24,6 +25,7 @@ const Settings = () => {
     { key: 'settings5', label: t('form.xlsxSegment.tabLabel') },
     { key: 'settings6', label: t('form.wordPdfSegment.tabLabel') },
     { key: 'settings7', label: t('form.faceDetection.tabLabel') },
+    { key: 'settings8', label: t('form.audioDetection.tabLabel') },
   ]
 
   return (
@@ -89,6 +91,11 @@ const Settings = () => {
         {activeTab === 'settings7' && (
           <div className="px-20 pt-4 pb-8">
             <FaceDetectionSection />
+          </div>
+        )}
+        {activeTab === 'settings8' && (
+          <div className="px-20 pt-4 pb-8">
+            <AudioDetectionSection />
           </div>
         )}
       </div>
