@@ -66,6 +66,11 @@ export type DetectionTask = {
   current_file_name: string | null
   current_chunk_index: number
   current_chunk_total: number
+  // Masking (kind=3/offline batch) only: the audio masker's current pipeline
+  // stage ('decode' | 'vad' | 'asr' | 'detect' | 'mask'), so the second
+  // progress bar can show a stage-specific label. Undefined for detection
+  // tasks and non-audio masking files.
+  current_stage?: string | null
   current_file_indexing_status: string | null
   current_file_completed_segments: number
   current_file_total_segments: number

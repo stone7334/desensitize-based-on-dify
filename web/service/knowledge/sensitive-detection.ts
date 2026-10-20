@@ -93,7 +93,9 @@ export function browseLocalDirectory(
   // detection task creation still rejects them server-side.
   if (params.masking)
     search.set('masking', '1')
-  return get<LocalBrowseResponse>(`/datasets/${datasetId}/documents/browse-local?${search.toString()}`)
+  // silent: the pages render browse errors inline (and self-heal stale
+  // remembered paths on 404), so suppress the global raw error toast.
+  return get<LocalBrowseResponse>(`/datasets/${datasetId}/documents/browse-local?${search.toString()}`, {}, { silent: true })
 }
 
 /**

@@ -52,6 +52,32 @@ import {
 const TASK_KIND_ALL = 0
 const TASK_KIND_MASKING = 4
 
+// Audio-masking stage → i18n label key. The masker reports the current
+// pipeline stage on the task row (decode / vad / asr / detect / mask) so the
+// second progress bar can show a stage-specific label; non-audio formats
+// leave the stage null and fall back to the generic "段落脱敏进度" label.
+const MASKING_STAGE_LABEL_KEYS: Record<string, string> = {
+  decode: 'docMasking.stageDecode',
+  vad: 'docMasking.stageVad',
+  asr: 'docMasking.stageAsr',
+  detect: 'docMasking.stageDetect',
+  mask: 'docMasking.stageMask',
+  v_audio: 'docMasking.stageVAudio',
+  v_frame: 'docMasking.stageVFrame',
+  v_ocr: 'docMasking.stageVOcr',
+  v_detect: 'docMasking.stageVDetect',
+  v_mux: 'docMasking.stageVMux',
+}
+
+// Audio stages in execution order — while an audio file is masked, the detail
+// panel draws ALL five stage bars at once (completed → 100%, current → live
+// done/total, pending → 0%) instead of a single switching bar.
+const AUDIO_STAGE_ORDER = ['decode', 'vad', 'asr', 'detect', 'mask']
+
+// Video stages in execution order — videos report four/five v_-prefixed stages
+// and get their own set of bars with the same fill rule as the audio bars.
+const VIDEO_STAGE_ORDER = ['v_audio', 'v_frame', 'v_ocr', 'v_detect', 'v_mux'] as const
+
 // Backend list endpoints cap per-request limit at 100; the 全部 view fetches
 // every page of both sources and paginates the merged rows on the client.
 const MERGE_PAGE_LIMIT = 100
@@ -81,9 +107,10 @@ const adaptMaskingTask = (m: DocMaskingTask): DetectionTask => ({
   dataset_id: m.dataset_id,
   name: m.name,
   description: m.description,
-  // Masking has no dispatch queue: PENDING means "created, never started".
-  // Map it to the detection "未开始" status instead of 排队中.
-  status: (m.status === 'pending' ? 'not_started' : m.status) as TaskStatus,
+  // Masking PENDING means "created, never started" → 未开始; QUEUED means
+  // dispatched but still waiting behind the executing task → reuse the
+  // detection pending (排队中) badge + polling semantics.
+  status: (m.status === 'pending' ? 'not_started' : m.status === 'queued' ? 'pending' : m.status) as TaskStatus,
   mode: m.mode,
   kind: TASK_KIND_MASKING,
   total_files: m.total_files,
@@ -95,6 +122,7 @@ const adaptMaskingTask = (m: DocMaskingTask): DetectionTask => ({
   // masking progress within the current file.
   current_chunk_index: m.current_paragraph_index,
   current_chunk_total: m.current_paragraph_total,
+  current_stage: m.current_stage,
   current_file_indexing_status: null,
   current_file_completed_segments: 0,
   current_file_total_segments: 0,
@@ -422,16 +450,14 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     refetchOnMount: 'always', // 切回来组件 mount 时必重拉，不看缓存
     refetchOnWindowFocus: 'always', // 切回页面/tab 必重拉
     staleTime: 0,
-    // 条件轮询：列表里存在排队中/检测中的检测任务（或脱敏中的任务）时
-    // 每 10 秒自动刷新，让未被选中的任务状态变化（如被串行领取）也能
-    // 反映到左列；全部是终态时停止，不浪费请求。
+    // 条件轮询：列表里存在排队中/检测中的检测任务（或排队中/脱敏中的脱敏
+    // 任务）时每 10 秒自动刷新，让未被选中的任务状态变化（如被串行领取）
+    // 也能反映到左列；全部是终态时停止，不浪费请求。
     refetchInterval: (query) => {
       const rows = query.state.data?.tasks ?? []
-      const hasActive = rows.some(t =>
-        t.kind === TASK_KIND_MASKING
-          ? t.status === 'running'
-          : t.status === 'running' || t.status === 'pending',
-      )
+      // 检测任务 pending=排队中；脱敏任务经适配器映射后 queued→pending，
+      // 两类任务的活跃态统一为 running || pending。
+      const hasActive = rows.some(t => t.status === 'running' || t.status === 'pending')
       return hasActive ? TASK_LIST_POLL_INTERVAL : false
     },
   })
@@ -751,6 +777,16 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   const rateColClass = appliedTaskKind === TASK_KIND_ALL || appliedTaskKind === TASK_KIND_DOCUMENT
     ? 'w-36'
     : 'w-[120px]'
+
+  // 当前文件要渲染的多阶段进度条顺序。视频回传 v_ 前缀的阶段名 → 视频
+  // 5 条（音轨脱敏 / 关键帧抽样 / 画面文字识别 / 文字实体检测 / 混流输出）；
+  // 音频回传 decode/vad/asr/detect/mask → 音频 5 条；其余格式 null →
+  // 回退到单条"段落脱敏进度"。
+  const maskingStageOrder: readonly string[] | null = taskDetail?.current_stage?.startsWith('v_')
+    ? VIDEO_STAGE_ORDER
+    : (taskDetail?.current_stage && AUDIO_STAGE_ORDER.includes(taskDetail.current_stage))
+        ? AUDIO_STAGE_ORDER
+        : null
 
   // 状态语义（后端已实现租户级严格串行调度，见 api/tasks/detection_task.py
   // 的 _try_claim_serial_execution）：RUNNING 表示任务正在执行检测全流程，
@@ -1322,7 +1358,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    {taskDetail.status === 'running'
+                    {/* 脱敏任务 queued（适配后显示为 pending）也允许停止：
+                        后端 stop 端点接受 RUNNING/QUEUED，worker 领取时发现
+                        INTERRUPTED 会直接退出。 */}
+                    {taskDetail.status === 'running' || (taskDetail.kind === TASK_KIND_MASKING && taskDetail.status === 'pending')
                       ? (
                           <Button
                             variant="secondary"
@@ -1335,7 +1374,9 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                       : (taskDetail.status === 'not_started' || taskDetail.status === 'pending' || taskDetail.status === 'failed' || taskDetail.status === 'interrupted')
                         // Single-document tasks are re-run from the document
                         // detail page (检测并保存), not via the batch run endpoint.
-                        && taskDetail.kind !== TASK_KIND_DOCUMENT && (
+                        && taskDetail.kind !== TASK_KIND_DOCUMENT
+                        // 排队中的脱敏任务不可重复点击开始（后端会拒绝）
+                        && !(taskDetail.kind === TASK_KIND_MASKING && taskDetail.status === 'pending') && (
                           <Button
                             variant="primary"
                             size="small"
@@ -1412,28 +1453,69 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           </div>
                         </div>
                       )}
-                      <div>
-                        <div className="flex items-center justify-between text-xs text-text-tertiary">
-                          <span>
-                            {/* 文档禁传检测（kind=3）复用脱敏的"段落进度"口径：
-                                masker 按批次回调段落进度到 current_chunk_* */}
-                            {(Number(taskDetail.kind) === TASK_KIND_MASKING || Number(taskDetail.kind) === TASK_KIND_OFFLINE_BATCH)
-                              ? t('docMasking.progressParagraph', { ns: 'datasetDocuments' })
-                              : t('sensitiveDetection.progressChunk', { ns: 'datasetDocuments' })}
-                            :
-                            {' '}
-                            {taskDetail.current_chunk_index}
-                            /
-                            {taskDetail.current_chunk_total}
-                          </span>
-                        </div>
-                        <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
-                          <div
-                            className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
-                            style={{ width: `${Math.round((taskDetail.current_chunk_index / Math.max(taskDetail.current_chunk_total, 1)) * 100)}%` }}
-                          />
-                        </div>
-                      </div>
+                      {/* 文档禁传检测（kind=3）复用脱敏的"段落进度"口径：
+                          masker 按批次回调段落进度到 current_chunk_*。
+                          视频/音频脱敏回传 current_stage 时一次性渲染全部
+                          阶段进度条（已完成→100%，当前→实时 done/total，
+                          未开始→0%）：视频 5 条（v_audio…v_mux），音频 5 条
+                          （decode…mask）；其余格式回退到单条"段落脱敏进度"。 */}
+                      {Number(taskDetail.kind) === TASK_KIND_MASKING && maskingStageOrder
+                        ? (
+                            <div className="space-y-2">
+                              {maskingStageOrder.map((stage) => {
+                                const currentIdx = maskingStageOrder.indexOf(taskDetail.current_stage as string)
+                                const stageIdx = maskingStageOrder.indexOf(stage)
+                                const isDone = currentIdx > stageIdx
+                                const isCurrent = currentIdx === stageIdx
+                                const fillPct = isDone
+                                  ? 100
+                                  : isCurrent
+                                    ? Math.round((taskDetail.current_chunk_index / Math.max(taskDetail.current_chunk_total, 1)) * 100)
+                                    : 0
+                                const counter = isCurrent
+                                  ? `${taskDetail.current_chunk_index}/${taskDetail.current_chunk_total}`
+                                  : isDone
+                                    ? '100%'
+                                    : ''
+                                return (
+                                  <div key={stage}>
+                                    <div className="flex items-center justify-between text-xs text-text-tertiary">
+                                      <span>{t(MASKING_STAGE_LABEL_KEYS[stage] as string, { ns: 'datasetDocuments' })}</span>
+                                      {counter && <span>{counter}</span>}
+                                    </div>
+                                    <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
+                                      <div
+                                        className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
+                                        style={{ width: `${fillPct}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          )
+                        : (
+                            <div>
+                              <div className="flex items-center justify-between text-xs text-text-tertiary">
+                                <span>
+                                  {(Number(taskDetail.kind) === TASK_KIND_MASKING || Number(taskDetail.kind) === TASK_KIND_OFFLINE_BATCH)
+                                    ? t('docMasking.progressParagraph', { ns: 'datasetDocuments' })
+                                    : t('sensitiveDetection.progressChunk', { ns: 'datasetDocuments' })}
+                                  :
+                                  {' '}
+                                  {taskDetail.current_chunk_index}
+                                  /
+                                  {taskDetail.current_chunk_total}
+                                </span>
+                              </div>
+                              <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
+                                <div
+                                  className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
+                                  style={{ width: `${Math.round((taskDetail.current_chunk_index / Math.max(taskDetail.current_chunk_total, 1)) * 100)}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
                       {taskDetail.current_file_name && (
                         <div className="text-xs text-text-secondary">
                           {t('sensitiveDetection.currentFile', { ns: 'datasetDocuments' })}

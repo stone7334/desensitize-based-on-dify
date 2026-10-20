@@ -57,6 +57,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     setSelectedPaths,
     expandedFolders,
     toggleFolderExpanded,
+    resetInvalidLocalState,
     isDetecting: localIsDetectingFlag,
     setIsDetecting: setLocalIsDetecting,
   } = useLocalFilePageState('', `doc-masking-state-${datasetId}`)
@@ -87,8 +88,9 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
       const safeTasks = Array.isArray(tasks) ? tasks : []
       setTaskList(safeTasks)
       const runningTask = safeTasks.find(t => t.status === 'running')
+      const queuedTask = safeTasks.find(t => t.status === 'queued')
       const pendingTask = safeTasks.find(t => t.status === 'pending')
-      const targetTask = runningTask || pendingTask
+      const targetTask = runningTask || queuedTask || pendingTask
       if (targetTask) {
         setCurrentTask(targetTask)
         setShowSidebar(true)
@@ -106,9 +108,9 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     }).catch(() => {})
   }, [datasetId, refetchTaskList])
 
-  // Poll task progress when running
+  // Poll task progress when running or queued (waiting behind the executing task)
   useEffect(() => {
-    if (!currentTask || currentTask.status !== 'running') {
+    if (!currentTask || (currentTask.status !== 'running' && currentTask.status !== 'queued')) {
       if (taskPollRef.current) {
         clearInterval(taskPollRef.current)
         taskPollRef.current = null
@@ -122,7 +124,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
         setCurrentTask(progress.task)
         setTaskFiles(progress.files)
 
-        if (progress.task.status !== 'running') {
+        if (progress.task.status !== 'running' && progress.task.status !== 'queued') {
           if (taskPollRef.current) {
             clearInterval(taskPollRef.current)
             taskPollRef.current = null
@@ -288,6 +290,18 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     const err = localBrowseQueryError as unknown as { message?: string }
     return err?.message || t('docMasking.notInWhitelist', { ns: 'datasetDocuments' })
   }, [localBrowseQueryError, t])
+
+  // The directory remembered in localStorage was renamed/moved on disk and
+  // browse-local 404s (baseFetch rethrows non-2xx as a raw Response object).
+  // Reset to the drive-root view and clear stale selections so the page
+  // recovers instead of staying stuck on the error.
+  useEffect(() => {
+    const err = localBrowseQueryError as unknown
+    if (!(err instanceof Response) || err.status !== 404)
+      return
+    resetInvalidLocalState()
+    toast.error(t('docMasking.pathMovedOrDeleted', { ns: 'datasetDocuments' }))
+  }, [localBrowseQueryError, resetInvalidLocalState, t])
 
   const localFiles: LocalFileInfo[] = useMemo(() => localRes?.files.data ?? [], [localRes])
   const localTotal = localRes?.files.total ?? 0
@@ -500,7 +514,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
       <DocMaskingHeader
         onCreateTask={handleOpenCreateTask}
         isDetecting={localIsDetectingFlag}
-        hasTask={!!currentTask && (currentTask.status === 'pending' || currentTask.status === 'running')}
+        hasTask={!!currentTask && (currentTask.status === 'pending' || currentTask.status === 'queued' || currentTask.status === 'running')}
         selectedCount={selectedPaths.length}
         embeddingAvailable={embeddingAvailable}
         showSidebar={showSidebar}

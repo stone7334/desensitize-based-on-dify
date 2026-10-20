@@ -67,6 +67,7 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     setSelectedPaths,
     expandedFolders,
     toggleFolderExpanded,
+    resetInvalidLocalState,
     isDetecting: localIsDetectingFlag,
     setIsDetecting: setLocalIsDetecting,
   } = useLocalFilePageState('', `sensitive-detection-state-${datasetId}`)
@@ -299,6 +300,18 @@ const SensitiveDetection: FC<ISensitiveDetectionProps> = ({ datasetId }) => {
     const err = localBrowseQueryError as unknown as { message?: string }
     return err?.message || t('sensitiveDetection.localFile.notInWhitelist', { ns: 'datasetDocuments' })
   }, [localBrowseQueryError, t])
+
+  // The directory remembered in localStorage was renamed/moved on disk and
+  // browse-local 404s (baseFetch rethrows non-2xx as a raw Response object).
+  // Reset to the drive-root view and clear stale selections so the page
+  // recovers instead of staying stuck on the error.
+  useEffect(() => {
+    const err = localBrowseQueryError as unknown
+    if (!(err instanceof Response) || err.status !== 404)
+      return
+    resetInvalidLocalState()
+    toast.error(t('sensitiveDetection.localFile.pathMovedOrDeleted', { ns: 'datasetDocuments' }))
+  }, [localBrowseQueryError, resetInvalidLocalState, t])
 
   const localFiles: LocalFileInfo[] = useMemo(() => localRes?.files.data ?? [], [localRes])
   const localTotal = localRes?.files.total ?? 0

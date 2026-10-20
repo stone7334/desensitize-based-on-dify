@@ -74,10 +74,13 @@ LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xls", "
 # extractor, so they must stay out of LOCAL_FILE_ALLOWED_EXTENSIONS (which
 # also gates detection task creation).  Audio containers are masked by
 # internal.audio_mask (FunASR SenseVoiceSmall, ffmpeg decode/encode) — same
-# masking-only restriction.
+# masking-only restriction.  Video containers are masked by
+# internal.video_mask (方案A), which reuses the audio pipeline for the track
+# and adds a PP-OCR 画面文字 report for keyframes.
 LOCAL_FILE_BROWSE_MASKING_EXTRA_EXTENSIONS: set[str] = {
     "pptx", "jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff",
     "wav", "mp3", "flac", "m4a", "aac", "ogg", "opus", "amr",
+    "mp4", "mov", "m4v", "mkv", "avi", "webm", "flv", "wmv", "mpg", "mpeg", "ts",
 }
 
 

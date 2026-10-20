@@ -48,6 +48,12 @@ export type UnifiedEntity = {
    * four-point polygon [[x,y] × 4] (PP-OCR).
    */
   image_bbox?: number[] | number[][] | null
+  /**
+   * Video frame entities (方案A): the picture's start time on the timeline in
+   * ms.  When present the location renders as a time chip instead of an
+   * image ordinal, and the compare view seeks the players to that picture.
+   */
+  frameStartMs?: number
 }
 
 type MaskingEntitySidebarProps = {
@@ -58,6 +64,15 @@ type MaskingEntitySidebarProps = {
 }
 
 const TWO_DIGIT = (n: number) => String(n).padStart(2, '0')
+
+/** 1234567 ms → "20:34" (hours append naturally as 1:20:34). */
+const formatTimeMs = (ms: number) => {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const s = total % 60
+  const m = Math.floor(total / 60) % 60
+  const h = Math.floor(total / 3600)
+  return h > 0 ? `${h}:${TWO_DIGIT(m)}:${TWO_DIGIT(s)}` : `${TWO_DIGIT(m)}:${TWO_DIGIT(s)}`
+}
 
 // Same type ordering as the detection sidebar: well-known types first,
 // everything else sorted alphabetically.
@@ -154,6 +169,21 @@ const MaskingEntitySidebar: FC<MaskingEntitySidebarProps> = ({ entities, loading
           title={label}
         >
           <span className="i-ri-table-line inline-block size-3" />
+          {label}
+        </span>
+      )
+    }
+    // Video frame entities (方案A): the picture's time on the timeline.  The
+    // 画面文字 report has no pixel location to point at (方案A does not burn
+    // pixels), so the chip carries the timestamp the players seek to.
+    if (ent.frameStartMs != null) {
+      const label = tDocNs('docMasking.videoFrameEntity', { time: formatTimeMs(ent.frameStartMs) })
+      return (
+        <span
+          className="inline-flex items-center gap-x-0.5 rounded bg-[#eff4ff] px-1.5 py-0.5 system-xs-medium text-[#1d4ed8]"
+          title={label}
+        >
+          <span className="i-ri-film-line inline-block size-3" />
           {label}
         </span>
       )

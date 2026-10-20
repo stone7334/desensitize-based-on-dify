@@ -10,6 +10,37 @@ type SelectedFileInfo = {
   path: string
 }
 
+// Audio-masking stage → i18n label key. The masker reports the current
+// pipeline stage on the task row (decode / vad / asr / detect / mask); the
+// sidebar renders ALL five audio stage bars at once — same fill rule as the
+// video bars (completed → 100%, current → live done/total, pending → 0%).
+// Non-audio formats leave the stage null and fall back to the generic
+// "段落脱敏进度" single bar.
+//
+// Videos report five stages (v_audio / v_frame / v_ocr / v_detect / v_mux)
+// rendered as five per-stage progress bars.
+const MASKING_STAGE_LABEL_KEYS: Record<string, string> = {
+  decode: 'docMasking.stageDecode',
+  vad: 'docMasking.stageVad',
+  asr: 'docMasking.stageAsr',
+  detect: 'docMasking.stageDetect',
+  mask: 'docMasking.stageMask',
+  v_audio: 'docMasking.stageVAudio',
+  v_frame: 'docMasking.stageVFrame',
+  v_ocr: 'docMasking.stageVOcr',
+  v_detect: 'docMasking.stageVDetect',
+  v_mux: 'docMasking.stageVMux',
+}
+
+// Video stages in execution order. The five progress bars are drawn in this
+// order; a stage's fill is 100% for completed stages, the running percentage
+// for the current stage, and 0% for stages not yet started.
+const VIDEO_STAGE_ORDER = ['v_audio', 'v_frame', 'v_ocr', 'v_detect', 'v_mux'] as const
+
+// Audio stages in execution order — all five bars are drawn simultaneously
+// while an audio file is being masked.
+const AUDIO_STAGE_ORDER = ['decode', 'vad', 'asr', 'detect', 'mask']
+
 type DocMaskingSidebarProps = {
   task: DocMaskingTask | null
   files: DocMaskingTaskFile[]
@@ -58,6 +89,7 @@ const fileStatusIcon = (status: string, t: TFunction) => {
 const statusLabel = (status: string, t: TFunction) => {
   const map: Record<string, string> = {
     pending: t('docMasking.statusPending', { ns: 'datasetDocuments' }),
+    queued: t('sensitiveDetection.taskStatus.pending', { ns: 'datasetDocuments' }),
     masking: t('docMasking.statusMasking', { ns: 'datasetDocuments' }),
     masked: t('docMasking.statusMasked', { ns: 'datasetDocuments' }),
     failed: t('docMasking.fileFailed', { ns: 'datasetDocuments' }),
@@ -66,6 +98,54 @@ const statusLabel = (status: string, t: TFunction) => {
     completed: t('docMasking.statusCompleted', { ns: 'datasetDocuments' }),
   }
   return map[status] ?? status
+}
+
+// Shared per-stage progress bars for video (4) and audio (5) masking. Stages
+// run strictly in order, so each bar's fill is inferred from the reported
+// current stage: earlier stages are done (100%), later ones not started (0%),
+// and the running stage shows the live done/total counters.
+const renderStageBars = (
+  stages: readonly string[],
+  currentStageName: string | null,
+  done: number,
+  total: number,
+  t: TFunction,
+) => {
+  const currentIdx = currentStageName ? stages.indexOf(currentStageName) : -1
+  const percent = total > 0 ? Math.round((done / total) * 100) : 0
+  return (
+    <div className="mb-3 space-y-2">
+      {stages.map((stage) => {
+        const stageIdx = stages.indexOf(stage)
+        const isDone = currentIdx > stageIdx
+        const isCurrent = currentIdx === stageIdx
+        const fillPct = isDone
+          ? 100
+          : isCurrent
+            ? percent
+            : 0
+        const counter = isCurrent
+          ? `${done}/${total}`
+          : isDone
+            ? '100%'
+            : ''
+        return (
+          <div key={stage}>
+            <div className="flex items-center justify-between text-xs text-text-tertiary">
+              <span>{t(MASKING_STAGE_LABEL_KEYS[stage] as string, { ns: 'datasetDocuments' })}</span>
+              {counter && <span>{counter}</span>}
+            </div>
+            <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
+              <div
+                className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
+                style={{ width: `${fillPct}%` }}
+              />
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
 }
 
 const DocMaskingSidebar: FC<DocMaskingSidebarProps> = ({
@@ -100,6 +180,15 @@ const DocMaskingSidebar: FC<DocMaskingSidebarProps> = ({
   const paragraphPercent = paragraphTotal > 0
     ? Math.round((paragraphIndex / paragraphTotal) * 100)
     : 0
+  // Audio files report the running stage (decode/vad/asr/detect/mask); the
+  // label switches per stage while the counters track that stage's progress.
+  const currentStage = task?.current_stage ?? null
+  const isVideoStage = currentStage?.startsWith('v_') ?? false
+  const isAudioStage = !!currentStage && AUDIO_STAGE_ORDER.includes(currentStage)
+  const stageLabelKey = currentStage ? MASKING_STAGE_LABEL_KEYS[currentStage] : undefined
+  const paragraphLabel = stageLabelKey
+    ? t(stageLabelKey, { ns: 'datasetDocuments' })
+    : t('docMasking.progressParagraph', { ns: 'datasetDocuments' })
 
   return (
     <div className={`flex h-full min-h-0 w-[320px] shrink-0 flex-col gap-y-3 overflow-hidden pr-2 ${className || ''}`}>
@@ -149,12 +238,20 @@ const DocMaskingSidebar: FC<DocMaskingSidebarProps> = ({
             </div>
           )}
 
-          {/* Paragraph masking progress within the current file (running only) */}
-          {isTaskRunning && (
+          {/* In-file masking progress (running only). Videos render four
+              per-stage bars, audio files all five; everything else keeps the
+              single paragraph bar. */}
+          {isTaskRunning && isVideoStage
+            && renderStageBars(VIDEO_STAGE_ORDER, currentStage, paragraphIndex, paragraphTotal, t)}
+
+          {isTaskRunning && isAudioStage
+            && renderStageBars(AUDIO_STAGE_ORDER, currentStage, paragraphIndex, paragraphTotal, t)}
+
+          {isTaskRunning && !isVideoStage && !isAudioStage && (
             <div className="mb-3">
               <div className="flex items-center justify-between text-xs text-text-tertiary">
                 <span>
-                  {t('docMasking.progressParagraph', { ns: 'datasetDocuments' })}
+                  {paragraphLabel}
                   :
                   {' '}
                   {paragraphIndex}

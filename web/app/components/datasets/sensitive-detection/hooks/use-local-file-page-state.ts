@@ -84,6 +84,17 @@ export function useLocalFilePageState(defaultRootPath = '', storageKey?: string,
     })
   }, [])
 
+  // The directory remembered in localStorage was renamed/moved on disk and
+  // the browse endpoint now 404s on mount. Reset to the drive-root view and
+  // drop selections/expansions pointing at the stale path so the page
+  // recovers instead of staying stuck on the error.
+  const resetInvalidLocalState = useCallback(() => {
+    setCurrentPath('')
+    setCurrPage(0)
+    setSelectedPaths([])
+    setExpandedFolders(new Set())
+  }, [])
+
   return {
     currentPath,
     setCurrentPath: updateCurrentPath,
@@ -95,6 +106,7 @@ export function useLocalFilePageState(defaultRootPath = '', storageKey?: string,
     setSelectedPaths,
     expandedFolders,
     toggleFolderExpanded,
+    resetInvalidLocalState,
     isDetecting,
     setIsDetecting,
   }

@@ -35,6 +35,10 @@ from .types import AdjustedJSON, LongText, StringUUID
 
 class DocMaskingTaskStatus:
     PENDING = "pending"
+    # Dispatched to celery but not yet claimed by a worker (waiting behind
+    # the currently executing task). The worker flips QUEUED → RUNNING when
+    # it actually starts, so queued tasks render as 排队中 instead of 脱敏中.
+    QUEUED = "queued"
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -112,6 +116,11 @@ class DocMaskingTask(TypeBase):
     current_paragraph_total: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
     )
+    # Current processing stage of the CURRENT file, driven by the audio masker
+    # ("decode" / "vad" / "asr" / "detect" / "mask") so the second progress bar
+    # can show a stage-specific label instead of the generic paragraph label.
+    # NULL for non-audio formats and before the first stage reports.
+    current_stage: Mapped[str | None] = mapped_column(sa.String(20), nullable=True, default=None)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     processing_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)

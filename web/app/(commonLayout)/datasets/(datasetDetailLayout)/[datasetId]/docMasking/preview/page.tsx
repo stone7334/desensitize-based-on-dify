@@ -40,6 +40,11 @@ const DocMaskingPreviewPage = (props: IProps) => {
   // plain-text dual-pane view; everything else keeps the docx-preview
   // pipeline.  The entry URL is unchanged (only ``?path=``), so all
   // existing navigation keeps working.
+  //
+  // Audio and video share the same compare view: both render a player plus
+  // the VAD transcript, and video additionally lists the 画面文字 entities
+  // (方案A report) in the entity sidebar.  ``mediaKind`` only switches the
+  // player element (<audio> vs <video>).
   const extension = filePath.split('.').pop()?.toLowerCase() ?? ''
   if (extension === 'xlsx' || extension === 'xls') {
     return (
@@ -91,6 +96,16 @@ const DocMaskingPreviewPage = (props: IProps) => {
       <AudioFileCompare
         datasetId={datasetId}
         filePath={filePath}
+        onBack={handleBack}
+      />
+    )
+  }
+  if (['mp4', 'mov', 'm4v', 'mkv', 'avi', 'webm', 'flv', 'wmv', 'mpg', 'mpeg', 'ts'].includes(extension)) {
+    return (
+      <AudioFileCompare
+        datasetId={datasetId}
+        filePath={filePath}
+        mediaKind="video"
         onBack={handleBack}
       />
     )

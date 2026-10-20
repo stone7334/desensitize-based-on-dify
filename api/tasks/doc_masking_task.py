@@ -49,12 +49,15 @@ logger = logging.getLogger(__name__)
 
 
 def _mark_task_failed_globally(task_id: str, exc: Exception) -> None:
-    """Last-resort failure marker so the UI never sticks on RUNNING."""
+    """Last-resort failure marker so the UI never sticks on RUNNING/QUEUED."""
     logger.exception("Doc masking task %s failed globally: %s", task_id, exc)
     try:
         db.session.execute(
             DocMaskingTask.__table__.update()
-            .where(DocMaskingTask.id == task_id, DocMaskingTask.status == DocMaskingTaskStatus.RUNNING)
+            .where(
+                DocMaskingTask.id == task_id,
+                DocMaskingTask.status.in_([DocMaskingTaskStatus.RUNNING, DocMaskingTaskStatus.QUEUED]),
+            )
             .values(status=DocMaskingTaskStatus.FAILED, completed_at=beijing_now())
         )
         db.session.execute(
@@ -136,6 +139,11 @@ def _run_doc_masking_task_impl(self, task_id: str):
             "current_file_name": None,
             "current_paragraph_index": 0,
             "current_paragraph_total": 0,
+            # Do NOT reset current_stage here — the controller run endpoint may
+            # have pre-seeded it (e.g. "decode" for audio, "v_audio" for video)
+            # so the frontend can render all 5 / 4 stage bars immediately on
+            # the first poll. The real stage_cb in the masker will overwrite
+            # it as soon as the pipeline actually starts running.
             "completed_files": completed_count,
             "failed_files": failed_count,
             "processing_started_at": beijing_now(),
@@ -225,11 +233,23 @@ def _run_doc_masking_task_impl(self, task_id: str):
     from internal.pptx_mask.masker import mask_pptx_file
     from internal.txt_mask.masker import build_masked_output_path as build_txt_path
     from internal.txt_mask.masker import mask_txt_file
+    from internal.video_mask.masker import VIDEO_EXTENSIONS as VIDEO_EXTS
+    from internal.video_mask.masker import mask_video_file
     from internal.xlsx_mask.masker import build_masked_output_path as build_xlsx_path
     from internal.xlsx_mask.masker import mask_xlsx_file
 
     def _masker_for(file_name: str):
         ext = os.path.splitext(file_name)[1].lower().lstrip(".")
+        if ext in VIDEO_EXTS:
+            # Videos (方案A) are masked by internal.video_mask: the audio track
+            # is handed to the audio_mask speech pipeline verbatim (VAD +
+            # SenseVoiceSmall + shared detection + sensitive-span silencing),
+            # keyframes sampled at 1 fps are de-duplicated and run through
+            # PP-OCR to produce the 画面文字 review report, and the silenced
+            # track is muxed back with ``-c:v copy`` so the picture is never
+            # re-encoded or redacted in this phase. Reuses the 音频检测模型
+            # toggle and the same masked-copy naming rule (build_audio_path).
+            return build_audio_path, mask_video_file
         if ext in AUDIO_EXTS:
             # Audio containers are masked by internal.audio_mask: fsmn-vad
             # splits the waveform into sentence segments, SenseVoiceSmall
@@ -322,10 +342,25 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 started_at=task_file.started_at or beijing_now(),
             )
         )
+        # Pre-seed the first stage per file type so the frontend renders the
+        # correct 5 / 4 / 1-bar layout immediately after a file switches,
+        # before the masker's first real stage_cb fires.
+
+        _file_ext = os.path.splitext(task_file.file_name)[1].lower().lstrip(".")
+        _file_stage_seed = None
+        if _file_ext in AUDIO_EXTS:
+            _file_stage_seed = "decode"
+        elif _file_ext in VIDEO_EXTS:
+            _file_stage_seed = "v_audio"
+
         db.session.execute(
             DocMaskingTask.__table__.update()
             .where(DocMaskingTask.id == task_id)
-            .values(current_paragraph_index=0, current_paragraph_total=0)
+            .values(
+                current_paragraph_index=0,
+                current_paragraph_total=0,
+                current_stage=_file_stage_seed,
+            )
         )
         db.session.commit()
 
@@ -354,6 +389,35 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 db.session.rollback()
                 logger.exception("Failed to persist paragraph progress for task %s", task_id)
 
+        # Stage progress callback fed only by the audio masker
+        # (解码 → VAD切段 → 逐段转写 → 文字检测 → 音频脱敏). It reuses the
+        # same paragraph counters but also records the running stage so the
+        # second progress bar can show a stage-specific label. Stage
+        # boundaries (processed 0 / total) always commit so the label flips
+        # immediately; the per-batch ASR / detection ticks are throttled the
+        # same way as report_paragraph_progress above.
+        last_stage_pct = -1
+
+        def report_stage(stage: str, processed: int, total: int) -> None:
+            nonlocal last_stage_pct
+            try:
+                db.session.execute(
+                    DocMaskingTask.__table__.update()
+                    .where(DocMaskingTask.id == task_id)
+                    .values(
+                        current_stage=stage,
+                        current_paragraph_index=processed,
+                        current_paragraph_total=total,
+                    )
+                )
+                pct = int(processed * 100 / total) if total else 0
+                if processed in (0, total) or pct >= last_stage_pct + 5:
+                    db.session.commit()
+                    last_stage_pct = pct
+            except Exception:
+                db.session.rollback()
+                logger.exception("Failed to persist stage progress for task %s", task_id)
+
         # Interrupt check callback — polls the task row for INTERRUPTED
         # status.  The masker calls this before every model call and every
         # image OCR; when it returns True the masker raises
@@ -377,14 +441,37 @@ def _run_doc_masking_task_impl(self, task_id: str):
             # We save AFTER the mask succeeds, inside the same try block as
             # the DB update below, so a DB write failure cannot leave a
             # partially-successful mask as an orphaned file on disk.
-            masked_obj, stats = mask_file(
-                file_path=task_file.file_path,
-                tenant_id=tenant_id,
-                mode=mode,
-                scope_ctx=scope_ctx,
-                progress_cb=report_paragraph_progress,
-                should_stop_cb=should_stop,
-            )
+            # Audio containers additionally report their internal pipeline
+            # stage via stage_cb so bar 2 shows the running stage; every other
+            # masker keeps the generic paragraph callback.
+            file_ext = os.path.splitext(task_file.file_name)[1].lower().lstrip(".")
+            common_kwargs = {
+                "file_path": task_file.file_path,
+                "tenant_id": tenant_id,
+                "mode": mode,
+                "scope_ctx": scope_ctx,
+                "should_stop_cb": should_stop,
+            }
+            if file_ext in AUDIO_EXTS:
+                masked_obj, stats = mask_file(
+                    progress_cb=None,
+                    stage_cb=report_stage,
+                    **common_kwargs,
+                )
+            elif file_ext in VIDEO_EXTS:
+                # Video reports four stages (v_audio / v_frame / v_ocr /
+                # v_mux) through the same stage_cb the audio masker uses, so
+                # the UI can render four per-stage progress bars.
+                masked_obj, stats = mask_file(
+                    progress_cb=None,
+                    stage_cb=report_stage,
+                    **common_kwargs,
+                )
+            else:
+                masked_obj, stats = mask_file(
+                    progress_cb=report_paragraph_progress,
+                    **common_kwargs,
+                )
             # masked_obj is OOXML in memory (python-docx Document for Word,
             # openpyxl Workbook for Excel).  For legacy .doc/.xls sources the
             # on-disk artefact must keep the original binary format, so we
@@ -575,9 +662,10 @@ def _recover_stale_running_doc_masking_tasks(sender=None, **kwargs):
     shows a false 脱敏中 in the UI. ``worker_init`` fires before the consumer
     starts, so anything still RUNNING here is guaranteed stale.
 
-    Re-dispatch (oldest first) and reset to PENDING; the re-run path resets
-    MASKING/FAILED/INTERRUPTED files to PENDING and keeps MASKED ones, so
-    resumed tasks continue where they left off.
+    Re-dispatch (oldest first) and reset to QUEUED (the worker flips it to
+    RUNNING on claim; PENDING is reserved for never-started tasks). The
+    re-run path resets MASKING/FAILED/INTERRUPTED files to PENDING and keeps
+    MASKED ones, so resumed tasks continue where they left off.
     """
     from app import app  # local import: resolve the Flask app at signal time
 
@@ -598,7 +686,7 @@ def _recover_stale_running_doc_masking_tasks(sender=None, **kwargs):
                         DocMaskingTask.id == task.id,
                         DocMaskingTask.status == DocMaskingTaskStatus.RUNNING,
                     )
-                    .values(status=DocMaskingTaskStatus.PENDING)
+                    .values(status=DocMaskingTaskStatus.QUEUED)
                 )
                 db.session.commit()
             except Exception:

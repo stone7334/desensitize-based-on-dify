@@ -4,6 +4,7 @@ import { Button } from '@langgenius/dify-ui/button'
 import { Input } from '@langgenius/dify-ui/input'
 import { Radio } from '@langgenius/dify-ui/radio'
 import { RadioGroup } from '@langgenius/dify-ui/radio-group'
+import { Slider } from '@langgenius/dify-ui/slider'
 import { Switch } from '@langgenius/dify-ui/switch'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -20,6 +21,18 @@ const cardBase = 'rounded-xl border-[0.5px] border-divider-deep bg-components-pa
 const AUDIO_DETECT_CODE_TYPE = 'audiodetect'
 const AUDIO_ASR_OPTS_CODE_TYPE = 'audioasropts'
 const AUDIO_MASK_MODE_CODE_TYPE = 'audiomaskmode'
+const AUDIO_MASK_SOUND_CODE_TYPE = 'audiomasksound'
+const AUDIO_BEEP_AMPLITUDE_CODE_TYPE = 'audiomaskbeepamp'
+const AUDIO_BEEP_FADE_CODE_TYPE = 'audiomaskfadems'
+const AUDIO_MASK_PAD_CODE_TYPE = 'audiomaskpadms'
+
+const DEFAULT_BEEP_AMPLITUDE = 0.5
+const DEFAULT_BEEP_FADE_MS = 2
+const BEEP_FADE_MIN = 0
+const BEEP_FADE_MAX = 50
+const DEFAULT_ENTITY_MASK_PAD_MS = 60
+const ENTITY_MASK_PAD_MIN = 0
+const ENTITY_MASK_PAD_MAX = 3000
 
 const LANGUAGES = ['auto', 'zh', 'en', 'yue', 'ja', 'ko'] as const
 type Language = (typeof LANGUAGES)[number]
@@ -71,7 +84,11 @@ const AudioDetectionSection = () => {
   const [audioEnabled, setAudioEnabled] = useState(false)
   const [opts, setOpts] = useState<AsrOpts>({ ...DEFAULT_OPTS })
   const [maskMode, setMaskMode] = useState<'entity' | 'segment'>('entity')
-  const savedRef = useRef<{ enabled: boolean, opts: AsrOpts, maskMode: 'entity' | 'segment' } | null>(null)
+  const [maskSound, setMaskSound] = useState<'silence' | 'beep'>('silence')
+  const [beepAmplitude, setBeepAmplitude] = useState<number>(DEFAULT_BEEP_AMPLITUDE)
+  const [entityMaskPadMs, setEntityMaskPadMs] = useState<number>(DEFAULT_ENTITY_MASK_PAD_MS)
+  const [beepFadeMs, setBeepFadeMs] = useState<number>(DEFAULT_BEEP_FADE_MS)
+  const savedRef = useRef<{ enabled: boolean, opts: AsrOpts, maskMode: 'entity' | 'segment', maskSound: 'silence' | 'beep', beepAmplitude: number, entityMaskPadMs: number, beepFadeMs: number } | null>(null)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -79,7 +96,11 @@ const AudioDetectionSection = () => {
       fetchCodeDictionary(AUDIO_DETECT_CODE_TYPE).catch(() => null),
       fetchCodeDictionary(AUDIO_ASR_OPTS_CODE_TYPE).catch(() => null),
       fetchCodeDictionary(AUDIO_MASK_MODE_CODE_TYPE).catch(() => null),
-    ]).then(([detectEntry, optsEntry, maskEntry]) => {
+      fetchCodeDictionary(AUDIO_MASK_SOUND_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(AUDIO_BEEP_AMPLITUDE_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(AUDIO_BEEP_FADE_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(AUDIO_MASK_PAD_CODE_TYPE).catch(() => null),
+    ]).then(([detectEntry, optsEntry, maskEntry, maskSoundEntry, beepAmpEntry, beepFadeEntry, padEntry]) => {
       const enabled = detectEntry && detectEntry.entries.length > 0
         ? detectEntry.entries[0]?.code_name === 'true'
         : false
@@ -88,10 +109,30 @@ const AudioDetectionSection = () => {
         && maskEntry.entries[0]?.code_name === 'segment'
         ? 'segment'
         : 'entity'
+      const nextMaskSound = maskSoundEntry && maskSoundEntry.entries.length > 0
+        && maskSoundEntry.entries[0]?.code_name === 'beep'
+        ? 'beep'
+        : 'silence'
+      const rawAmp = Number(beepAmpEntry?.entries[0]?.code_name)
+      const nextBeepAmplitude = Number.isFinite(rawAmp)
+        ? Math.max(0.05, Math.min(1, rawAmp))
+        : DEFAULT_BEEP_AMPLITUDE
+      const rawPad = Number(padEntry?.entries[0]?.code_name)
+      const nextEntityMaskPadMs = Number.isFinite(rawPad)
+        ? Math.max(ENTITY_MASK_PAD_MIN, Math.min(ENTITY_MASK_PAD_MAX, Math.round(rawPad)))
+        : DEFAULT_ENTITY_MASK_PAD_MS
+      const rawFade = Number(beepFadeEntry?.entries[0]?.code_name)
+      const nextBeepFadeMs = Number.isFinite(rawFade)
+        ? Math.max(BEEP_FADE_MIN, Math.min(BEEP_FADE_MAX, Math.round(rawFade)))
+        : DEFAULT_BEEP_FADE_MS
       setAudioEnabled(enabled)
       setOpts(nextOpts)
       setMaskMode(nextMaskMode)
-      savedRef.current = { enabled, opts: nextOpts, maskMode: nextMaskMode }
+      setMaskSound(nextMaskSound)
+      setBeepAmplitude(nextBeepAmplitude)
+      setEntityMaskPadMs(nextEntityMaskPadMs)
+      setBeepFadeMs(nextBeepFadeMs)
+      savedRef.current = { enabled, opts: nextOpts, maskMode: nextMaskMode, maskSound: nextMaskSound, beepAmplitude: nextBeepAmplitude, entityMaskPadMs: nextEntityMaskPadMs, beepFadeMs: nextBeepFadeMs }
     })
   }, [])
 
@@ -135,6 +176,50 @@ const AudioDetectionSection = () => {
       )
     }
 
+    if (maskSound !== saved.maskSound) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: AUDIO_MASK_SOUND_CODE_TYPE,
+          code_name: maskSound,
+        }).then(() => {
+          saved.maskSound = maskSound
+        }),
+      )
+    }
+
+    if (beepAmplitude !== saved.beepAmplitude) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: AUDIO_BEEP_AMPLITUDE_CODE_TYPE,
+          code_name: String(beepAmplitude),
+        }).then(() => {
+          saved.beepAmplitude = beepAmplitude
+        }),
+      )
+    }
+
+    if (entityMaskPadMs !== saved.entityMaskPadMs) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: AUDIO_MASK_PAD_CODE_TYPE,
+          code_name: String(entityMaskPadMs),
+        }).then(() => {
+          saved.entityMaskPadMs = entityMaskPadMs
+        }),
+      )
+    }
+
+    if (beepFadeMs !== saved.beepFadeMs) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: AUDIO_BEEP_FADE_CODE_TYPE,
+          code_name: String(beepFadeMs),
+        }).then(() => {
+          saved.beepFadeMs = beepFadeMs
+        }),
+      )
+    }
+
     if (tasks.length === 0) {
       toast.success(t('form.audioDetection.saveSuccess', { ns: 'datasetSettings' }))
       return
@@ -151,7 +236,7 @@ const AudioDetectionSection = () => {
     finally {
       setSaving(false)
     }
-  }, [saving, audioEnabled, opts, maskMode, t])
+  }, [saving, audioEnabled, opts, maskMode, maskSound, beepAmplitude, entityMaskPadMs, beepFadeMs, t])
 
   return (
     <>
@@ -320,6 +405,122 @@ const AudioDetectionSection = () => {
             </RadioGroup>
           </div>
         </div>
+
+        {/* Entity-span boundary padding (entity mode only) */}
+        {maskMode === 'entity' && (
+          <div className={`${rowClass} mt-4`}>
+            <div className="flex w-[180px] shrink-0 flex-col">
+              <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+                {t('form.audioDetection.padMsLabel', { ns: 'datasetSettings' })}
+              </div>
+            </div>
+            <div className="flex grow items-center gap-2">
+              <Input
+                type="number"
+                step="10"
+                min={ENTITY_MASK_PAD_MIN}
+                max={ENTITY_MASK_PAD_MAX}
+                value={entityMaskPadMs}
+                disabled={!audioEnabled}
+                onChange={e => setEntityMaskPadMs(Math.max(ENTITY_MASK_PAD_MIN, Math.min(ENTITY_MASK_PAD_MAX, Math.round(Number(e.target.value) || 0))))}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.audioDetection.padMsDesc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Replacement sound for masked spans */}
+        <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.audioDetection.maskSoundLabel', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="grow">
+            <RadioGroup
+              value={maskSound}
+              onValueChange={v => setMaskSound(v as 'silence' | 'beep')}
+              className="flex w-full flex-col gap-y-3"
+            >
+              <label className="flex w-full cursor-pointer flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Radio value="silence" disabled={!audioEnabled} />
+                  <span className="text-sm">{t('form.audioDetection.maskSoundSilence', { ns: 'datasetSettings' })}</span>
+                </div>
+                <span className="pl-[22px] text-xs text-text-tertiary">
+                  {t('form.audioDetection.maskSoundSilenceDesc', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+              <label className="flex w-full cursor-pointer flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Radio value="beep" disabled={!audioEnabled} />
+                  <span className="text-sm">{t('form.audioDetection.maskSoundBeep', { ns: 'datasetSettings' })}</span>
+                </div>
+                <span className="pl-[22px] text-xs text-text-tertiary">
+                  {t('form.audioDetection.maskSoundBeepDesc', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+            </RadioGroup>
+          </div>
+        </div>
+
+        {/* Beep volume slider (only when beep is selected) */}
+        {maskSound === 'beep' && (
+          <div className={`${rowClass} mt-4`}>
+            <div className="flex w-[180px] shrink-0 flex-col">
+              <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+                {t('form.audioDetection.beepAmpLabel', { ns: 'datasetSettings' })}
+              </div>
+            </div>
+            <div className="flex grow items-center gap-3">
+              <Slider
+                className="w-48"
+                min={0.05}
+                max={1}
+                step={0.05}
+                value={beepAmplitude}
+                disabled={!audioEnabled}
+                onValueChange={v => setBeepAmplitude(Math.max(0.05, Math.min(1, v)))}
+                aria-label={t('form.audioDetection.beepAmpLabel', { ns: 'datasetSettings' })}
+              />
+              <span className="min-w-[48px] text-xs text-text-tertiary">
+                {Math.round(beepAmplitude * 100)}
+                %
+              </span>
+              <span className="text-xs text-text-tertiary">
+                {t('form.audioDetection.beepAmpDesc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {maskSound === 'beep' && (
+          <div className={`${rowClass} mt-4`}>
+            <div className="flex w-[180px] shrink-0 flex-col">
+              <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+                {t('form.audioDetection.fadeMsLabel', { ns: 'datasetSettings' })}
+              </div>
+            </div>
+            <div className="flex grow items-center gap-2">
+              <Input
+                type="number"
+                step="1"
+                min={BEEP_FADE_MIN}
+                max={BEEP_FADE_MAX}
+                value={beepFadeMs}
+                disabled={!audioEnabled}
+                onChange={e => setBeepFadeMs(Math.max(BEEP_FADE_MIN, Math.min(BEEP_FADE_MAX, Math.round(Number(e.target.value) || 0))))}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.audioDetection.fadeMsDesc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
+          </div>
+        )}
 
         <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
           <Button variant="primary" size="small" onClick={handleSave} loading={saving}>

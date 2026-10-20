@@ -39,6 +39,19 @@ const EXT_TO_FILE_TYPE: Record<string, FileAppearanceTypeEnum> = {
   ogg: FileAppearanceTypeEnum.audio,
   opus: FileAppearanceTypeEnum.audio,
   amr: FileAppearanceTypeEnum.audio,
+  // Video containers (方案A): the same list feeds the 音视频 folder, where the
+  // player chosen by the preview page depends on the extension.
+  mp4: FileAppearanceTypeEnum.video,
+  mov: FileAppearanceTypeEnum.video,
+  m4v: FileAppearanceTypeEnum.video,
+  mkv: FileAppearanceTypeEnum.video,
+  avi: FileAppearanceTypeEnum.video,
+  webm: FileAppearanceTypeEnum.video,
+  flv: FileAppearanceTypeEnum.video,
+  wmv: FileAppearanceTypeEnum.video,
+  mpg: FileAppearanceTypeEnum.video,
+  mpeg: FileAppearanceTypeEnum.video,
+  ts: FileAppearanceTypeEnum.video,
 }
 
 function formatFileSize(bytes: number): string {
@@ -175,13 +188,16 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   // Univer-based xlsx compare page, or the react-pdf-highlighter view).
   // Legacy .doc is converted to .docx, .xls to .xlsx and .pptx to .pdf on
   // the fly by the backend download endpoint.  Audio containers render in
-  // the audio compare view (player + transcript segments).
+  // the audio compare view (player + transcript segments) and video
+  // containers in the same view with a <video> player (方案A).
   const isPreviewable = (file: LocalFileInfo) => {
     const ext = file.extension?.toLowerCase()
     return ext === 'docx' || ext === 'doc' || ext === 'xlsx' || ext === 'xls' || ext === 'pdf' || ext === 'pptx' || ext === 'txt'
       || ext === 'html' || ext === 'htm'
       || ext === 'jpg' || ext === 'jpeg' || ext === 'png' || ext === 'bmp' || ext === 'webp' || ext === 'tif' || ext === 'tiff'
       || ext === 'wav' || ext === 'mp3' || ext === 'flac' || ext === 'm4a' || ext === 'aac' || ext === 'ogg' || ext === 'opus' || ext === 'amr'
+      || ext === 'mp4' || ext === 'mov' || ext === 'm4v' || ext === 'mkv' || ext === 'avi' || ext === 'webm'
+      || ext === 'flv' || ext === 'wmv' || ext === 'mpg' || ext === 'mpeg' || ext === 'ts'
   }
 
   const renderStatus = (file: LocalFileInfo) => {

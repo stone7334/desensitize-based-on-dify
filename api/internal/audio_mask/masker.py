@@ -18,9 +18,11 @@ The audio masker is the speech sibling of the TXT masker
      mapped back to segment-local char offsets, entities crossing a
      segment boundary are recorded for audit only;
   5. writes a masked copy ``<原名>_脱敏_<时间戳>.<原扩展名>``: the
-     sensitive spans are silenced (samples zeroed) — either per-entity
-     time ranges (linear interpolation of char offsets inside the VAD
-     segment) or the whole host segment, per the 脱敏静音策略 setting.
+     sensitive spans are replaced — either silenced (samples zeroed) or
+     filled with a sine-wave beep, per the 脱敏替换音 setting — either
+     per-entity time ranges (linear interpolation of char offsets inside
+     the VAD segment) or the whole host segment, per the 脱敏静音策略
+     setting.
 
 Settings (知识库设置 → 音频检测模型, all read per-call from
 ``code_dictionary`` like every other masker setting):
@@ -29,6 +31,12 @@ Settings (知识库设置 → 音频检测模型, all read per-call from
 - ``audioasropts`` JSON blob {language, use_itn, device,
   vad_max_single_segment_time};
 - ``audiomaskmode`` "entity" (default) | "segment" (整句段静音).
+- ``audiomasksound`` "silence" (default) | "beep" (蜂鸣音替换).
+- ``audiomaskbeepamp`` float in [0.05, 1.0], default 0.5 — 蜂鸣音音量.
+- ``audiomaskfadems`` int in [0, 50], default 2 — 蜂鸣音首尾淡入淡出时长
+  (ms)，0 表示不淡化。
+- ``audiomaskpadms`` int in [0, 3000], default 60 — 敏感实体脱敏区间的
+  首尾边界补偿 (ms)，避免短音节(单字)的送气/尾音泄漏。
 
 The masker never modifies the original file and never writes the masked
 copy itself: it returns an :class:`AudioMaskedOutput` whose ``save()`` the
@@ -86,6 +94,10 @@ _MIN_SEGMENT_SAMPLES = 1
 AUDIO_DETECT_ENABLED_CODE_TYPE = "audiodetect"
 AUDIO_ASR_OPTS_CODE_TYPE = "audioasropts"
 AUDIO_MASK_MODE_CODE_TYPE = "audiomaskmode"
+AUDIO_MASK_SOUND_CODE_TYPE = "audiomasksound"
+AUDIO_BEEP_AMPLITUDE_CODE_TYPE = "audiomaskbeepamp"
+AUDIO_BEEP_FADE_CODE_TYPE = "audiomaskfadems"
+AUDIO_MASK_PAD_CODE_TYPE = "audiomaskpadms"
 
 # audioasropts JSON defaults + clamps (mirrored by the settings tab UI).
 DEFAULT_ASR_OPTS: dict = {
@@ -100,6 +112,33 @@ _VAD_MAX_MIN, _VAD_MAX_MAX = 5000, 120000
 # audiomaskmode values.
 SILENCE_MODE_ENTITY = "entity"  # 仅敏感词时间区间静音 (recommended default)
 SILENCE_MODE_SEGMENT = "segment"  # 整句段静音
+
+# audiomasksound values: what to replace the masked spans with.
+MASK_SOUND_SILENCE = "silence"  # 静音（采样归零，默认）
+MASK_SOUND_BEEP = "beep"  # 蜂鸣音（正弦波填充）
+
+# Beep parameters. The default amplitude (-6 dBFS) is clearly audible over
+# speech without clipping; the default 2 ms fade keeps edge clicks away while
+# leaving enough headroom for short spans (a few-tens-of-ms sensitive word) to
+# carry a flat-top beep instead of being attenuated to near-silence.
+_BEEP_FREQ_HZ = 800
+_DEFAULT_BEEP_AMPLITUDE = 0.5
+# Fade (ms) applied at each edge of a beep span to avoid start/stop clicks.
+# Configurable via code_dictionary ``audiomaskfadems``: 0 removes the fade
+# entirely (max beep coverage of the span edges, slightly clickier).
+_DEFAULT_BEEP_FADE_MS = 2
+_BEEP_FADE_MIN, _BEEP_FADE_MAX = 0, 50
+# Clamp range for the user-configurable amplitude (code_dictionary).
+_BEEP_AMP_MIN, _BEEP_AMP_MAX = 0.05, 1.0
+
+# SenseVoice's CTC alignment bounds only a char's core pronunciation, so a
+# short syllable's onset / tail (co-articulation, frame quantisation) leaks
+# past it — audible as a not-quite-covered single-char beep. Each entity span
+# is padded by this margin (configurable via code_dictionary ``audiomaskpadms``)
+# on both edges, clamped to the host VAD segment so the beep never bleeds into
+# the neighbouring segment.
+_DEFAULT_ENTITY_MASK_PAD_MS = 60
+_ENTITY_MASK_PAD_MIN, _ENTITY_MASK_PAD_MAX = 0, 3000
 
 # Lazy FunASR singletons (device is resolved once at first load; changing
 # the device setting requires a worker restart, matching how the other
@@ -208,6 +247,99 @@ def load_audio_mask_mode() -> str:
     return SILENCE_MODE_SEGMENT if entry.code_name.strip().lower() == SILENCE_MODE_SEGMENT else SILENCE_MODE_ENTITY
 
 
+def load_audio_mask_sound() -> str:
+    """Load the replacement sound for masked spans.
+
+    ``silence`` (default) zeroes the samples — the original behaviour;
+    ``beep`` fills the spans with a short sine-wave tone so listeners
+    clearly perceive where the sensitive content was redacted.
+    """
+    from sqlalchemy import select
+
+    from extensions.ext_database import db
+    from models.code_dictionary import CodeDictionary
+
+    entry = db.session.scalar(
+        select(CodeDictionary).where(CodeDictionary.code_type == AUDIO_MASK_SOUND_CODE_TYPE)
+    )
+    if entry is None:
+        return MASK_SOUND_SILENCE
+    value = entry.code_name.strip().lower()
+    return MASK_SOUND_BEEP if value == MASK_SOUND_BEEP else MASK_SOUND_SILENCE
+
+
+def load_audio_beep_amplitude() -> float:
+    """Load the beep amplitude from code_dictionary.
+
+    Missing / malformed row falls back to ``_DEFAULT_BEEP_AMPLITUDE``.
+    Values are clamped to ``[_BEEP_AMP_MIN, _BEEP_AMP_MAX]``.
+    """
+    from sqlalchemy import select
+
+    from extensions.ext_database import db
+    from models.code_dictionary import CodeDictionary
+
+    entry = db.session.scalar(
+        select(CodeDictionary).where(CodeDictionary.code_type == AUDIO_BEEP_AMPLITUDE_CODE_TYPE)
+    )
+    if entry is None:
+        return _DEFAULT_BEEP_AMPLITUDE
+    try:
+        amp = float(entry.code_name)
+    except (TypeError, ValueError):
+        return _DEFAULT_BEEP_AMPLITUDE
+    return max(_BEEP_AMP_MIN, min(_BEEP_AMP_MAX, amp))
+
+
+def load_audio_beep_fade_ms() -> int:
+    """Load the beep edge-fade duration (ms) from code_dictionary.
+
+    Missing / malformed row falls back to ``_DEFAULT_BEEP_FADE_MS``; clamped to
+    ``[_BEEP_FADE_MIN, _BEEP_FADE_MAX]``. A value of 0 disables the fade.
+    """
+    from sqlalchemy import select
+
+    from extensions.ext_database import db
+    from models.code_dictionary import CodeDictionary
+
+    entry = db.session.scalar(
+        select(CodeDictionary).where(CodeDictionary.code_type == AUDIO_BEEP_FADE_CODE_TYPE)
+    )
+    if entry is None:
+        return _DEFAULT_BEEP_FADE_MS
+    try:
+        fade = int(float(entry.code_name))
+    except (TypeError, ValueError):
+        return _DEFAULT_BEEP_FADE_MS
+    return max(_BEEP_FADE_MIN, min(_BEEP_FADE_MAX, fade))
+
+
+def load_audio_entity_mask_pad_ms() -> int:
+    """Load the entity-span boundary padding (ms) from code_dictionary.
+
+    The masked beep/silence span gets this many ms added on each side so a
+    short syllable's onset / tail (which SenseVoice's CTC alignment leaves
+    outside the char's core time) is fully covered. Missing / malformed row
+    falls back to ``_DEFAULT_ENTITY_MASK_PAD_MS``; clamped to
+    ``[_ENTITY_MASK_PAD_MIN, _ENTITY_MASK_PAD_MAX]``.
+    """
+    from sqlalchemy import select
+
+    from extensions.ext_database import db
+    from models.code_dictionary import CodeDictionary
+
+    entry = db.session.scalar(
+        select(CodeDictionary).where(CodeDictionary.code_type == AUDIO_MASK_PAD_CODE_TYPE)
+    )
+    if entry is None:
+        return _DEFAULT_ENTITY_MASK_PAD_MS
+    try:
+        pad = int(float(entry.code_name))
+    except (TypeError, ValueError):
+        return _DEFAULT_ENTITY_MASK_PAD_MS
+    return max(_ENTITY_MASK_PAD_MIN, min(_ENTITY_MASK_PAD_MAX, pad))
+
+
 # ---------------------------------------------------------------------------
 # Model availability + lazy singletons
 # ---------------------------------------------------------------------------
@@ -314,7 +446,7 @@ def _decode_to_wav(ffmpeg: str, file_path: str, tmp_dir: str) -> str:
     wav_path = os.path.join(tmp_dir, "decoded_16k.wav")
     cmd = [ffmpeg, "-y", "-nostdin", "-i", file_path, "-vn", "-ac", "1", "-ar", str(_SAMPLE_RATE), wav_path]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
     except subprocess.TimeoutExpired as exc:
         raise MaskingDetectionError(f"ffmpeg 解码超时（>1800s）：{file_path}") from exc
     if proc.returncode != 0 or not os.path.isfile(wav_path):
@@ -336,7 +468,7 @@ def _encode_from_wav(ffmpeg: str, wav_path: str, output_path: str) -> None:
         cmd += ["-ar", "8000", "-ac", "1", "-c:a", "libopencore_amrnb"]
     cmd.append(output_path)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
     except subprocess.TimeoutExpired as exc:
         raise MaskingDetectionError(f"ffmpeg 编码超时（>1800s）：{output_path}") from exc
     if proc.returncode != 0 or not os.path.isfile(output_path):
@@ -420,13 +552,68 @@ def _char_offsets_to_ms(seg_start_ms: int, seg_end_ms: int, start: int, end: int
     """Linearly interpolate char offsets into the segment's time range.
 
     Same mapping the preview uses to draw tokens: the segment text is
-    spread evenly over ``[seg_start_ms, seg_end_ms)``.
+    spread evenly over ``[seg_start_ms, seg_end_ms)``. Used only as a
+    fallback when SenseVoice's CTC alignment timestamps are unavailable.
     """
     if seg_len <= 0 or seg_end_ms <= seg_start_ms:
         return seg_start_ms, seg_end_ms
     t0 = seg_start_ms + int((start / seg_len) * (seg_end_ms - seg_start_ms))
     t1 = seg_start_ms + math.ceil((end / seg_len) * (seg_end_ms - seg_start_ms))
     return t0, min(t1, seg_end_ms)
+
+
+# Max alignment units we still treat as SenseVoice's leading rich-transcription
+# special tokens (<|zh|> / <|NEUTRAL|> / <|Speech|> / <|withitn|>) that sit
+# before the spoken chars in the timestamp array. Anything larger is an
+# ITN / sub-word count difference and is handled by index scaling.
+_MAX_LEADING_TAG_UNITS = 8
+
+
+def _char_offsets_to_ms_precise(
+    timestamps: list[list[int]] | None,
+    text_len: int,
+    start: int,
+    end: int,
+    fallback_seg: tuple[int, int],
+) -> tuple[int, int]:
+    """Map char offsets ``[start, end)`` to ms using SenseVoice's alignment.
+
+    ``timestamps[j]`` is the ``[start_ms, end_ms]`` of the j-th alignment unit
+    (already shifted to absolute file time). The unit count rarely equals the
+    stripped ``text_len``: SenseVoice emits its four leading rich-transcription
+    tags as alignment units, and ITN / sub-word tokenisation shifts the count
+    too. Trusting the timestamps only on an exact length match — and otherwise
+    spreading the text evenly over the whole VAD segment — is what made the
+    masked beep drift further off the later the span sat in the segment (long
+    VAD segments are common). We now anchor to the spoken timing in every case:
+
+    * exact match → 1:1 char ↔ unit;
+    * a small surplus (≤ ``_MAX_LEADING_TAG_UNITS``) → drop the leading tag
+      units and map 1:1;
+    * any other mismatch → scale the char offsets onto the timestamp axis.
+
+    Uniform-segment interpolation is used only when timestamps are missing.
+    """
+    if timestamps and text_len > 0 and 0 <= start < end <= text_len:
+        unit_total = len(timestamps)
+        surplus = unit_total - text_len
+        if surplus == 0:
+            j0, j1 = start, end - 1
+        elif 0 < surplus <= _MAX_LEADING_TAG_UNITS:
+            j0, j1 = start + surplus, end - 1 + surplus
+        else:
+            j0 = start * unit_total // text_len
+            j1 = max(j0, (end - 1) * unit_total // text_len)
+        j0 = max(0, min(j0, unit_total - 1))
+        j1 = max(j0, min(j1, unit_total - 1))
+        try:
+            t0 = int(timestamps[j0][0])
+            t1 = int(timestamps[j1][1])
+            if t1 > t0:
+                return t0, t1
+        except (IndexError, TypeError, ValueError):
+            pass
+    return _char_offsets_to_ms(fallback_seg[0], fallback_seg[1], start, end, text_len)
 
 
 def _zero_samples(samples: "object", sr: int, ranges_ms: list[tuple[int, int]]) -> None:
@@ -438,6 +625,38 @@ def _zero_samples(samples: "object", sr: int, ranges_ms: list[tuple[int, int]]) 
         e_idx = min(len(samples), max(s_idx + 1, int(end_ms * sr / 1000)))
         if s_idx < e_idx:
             samples[s_idx:e_idx] = np.zeros(e_idx - s_idx, dtype=samples.dtype)
+
+
+def _fill_beep_samples(
+    samples: "object", sr: int, ranges_ms: list[tuple[int, int]],
+    amplitude: float = _DEFAULT_BEEP_AMPLITUDE, fade_ms: int = _DEFAULT_BEEP_FADE_MS,
+) -> None:
+    """Fill the given ms ranges with a sine-wave beep, in place.
+
+    A short fade in/out is applied at the span edges to avoid the
+    discontinuity click that a hard-started tone produces (``fade_ms`` = 0
+    disables it). The beep is generated per-span so phase continuity across
+    gaps doesn't matter.
+    """
+    import numpy as np
+
+    fade_samples = max(0, int(fade_ms * sr / 1000))
+    for start_ms, end_ms in ranges_ms:
+        s_idx = max(0, int(start_ms * sr / 1000))
+        e_idx = min(len(samples), max(s_idx + 1, int(end_ms * sr / 1000)))
+        if s_idx >= e_idx:
+            continue
+        span_len = e_idx - s_idx
+        t = np.arange(span_len, dtype=np.float64) / sr
+        beep = (amplitude * np.sin(2.0 * np.pi * _BEEP_FREQ_HZ * t)).astype(samples.dtype)
+        # Apply linear fade in/out (clamped to span length).
+        fade_in = min(fade_samples, span_len // 2)
+        fade_out = min(fade_samples, span_len - fade_in)
+        if fade_in > 0:
+            beep[:fade_in] *= np.linspace(0.0, 1.0, fade_in, dtype=samples.dtype)
+        if fade_out > 0:
+            beep[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, dtype=samples.dtype)
+        samples[s_idx:e_idx] = beep
 
 
 # ---------------------------------------------------------------------------
@@ -452,6 +671,7 @@ def _detect_segments(
     scope_ctx,
     batch_split: bool,
     batch_max_chars: int,
+    batch_progress_cb: Callable[[int, int], None] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Detect entities over the VAD segment texts and map them back.
 
@@ -491,7 +711,11 @@ def _detect_segments(
     segment_entities: dict[int, list[dict]] = {}
     cross_boundary: list[tuple[dict, int]] = []
 
-    for batch_items in units:
+    batch_total = len(units)
+    if batch_progress_cb is not None:
+        batch_progress_cb(0, batch_total)
+
+    for done, batch_items in enumerate(units, start=1):
         merged_text = separator.join(t for _, t in batch_items)
         try:
             entities = get_all_sensitive_info(merged_text, mode=mode, tenant_id=tenant_id, scope_ctx=scope_ctx)
@@ -499,6 +723,8 @@ def _detect_segments(
             logger.exception("Failed to detect audio segment batch of %d segments", len(batch_items))
             raise
         if not entities:
+            if batch_progress_cb is not None:
+                batch_progress_cb(done, batch_total)
             continue
 
         # [start, end) of each segment inside the joined batch text.
@@ -528,6 +754,9 @@ def _detect_segments(
                     if ent_start < b_end:
                         cross_boundary.append((ent, seg_idx))
                         break
+
+        if batch_progress_cb is not None:
+            batch_progress_cb(done, batch_total)
 
     return segment_entities, cross_boundary
 
@@ -590,6 +819,7 @@ def mask_audio_file(
     mode: str,
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
+    stage_cb: Callable[[str, int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
 ) -> tuple[AudioMaskedOutput, dict]:
     """Mask one audio file in memory and return its output object + stats.
@@ -601,6 +831,13 @@ def mask_audio_file(
     ``progress_cb(processed, total)`` convention as the other maskers
     (the detection phase that follows is fast relative to transcription
     and not separately reported).
+
+    ``stage_cb`` is an additive, audio-only callback that additionally
+    reports the current pipeline stage as ``(stage, processed, total)``:
+    ``decode`` (1/1), ``vad`` (1/1), ``asr`` (done/seg_total),
+    ``detect`` (done/batch_total) and ``mask`` (1/1). It lets the batch
+    panel label its second progress bar with the running stage; it is
+    optional so ``video_mask`` (which reuses this function) is unaffected.
 
     Raises :class:`MaskingInterruptedError` before each segment ASR /
     detection batch when ``should_stop_cb`` reports a stop; raises
@@ -622,6 +859,10 @@ def mask_audio_file(
 
     opts = load_audio_asr_opts()
     mask_mode = load_audio_mask_mode()
+    mask_sound = load_audio_mask_sound()
+    beep_amplitude = load_audio_beep_amplitude()
+    beep_fade_ms = load_audio_beep_fade_ms()
+    entity_mask_pad_ms = load_audio_entity_mask_pad_ms()
     char_rules = load_mask_char_rules()
 
     # ---- 1. Decode to 16 kHz mono ----------------------------------------
@@ -635,6 +876,9 @@ def mask_audio_file(
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
+
+    if stage_cb is not None:
+        stage_cb("decode", 1, 1)
 
     # ---- 2. VAD segmentation ---------------------------------------------
     vad_model = _get_vad_model()
@@ -659,9 +903,18 @@ def mask_audio_file(
     seg_total = len(segments)
     if progress_cb is not None:
         progress_cb(0, seg_total)
+    if stage_cb is not None:
+        stage_cb("vad", 1, 1)
+        stage_cb("asr", 0, seg_total)
 
     # ---- 3. Per-segment SenseVoiceSmall transcription ---------------------
     segment_texts: list[str] = []
+    # Per-segment char-level timestamps from SenseVoice's CTC alignment
+    # (output_timestamp=True). The model receives a slice of the waveform
+    # starting at ``s_ms``, so its returned timestamps are relative to the
+    # slice start — we shift each pair by ``s_ms`` to get absolute file time.
+    segment_words: list[list[str] | None] = []
+    segment_timestamps: list[list[list[int]] | None] = []
     asr_model = _get_asr_model()
     for done, (s_ms, e_ms) in enumerate(segments, start=1):
         if should_stop_cb is not None and should_stop_cb():
@@ -669,6 +922,8 @@ def mask_audio_file(
         s_idx = max(0, int(s_ms * sr / 1000))
         e_idx = min(len(samples), max(s_idx + _MIN_SEGMENT_SAMPLES, int(e_ms * sr / 1000)))
         text = ""
+        words: list[str] | None = None
+        timestamps: list[list[int]] | None = None
         if e_idx > s_idx:
             slice_np = np.ascontiguousarray(samples[s_idx:e_idx])
             asr_res = asr_model.generate(
@@ -677,16 +932,30 @@ def mask_audio_file(
                 language=opts["language"],
                 use_itn=opts["use_itn"],
                 batch_size_s=60,
+                output_timestamp=True,
             )
             if asr_res and len(asr_res) > 0:
-                text = _strip_rich_tags(str(asr_res[0].get("text") or "")).strip()
+                r0 = asr_res[0]
+                text = _strip_rich_tags(str(r0.get("text") or "")).strip()
+                words = r0.get("words")
+                raw_ts = r0.get("timestamp")
+                # Shift slice-relative timestamps to absolute file time.
+                if raw_ts:
+                    timestamps = [[int(p[0]) + s_ms, int(p[1]) + s_ms] for p in raw_ts]
         segment_texts.append(text)
+        segment_words.append(words)
+        segment_timestamps.append(timestamps)
         if progress_cb is not None:
             progress_cb(done, seg_total)
+        if stage_cb is not None:
+            stage_cb("asr", done, seg_total)
 
     # ---- 4. Detection over segment texts (batched, TXT contract) ---------
     batch_split = load_batch_split()
     batch_max_chars = load_batch_max_chars()
+    detect_stage_cb = (
+        (lambda done, total: stage_cb("detect", done, total)) if stage_cb is not None else None
+    )
     segment_entities, cross_boundary = _detect_segments(
         segment_texts,
         mode,
@@ -694,6 +963,7 @@ def mask_audio_file(
         scope_ctx,
         batch_split,
         batch_max_chars,
+        batch_progress_cb=detect_stage_cb,
     )
 
     # ---- 5. Entity details + silence ranges -------------------------------
@@ -704,11 +974,18 @@ def mask_audio_file(
     for seg_idx in sorted(segment_entities):
         s_ms, e_ms = segments[seg_idx]
         seg_len = len(segment_texts[seg_idx])
+        seg_timestamps = segment_timestamps[seg_idx]
         for ent in segment_entities[seg_idx]:
             mask_span = _entity_mask_span(ent, char_rules)
             host_segments.add(seg_idx)
             if mask_span is not None:
-                t0, t1 = _char_offsets_to_ms(s_ms, e_ms, mask_span[0], mask_span[1], seg_len)
+                t0, t1 = _char_offsets_to_ms_precise(
+                    seg_timestamps, seg_len, mask_span[0], mask_span[1], (s_ms, e_ms),
+                )
+                # Pad both edges so a short syllable's onset / tail is covered
+                # too, clamped to the host segment (no bleed into neighbours).
+                t0 = max(s_ms, t0 - entity_mask_pad_ms)
+                t1 = min(e_ms, t1 + entity_mask_pad_ms)
                 entity_ranges_ms.append((t0, t1))
                 ent["mask_start"] = mask_span[0]
                 ent["mask_end"] = mask_span[1]
@@ -737,20 +1014,35 @@ def mask_audio_file(
         silence_ranges = entity_ranges_ms
 
     transcript_segments = [
-        {"index": i, "start_ms": segments[i][0], "end_ms": segments[i][1], "text": segment_texts[i]}
+        {
+            "index": i,
+            "start_ms": segments[i][0],
+            "end_ms": segments[i][1],
+            "text": segment_texts[i],
+            "timestamps": segment_timestamps[i],
+        }
         for i in range(seg_total)
     ]
 
-    # ---- 6. Silence the masked waveform -----------------------------------
+    # ---- 6. Mask the waveform (silence or beep, per setting) -------------
     masked_samples = np.copy(samples)
-    _zero_samples(masked_samples, sr, _merge_ms_ranges(silence_ranges))
+    merged_ranges = _merge_ms_ranges(silence_ranges)
+    if mask_sound == MASK_SOUND_BEEP:
+        _fill_beep_samples(masked_samples, sr, merged_ranges, amplitude=beep_amplitude, fade_ms=beep_fade_ms)
+    else:
+        _zero_samples(masked_samples, sr, merged_ranges)
+
+    if stage_cb is not None:
+        stage_cb("mask", 1, 1)
 
     logger.info(
-        "Masked audio in memory %s (segments=%d, text_entities=%d, silence_mode=%s)",
+        "Masked audio in memory %s (segments=%d, text_entities=%d, silence_mode=%s, mask_sound=%s, beep_amp=%.2f)",
         file_path,
         seg_total,
         len(text_details),
         mask_mode,
+        mask_sound,
+        beep_amplitude,
     )
 
     stats = {

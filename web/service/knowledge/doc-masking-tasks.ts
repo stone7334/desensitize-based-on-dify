@@ -42,6 +42,9 @@ export type DocMaskingTask = {
   // Paragraph masking progress of the current file (no upload/segments)
   current_paragraph_index: number
   current_paragraph_total: number
+  // Current pipeline stage of the current file (audio masking only):
+  // 'decode' | 'vad' | 'asr' | 'detect' | 'mask'. NULL for non-audio formats.
+  current_stage: string | null
   started_at: string | null
   completed_at: string | null
   processing_started_at: string | null
@@ -264,6 +267,13 @@ export type MaskedImageEntity = {
   /** Flat [x1,y1,x2,y2] (Qwen2-VL) or four-point polygon [[x,y] × 4] (PP-OCR), 0–1000. */
   image_bbox?: number[] | number[][] | null
   image_url?: string | null
+  /**
+   * Video frames only (方案A 画面文字报告): the stable picture's time range on
+   * the timeline in ms.  Absent for embedded xlsx/docx images, whose location
+   * is the document, not a timeline position.
+   */
+  frame_start_ms?: number
+  frame_end_ms?: number
 }
 
 export type MaskedTaskFileEntitiesResponse = {

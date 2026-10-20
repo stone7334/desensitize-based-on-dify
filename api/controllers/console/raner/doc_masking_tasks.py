@@ -69,11 +69,15 @@ logger = logging.getLogger(__name__)
 # with all references rewritten to the new resource dir.  Audio containers
 # are masked by internal.audio_mask (fsmn-vad segmentation + SenseVoiceSmall
 # transcription + sensitive-span silencing; decode/encode via ffmpeg CLI)
-# behind the 音频检测模型 settings toggle.
+# behind the 音频检测模型 settings toggle.  Videos are masked by
+# internal.video_mask (方案A): the same audio pipeline runs on the extracted
+# audio track and keyframes additionally yield a 画面文字 detection report
+# (PP-OCR, no pixel redaction, video stream copied not re-encoded).
 DOC_MASKING_ALLOWED_EXTENSIONS: set[str] = {
     "docx", "doc", "xlsx", "xls", "pdf", "pptx", "txt", "csv", "html", "htm",
     "jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff",
     "wav", "mp3", "flac", "m4a", "aac", "ogg", "opus", "amr",
+    "mp4", "mov", "m4v", "mkv", "avi", "webm", "flv", "wmv", "mpg", "mpeg", "ts",
 }
 
 
@@ -165,6 +169,7 @@ def _serialize_task(task: DocMaskingTask, include_files: bool = False, files: li
             "current_file_name": task.current_file_name,
             "current_paragraph_index": task.current_paragraph_index,
             "current_paragraph_total": task.current_paragraph_total,
+            "current_stage": task.current_stage,
             "started_at": task.started_at.isoformat() if task.started_at else None,
             "completed_at": task.completed_at.isoformat() if task.completed_at else None,
             "processing_started_at": (task.processing_started_at.isoformat() if task.processing_started_at else None),
@@ -506,7 +511,7 @@ class DocMaskingTaskDetailApi(Resource):
         _check_dataset_permission(dataset_id_str, current_user)
         task = _get_task_or_404(str(task_id), current_tenant_id, dataset_id_str)
 
-        if task.status == DocMaskingTaskStatus.RUNNING:
+        if task.status in (DocMaskingTaskStatus.RUNNING, DocMaskingTaskStatus.QUEUED):
             return {"error": "Task is running, stop it first."}, 400
 
         db.session.execute(delete(DocMaskingTaskFile).where(DocMaskingTaskFile.task_id == task.id))
@@ -543,7 +548,7 @@ class DocMaskingTaskBatchDeleteApi(Resource):
             )
         ).all()
 
-        deletable = [t for t in tasks if t.status != DocMaskingTaskStatus.RUNNING]
+        deletable = [t for t in tasks if t.status not in (DocMaskingTaskStatus.RUNNING, DocMaskingTaskStatus.QUEUED)]
         for task in deletable:
             db.session.execute(delete(DocMaskingTaskFile).where(DocMaskingTaskFile.task_id == task.id))
             db.session.delete(task)
@@ -570,7 +575,7 @@ class DocMaskingTaskRunApi(Resource):
         _check_dataset_permission(dataset_id_str, current_user)
         task = _get_task_or_404(task_id_str, current_tenant_id, dataset_id_str)
 
-        if task.status == DocMaskingTaskStatus.RUNNING:
+        if task.status in (DocMaskingTaskStatus.RUNNING, DocMaskingTaskStatus.QUEUED):
             return {"error": "Task is already running."}, 400
 
         # Reset in-flight / previously-failed files back to PENDING so a
@@ -604,15 +609,41 @@ class DocMaskingTaskRunApi(Resource):
             or 0
         )
 
+        # Pre-seed current_stage so the frontend can render the 5 audio or
+        # 4 video stage bars on the very first poll, instead of showing the
+        # single generic paragraph bar during the worker's cold start wait.
+        first_ext = None
+        first_file = db.session.scalar(
+            select(DocMaskingTaskFile.file_name)
+            .where(DocMaskingTaskFile.task_id == task_id_str)
+            .order_by(DocMaskingTaskFile.created_at.asc(), DocMaskingTaskFile.id.asc())
+            .limit(1)
+        )
+        if first_file:
+            first_ext = os.path.splitext(first_file)[1].lower().lstrip(".")
+        stage_seed = None
+        if first_ext:
+            from internal.audio_mask.masker import AUDIO_EXTENSIONS as AUDIO_EXTS
+            from internal.video_mask.masker import VIDEO_EXTENSIONS as VIDEO_EXTS
+
+            if first_ext in AUDIO_EXTS:
+                stage_seed = "decode"
+            elif first_ext in VIDEO_EXTS:
+                stage_seed = "v_audio"
+
         db.session.execute(
             DocMaskingTask.__table__.update()
             .where(DocMaskingTask.id == task_id_str)
             .values(
-                status=DocMaskingTaskStatus.RUNNING,
+                # QUEUED (not RUNNING): the worker flips it to RUNNING only
+                # when it actually claims the job, so tasks waiting behind an
+                # executing one render as 排队中 instead of a false 脱敏中.
+                status=DocMaskingTaskStatus.QUEUED,
                 current_file_index=0,
                 current_file_name=None,
                 current_paragraph_index=0,
                 current_paragraph_total=0,
+                current_stage=stage_seed,
                 completed_files=completed_count,
                 failed_files=failed_count,
                 completed_at=None,
@@ -901,7 +932,7 @@ class DocMaskingTaskStopApi(Resource):
         _check_dataset_permission(dataset_id_str, current_user)
         task = _get_task_or_404(str(task_id), current_tenant_id, dataset_id_str)
 
-        if task.status != DocMaskingTaskStatus.RUNNING:
+        if task.status not in (DocMaskingTaskStatus.RUNNING, DocMaskingTaskStatus.QUEUED):
             return {"error": "Task is not running."}, 400
 
         task.status = DocMaskingTaskStatus.INTERRUPTED

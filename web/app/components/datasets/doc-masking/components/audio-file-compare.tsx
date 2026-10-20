@@ -1,7 +1,7 @@
 'use client'
 import type { CSSProperties, FC, RefObject } from 'react'
 import type { UnifiedEntity } from './masking-entity-sidebar'
-import type { MaskedTextEntity, TranscriptSegment } from '@/service/knowledge/doc-masking-tasks'
+import type { MaskedImageEntity, MaskedTextEntity, TranscriptSegment } from '@/service/knowledge/doc-masking-tasks'
 import { cn } from '@langgenius/dify-ui/cn'
 import { StatusDot } from '@langgenius/dify-ui/status-dot'
 import { Switch } from '@langgenius/dify-ui/switch'
@@ -19,6 +19,13 @@ type AudioFileCompareProps = {
   datasetId: string
   filePath: string
   onBack: () => void
+  /**
+   * ``'audio'`` (default) renders an <audio> player; ``'video'`` renders a
+   * <video> player for a video masked copy (方案A).  Everything else — the
+   * transcript panes, seek/highlight plumbing and the entity sidebar — is
+   * shared, because video masking reuses the audio pipeline for its track.
+   */
+  mediaKind?: 'audio' | 'video'
 }
 
 const TWO_DIGIT = (n: number) => String(n).padStart(2, '0')
@@ -284,7 +291,7 @@ const ConnectionOverlay: FC<{
  * played from blob URLs — the endpoint streams the file as-is with its real
  * MIME type (no server-side conversion, unlike doc/pptx/tiff previews).
  */
-const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBack }) => {
+const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBack, mediaKind = 'audio' }) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
   const [loadingMasked, setLoadingMasked] = useState(true)
@@ -357,21 +364,42 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
     [entitiesData],
   )
 
-  const entities = useMemo<UnifiedEntity[]>(() => (entitiesData?.text_entities || []).map((e: MaskedTextEntity, i) => ({
-    key: `t-${i}`,
-    entity_text: e.entity_text,
-    entity_type: e.entity_type,
-    code: e.code,
-    start: e.start,
-    end: e.end,
-    mask_start: e.mask_start,
-    mask_end: e.mask_end,
-    prob: e.prob,
-    source: e.source,
-    privacy_level: e.privacy_level,
-    kind: 'text' as const,
-    location: e.location,
-  })), [entitiesData])
+  // Text entities come from the transcript (one per char span); video runs add
+  // the 画面文字 report as image entities carrying ``frame_start_ms``.  Both
+  // kinds share this list so the sidebar, the colour map and the click handler
+  // work unchanged — frame entities simply have no char span, which keeps them
+  // out of ``segmentEntities`` below (their location is the timeline, not a
+  // sentence).
+  const entities = useMemo<UnifiedEntity[]>(() => {
+    const text: UnifiedEntity[] = (entitiesData?.text_entities || []).map((e: MaskedTextEntity, i) => ({
+      key: `t-${i}`,
+      entity_text: e.entity_text,
+      entity_type: e.entity_type,
+      code: e.code,
+      start: e.start,
+      end: e.end,
+      mask_start: e.mask_start,
+      mask_end: e.mask_end,
+      prob: e.prob,
+      source: e.source,
+      privacy_level: e.privacy_level,
+      kind: 'text' as const,
+      location: e.location,
+    }))
+    const frames: UnifiedEntity[] = (entitiesData?.image_entities || []).map((e: MaskedImageEntity, i) => ({
+      key: `f-${i}`,
+      entity_text: e.entity_text,
+      entity_type: e.entity_type,
+      code: e.code,
+      prob: e.prob,
+      source: e.source,
+      kind: 'image' as const,
+      image_index: e.image_index,
+      image_bbox: e.image_bbox,
+      frameStartMs: e.frame_start_ms,
+    }))
+    return mediaKind === 'video' ? [...text, ...frames] : text
+  }, [entitiesData, mediaKind])
 
   const entityColorMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -401,8 +429,10 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
   // the path changes or the pane unmounts.
   const [leftAudio, setLeftAudio] = useState<AudioBlobState>(AUDIO_BLOB_IDLE)
   const [rightAudio, setRightAudio] = useState<AudioBlobState>(AUDIO_BLOB_IDLE)
-  const leftAudioRef = useRef<HTMLAudioElement>(null)
-  const rightAudioRef = useRef<HTMLAudioElement>(null)
+  // HTMLMediaElement (not HTMLAudioElement) so the same ref/seek plumbing
+  // serves both the <audio> and the <video> player chosen by ``mediaKind``.
+  const leftAudioRef = useRef<HTMLMediaElement>(null)
+  const rightAudioRef = useRef<HTMLMediaElement>(null)
   const [currentTimeLeft, setCurrentTimeLeft] = useState(0)
   const [currentTimeRight, setCurrentTimeRight] = useState(0)
 
@@ -552,6 +582,15 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
   }, [jumpTarget, jumpNonce])
 
   const handleEntityClick = useCallback((ent: UnifiedEntity) => {
+    // Video frame entities (方案A 画面文字报告) have no sentence to jump to:
+    // their anchor is the picture's start time, so both players simply seek
+    // there — the two panes then show the same picture with the original vs
+    // silenced audio (方案A leaves the picture untouched).
+    if (ent.frameStartMs != null) {
+      seekLeft(ent.frameStartMs)
+      seekRight(ent.frameStartMs)
+      return
+    }
     const segIdx = ent.location?.segment_index ?? ent.location?.paragraph_index
     if (segIdx == null)
       return
@@ -712,8 +751,15 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
     )
   }
 
-  /** Inline audio player area for one pane (loading / failed / ready). */
-  const renderPlayer = (audio: AudioBlobState, audioRef: RefObject<HTMLAudioElement | null>, onTimeUpdate: () => void) => {
+  /**
+   * Inline player area for one pane (loading / failed / ready).
+   *
+   * ``<audio>`` for audio files, ``<video>`` for videos (方案A) — the picture
+   * is bit-identical to the source (video stream copied, not re-encoded) and
+   * only the track is silenced, so the two panes compare "original sound" vs
+   * "silenced sound" on the same picture.
+   */
+  const renderPlayer = (audio: AudioBlobState, audioRef: RefObject<HTMLMediaElement | null>, onTimeUpdate: () => void) => {
     const loadErrorText = t('docMasking.previewLoadError', { ns: 'datasetDocuments' })
     return (
       <div className="flex shrink-0 items-center justify-center border-b border-divider-subtle px-4 py-3">
@@ -722,13 +768,30 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
           <div className="system-sm-regular text-text-tertiary">{loadErrorText}</div>
         )}
         {audio.status === 'ready' && audio.url && (
-          <audio
-            ref={audioRef}
-            src={audio.url}
-            controls
-            className="w-full"
-            onTimeUpdate={onTimeUpdate}
-          />
+          mediaKind === 'video'
+            ? (
+                <video
+                  // Callback ref: React's <video> expects Ref<HTMLVideoElement>
+                  // while the shared pane ref is HTMLMediaElement (it serves
+                  // the <audio> variant too), so the element is assigned
+                  // explicitly instead of casting a foreign ref.
+                  ref={(el) => { audioRef.current = el }}
+                  src={audio.url}
+                  controls
+                  preload="metadata"
+                  className="max-h-[240px] w-full bg-black"
+                  onTimeUpdate={onTimeUpdate}
+                />
+              )
+            : (
+                <audio
+                  ref={audioRef}
+                  src={audio.url}
+                  controls
+                  className="w-full"
+                  onTimeUpdate={onTimeUpdate}
+                />
+              )
         )}
       </div>
     )
