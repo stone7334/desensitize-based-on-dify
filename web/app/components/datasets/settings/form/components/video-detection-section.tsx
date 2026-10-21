@@ -1,0 +1,486 @@
+'use client'
+
+import { Button } from '@langgenius/dify-ui/button'
+import { Input } from '@langgenius/dify-ui/input'
+import { Radio } from '@langgenius/dify-ui/radio'
+import { RadioGroup } from '@langgenius/dify-ui/radio-group'
+import { Switch } from '@langgenius/dify-ui/switch'
+import { toast } from '@langgenius/dify-ui/toast'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  fetchCodeDictionary,
+  savePiIDetectionMode,
+} from '@/service/knowledge/ner'
+
+const rowClass = 'flex gap-x-1'
+const cardBase = 'rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur px-4 pt-4 pb-1.5 shadow-xs'
+
+// code_dictionary keys consumed by internal/video_mask/masker.py.
+const VIDEO_FRAME_DETECT_CODE_TYPE = 'videoframedetect'
+const VIDEO_FRAME_INTERVAL_CODE_TYPE = 'videoframeinterval'
+const VIDEO_MAX_KEYFRAMES_CODE_TYPE = 'videomaxkeyframes'
+const VIDEO_FRAME_MAX_WIDTH_CODE_TYPE = 'videoframemaxwidth'
+const VIDEO_FRAME_DEDUP_CODE_TYPE = 'videoframededup'
+const VIDEO_DEDUP_THRESHOLD_CODE_TYPE = 'videodedupthreshold'
+// videodedupalgorithm 首版固定 dHash（后端白名单只认它），不在界面上保存。
+const VIDEO_DEDUP_PIXDIFF_CODE_TYPE = 'videodeduppixdiff'
+const VIDEO_FRAME_MASK_CODE_TYPE = 'videoframemask'
+
+const DEFAULT_FRAME_MASK = false
+
+const DEFAULT_FRAME_INTERVAL = 1.0
+const FRAME_INTERVAL_MIN = 0.2
+const FRAME_INTERVAL_MAX = 10.0
+const DEFAULT_MAX_KEYFRAMES = 7200
+const MAX_KEYFRAMES_MIN = 100
+const MAX_KEYFRAMES_MAX = 72000
+const DEFAULT_FRAME_MAX_WIDTH = 0
+const FRAME_MAX_WIDTH_MIN = 640
+const FRAME_MAX_WIDTH_MAX = 4096
+type DedupMode = 'byte_exact' | 'phash'
+const DEFAULT_DEDUP_MODE: DedupMode = 'byte_exact'
+const DEFAULT_DEDUP_THRESHOLD = 3
+const DEDUP_THRESHOLD_MIN = 0
+const DEDUP_THRESHOLD_MAX = 10
+const DEFAULT_DEDUP_PIXDIFF = 1.0
+const DEDUP_PIXDIFF_MIN = 0
+const DEDUP_PIXDIFF_MAX = 5
+
+const parseNumber = (raw: string | null | undefined, fallback: number, min: number, max: number): number => {
+  const n = Number(raw)
+  if (!Number.isFinite(n))
+    return fallback
+  return Math.max(min, Math.min(max, n))
+}
+
+/**
+ * 视频模型参数 tab — mirrors audio-detection-section: one card with the
+ * 画面文字检测 knobs the video masker reads per call from code_dictionary
+ * (``videoframedetect`` / ``videoframeinterval`` / ``videomaxkeyframes`` /
+ * ``videoframemaxwidth``). The audio-track half of a video is still governed
+ * by the 音频检测模型 tab; this card only covers the picture branch.
+ */
+const VideoDetectionSection = () => {
+  const { t } = useTranslation()
+
+  const [frameDetectEnabled, setFrameDetectEnabled] = useState(true)
+  const [frameInterval, setFrameInterval] = useState<number>(DEFAULT_FRAME_INTERVAL)
+  const [maxKeyframes, setMaxKeyframes] = useState<number>(DEFAULT_MAX_KEYFRAMES)
+  const [frameMaxWidth, setFrameMaxWidth] = useState<number>(DEFAULT_FRAME_MAX_WIDTH)
+  const [dedupMode, setDedupMode] = useState<DedupMode>(DEFAULT_DEDUP_MODE)
+  const [dedupThreshold, setDedupThreshold] = useState<number>(DEFAULT_DEDUP_THRESHOLD)
+  const [dedupPixdiff, setDedupPixdiff] = useState<number>(DEFAULT_DEDUP_PIXDIFF)
+  const [frameMask, setFrameMask] = useState<boolean>(DEFAULT_FRAME_MASK)
+  const savedRef = useRef<{
+    enabled: boolean
+    interval: number
+    maxKeyframes: number
+    maxWidth: number
+    dedupMode: DedupMode
+    dedupThreshold: number
+    dedupPixdiff: number
+    frameMask: boolean
+  } | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    Promise.all([
+      fetchCodeDictionary(VIDEO_FRAME_DETECT_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_FRAME_INTERVAL_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_MAX_KEYFRAMES_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_FRAME_MAX_WIDTH_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_FRAME_DEDUP_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_DEDUP_THRESHOLD_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_DEDUP_PIXDIFF_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_FRAME_MASK_CODE_TYPE).catch(() => null),
+    ]).then(([detectEntry, intervalEntry, maxKeyframesEntry, maxWidthEntry, dedupEntry, dedupThresholdEntry, dedupPixdiffEntry, frameMaskEntry]) => {
+      // Missing row defaults to enabled, mirroring the backend loader.
+      const enabled = detectEntry && detectEntry.entries.length > 0
+        ? detectEntry.entries[0]?.code_name !== 'false'
+        : true
+      const nextInterval = parseNumber(intervalEntry?.entries[0]?.code_name, DEFAULT_FRAME_INTERVAL, FRAME_INTERVAL_MIN, FRAME_INTERVAL_MAX)
+      const nextMaxKeyframes = Math.round(parseNumber(maxKeyframesEntry?.entries[0]?.code_name, DEFAULT_MAX_KEYFRAMES, MAX_KEYFRAMES_MIN, MAX_KEYFRAMES_MAX))
+      const rawWidth = Number(maxWidthEntry?.entries[0]?.code_name)
+      const nextMaxWidth = Number.isFinite(rawWidth) && rawWidth > 0
+        ? Math.max(FRAME_MAX_WIDTH_MIN, Math.min(FRAME_MAX_WIDTH_MAX, Math.round(rawWidth)))
+        : DEFAULT_FRAME_MAX_WIDTH
+      // Missing row defaults to byte_exact, mirroring the backend loader.
+      const nextDedupMode: DedupMode = dedupEntry?.entries[0]?.code_name === 'phash' ? 'phash' : DEFAULT_DEDUP_MODE
+      const nextDedupThreshold = Math.round(parseNumber(dedupThresholdEntry?.entries[0]?.code_name, DEFAULT_DEDUP_THRESHOLD, DEDUP_THRESHOLD_MIN, DEDUP_THRESHOLD_MAX))
+      const nextDedupPixdiff = parseNumber(dedupPixdiffEntry?.entries[0]?.code_name, DEFAULT_DEDUP_PIXDIFF, DEDUP_PIXDIFF_MIN, DEDUP_PIXDIFF_MAX)
+      setFrameDetectEnabled(enabled)
+      setFrameInterval(nextInterval)
+      setMaxKeyframes(nextMaxKeyframes)
+      setFrameMaxWidth(nextMaxWidth)
+      setDedupMode(nextDedupMode)
+      // Missing row defaults to false，mirroring the backend loader.
+      const nextFrameMask = frameMaskEntry && frameMaskEntry.entries.length > 0
+        ? frameMaskEntry.entries[0]?.code_name !== 'false'
+        : DEFAULT_FRAME_MASK
+      setDedupThreshold(nextDedupThreshold)
+      setDedupPixdiff(nextDedupPixdiff)
+      setFrameMask(nextFrameMask)
+      savedRef.current = {
+        enabled,
+        interval: nextInterval,
+        maxKeyframes: nextMaxKeyframes,
+        maxWidth: nextMaxWidth,
+        dedupMode: nextDedupMode,
+        dedupThreshold: nextDedupThreshold,
+        dedupPixdiff: nextDedupPixdiff,
+        frameMask: nextFrameMask,
+      }
+    })
+  }, [])
+
+  const handleSave = useCallback(async () => {
+    if (saving || savedRef.current === null)
+      return
+
+    const saved = savedRef.current
+    const tasks: Promise<void>[] = []
+
+    if (frameDetectEnabled !== saved.enabled) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_FRAME_DETECT_CODE_TYPE,
+          code_name: frameDetectEnabled ? 'true' : 'false',
+        }).then(() => {
+          saved.enabled = frameDetectEnabled
+        }),
+      )
+    }
+
+    if (frameInterval !== saved.interval) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_FRAME_INTERVAL_CODE_TYPE,
+          code_name: String(frameInterval),
+        }).then(() => {
+          saved.interval = frameInterval
+        }),
+      )
+    }
+
+    if (maxKeyframes !== saved.maxKeyframes) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_MAX_KEYFRAMES_CODE_TYPE,
+          code_name: String(maxKeyframes),
+        }).then(() => {
+          saved.maxKeyframes = maxKeyframes
+        }),
+      )
+    }
+
+    if (frameMaxWidth !== saved.maxWidth) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_FRAME_MAX_WIDTH_CODE_TYPE,
+          code_name: String(frameMaxWidth),
+        }).then(() => {
+          saved.maxWidth = frameMaxWidth
+        }),
+      )
+    }
+
+    if (dedupMode !== saved.dedupMode) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_FRAME_DEDUP_CODE_TYPE,
+          code_name: dedupMode,
+        }).then(() => {
+          saved.dedupMode = dedupMode
+        }),
+      )
+    }
+
+    if (dedupThreshold !== saved.dedupThreshold) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_DEDUP_THRESHOLD_CODE_TYPE,
+          code_name: String(dedupThreshold),
+        }).then(() => {
+          saved.dedupThreshold = dedupThreshold
+        }),
+      )
+    }
+
+    if (dedupPixdiff !== saved.dedupPixdiff) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_DEDUP_PIXDIFF_CODE_TYPE,
+          code_name: String(dedupPixdiff),
+        }).then(() => {
+          saved.dedupPixdiff = dedupPixdiff
+        }),
+      )
+    }
+
+    if (frameMask !== saved.frameMask) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_FRAME_MASK_CODE_TYPE,
+          code_name: frameMask ? 'true' : 'false',
+        }).then(() => {
+          saved.frameMask = frameMask
+        }),
+      )
+    }
+
+    if (tasks.length === 0) {
+      toast.success(t('form.videoDetection.saveSuccess', { ns: 'datasetSettings' }))
+      return
+    }
+
+    setSaving(true)
+    try {
+      await Promise.all(tasks)
+      toast.success(t('form.videoDetection.saveSuccess', { ns: 'datasetSettings' }))
+    }
+    catch {
+      toast.error(t('form.videoDetection.saveError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setSaving(false)
+    }
+  }, [saving, frameDetectEnabled, frameInterval, maxKeyframes, frameMaxWidth, dedupMode, dedupThreshold, dedupPixdiff, frameMask, t])
+
+  return (
+    <>
+      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+        <i className="i-ri-film-line size-4 shrink-0 text-text-secondary" />
+        {t('form.videoDetection.cardTitle', { ns: 'datasetSettings' })}
+      </div>
+      <div className={`mt-2 ${cardBase}`}>
+        {/* Frame detection master toggle */}
+        <div className={rowClass}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.videoDetection.title', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="flex grow items-center gap-3">
+            <Switch
+              checked={frameDetectEnabled}
+              onCheckedChange={setFrameDetectEnabled}
+            />
+            <span className="text-xs text-text-tertiary">
+              {t('form.videoDetection.desc', { ns: 'datasetSettings' })}
+            </span>
+          </div>
+        </div>
+
+        {/* Frame sampling interval */}
+        <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.videoDetection.intervalLabel', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="flex grow items-center gap-2">
+            <Input
+              type="number"
+              step="0.1"
+              min={FRAME_INTERVAL_MIN}
+              max={FRAME_INTERVAL_MAX}
+              value={frameInterval}
+              disabled={!frameDetectEnabled}
+              onChange={e => setFrameInterval(Math.max(FRAME_INTERVAL_MIN, Math.min(FRAME_INTERVAL_MAX, Number(e.target.value) || DEFAULT_FRAME_INTERVAL)))}
+              className="h-7 w-28 text-xs"
+            />
+            <span className="text-[11px] text-text-tertiary">
+              {t('form.videoDetection.intervalDesc', { ns: 'datasetSettings' })}
+            </span>
+          </div>
+        </div>
+
+        {/* Max keyframes cap */}
+        <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.videoDetection.maxKeyframesLabel', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="flex grow items-center gap-2">
+            <Input
+              type="number"
+              step="100"
+              min={MAX_KEYFRAMES_MIN}
+              max={MAX_KEYFRAMES_MAX}
+              value={maxKeyframes}
+              disabled={!frameDetectEnabled}
+              onChange={e => setMaxKeyframes(Math.max(MAX_KEYFRAMES_MIN, Math.min(MAX_KEYFRAMES_MAX, Math.round(Number(e.target.value) || 0))))}
+              className="h-7 w-28 text-xs"
+            />
+            <span className="text-[11px] text-text-tertiary">
+              {t('form.videoDetection.maxKeyframesDesc', { ns: 'datasetSettings' })}
+            </span>
+          </div>
+        </div>
+
+        {/* Frame max width (downscale) */}
+        <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.videoDetection.maxWidthLabel', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="flex grow items-center gap-2">
+            <Input
+              type="number"
+              step="10"
+              min={0}
+              max={FRAME_MAX_WIDTH_MAX}
+              value={frameMaxWidth}
+              disabled={!frameDetectEnabled}
+              onChange={(e) => {
+                const raw = Math.round(Number(e.target.value) || 0)
+                setFrameMaxWidth(raw <= 0 ? 0 : Math.max(FRAME_MAX_WIDTH_MIN, Math.min(FRAME_MAX_WIDTH_MAX, raw)))
+              }}
+              className="h-7 w-28 text-xs"
+            />
+            <span className="text-[11px] text-text-tertiary">
+              {t('form.videoDetection.maxWidthDesc', { ns: 'datasetSettings' })}
+            </span>
+          </div>
+        </div>
+
+        {/* 画面去重规则（互斥单选） */}
+        <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.videoDetection.dedupTitle', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="grow">
+            <RadioGroup
+              value={dedupMode}
+              onValueChange={v => setDedupMode(v as DedupMode)}
+              className="flex w-full flex-col gap-y-3"
+            >
+              <label className="flex w-full cursor-pointer flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Radio value="byte_exact" disabled={!frameDetectEnabled} />
+                  <span className="text-sm">{t('form.videoDetection.dedupByteExact', { ns: 'datasetSettings' })}</span>
+                </div>
+                <span className="pl-[22px] text-xs text-text-tertiary">
+                  {t('form.videoDetection.dedupByteExactDesc', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+              <label className="flex w-full cursor-pointer flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Radio value="phash" disabled={!frameDetectEnabled} />
+                  <span className="text-sm">{t('form.videoDetection.dedupPhash', { ns: 'datasetSettings' })}</span>
+                </div>
+                <span className="pl-[22px] text-xs text-text-tertiary">
+                  {t('form.videoDetection.dedupPhashDesc', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+            </RadioGroup>
+          </div>
+        </div>
+
+        {/* 感知哈希去重的三个子参数（仅选中时显示） */}
+        {dedupMode === 'phash' && (
+          <>
+            {/* 相似度阈值 */}
+            <div className={`${rowClass} mt-4`}>
+              <div className="flex w-[180px] shrink-0 flex-col">
+                <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+                  {t('form.videoDetection.dedupThresholdLabel', { ns: 'datasetSettings' })}
+                </div>
+              </div>
+              <div className="flex grow items-center gap-2">
+                <Input
+                  type="number"
+                  step="1"
+                  min={DEDUP_THRESHOLD_MIN}
+                  max={DEDUP_THRESHOLD_MAX}
+                  value={dedupThreshold}
+                  disabled={!frameDetectEnabled}
+                  onChange={e => setDedupThreshold(Math.max(DEDUP_THRESHOLD_MIN, Math.min(DEDUP_THRESHOLD_MAX, Math.round(Number(e.target.value) || 0))))}
+                  className="h-7 w-28 text-xs"
+                />
+                <span className="text-[11px] text-text-tertiary">
+                  {t('form.videoDetection.dedupThresholdDesc', { ns: 'datasetSettings' })}
+                </span>
+              </div>
+            </div>
+
+            {/* 哈希算法（首版仅 dHash，只读展示） */}
+            <div className={`${rowClass} mt-4`}>
+              <div className="flex w-[180px] shrink-0 flex-col">
+                <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+                  {t('form.videoDetection.dedupAlgorithmLabel', { ns: 'datasetSettings' })}
+                </div>
+              </div>
+              <div className="flex grow items-center gap-2">
+                <Input
+                  value="dHash"
+                  disabled
+                  className="h-7 w-28 text-xs"
+                />
+                <span className="text-[11px] text-text-tertiary">
+                  {t('form.videoDetection.dedupAlgorithmDesc', { ns: 'datasetSettings' })}
+                </span>
+              </div>
+            </div>
+
+            {/* 像素差阈值（双重判据恒开启） */}
+            <div className={`${rowClass} mt-4`}>
+              <div className="flex w-[180px] shrink-0 flex-col">
+                <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+                  {t('form.videoDetection.dedupPixdiffLabel', { ns: 'datasetSettings' })}
+                </div>
+              </div>
+              <div className="flex grow items-center gap-2">
+                <Input
+                  type="number"
+                  step="0.1"
+                  min={DEDUP_PIXDIFF_MIN}
+                  max={DEDUP_PIXDIFF_MAX}
+                  value={dedupPixdiff}
+                  disabled={!frameDetectEnabled}
+                  onChange={e => setDedupPixdiff(Math.max(DEDUP_PIXDIFF_MIN, Math.min(DEDUP_PIXDIFF_MAX, Number(e.target.value) || 0)))}
+                  className="h-7 w-28 text-xs"
+                />
+                <span className="text-[11px] text-text-tertiary">
+                  {t('form.videoDetection.dedupPixdiffDesc', { ns: 'datasetSettings' })}
+                </span>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* 画面涂抹开关 */}
+        <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.videoDetection.frameMaskLabel', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="flex grow items-center gap-2">
+            <Switch
+              checked={frameMask}
+              onCheckedChange={setFrameMask}
+              disabled={!frameDetectEnabled}
+            />
+            <span className="text-[11px] text-text-tertiary">
+              {t('form.videoDetection.frameMaskDesc', { ns: 'datasetSettings' })}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button variant="primary" size="small" onClick={handleSave} loading={saving}>
+            {saving ? '保存中...' : '保存'}
+          </Button>
+        </div>
+      </div>
+    </>
+  )
+}
+
+export default VideoDetectionSection

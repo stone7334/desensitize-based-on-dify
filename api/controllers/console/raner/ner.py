@@ -826,7 +826,9 @@ def _run_image_detection(seg: DocumentSegment, tenant_id: str, *, mode: str = "1
     seg.detection_token_usage = usage
 
 
-@console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/segments/detect-sensitive-save")
+# [2026-10-21 注释] 路由 detect-sensitive-save — 前端无任何按钮调用，同步阻塞且不走 Celery，
+# 与"检测并保存"（Celery run_document_detection_task）功能重叠。暂注释，需要时放开装饰器即可。
+# @console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/segments/detect-sensitive-save")
 class DatasetSensitiveDetectSaveApi(Resource):
     @console_ns.doc("dataset_sensitive_detect_save")
     @console_ns.doc(description="Detect sensitive info in all document segments and persist annotated content")
@@ -1097,7 +1099,9 @@ def _stream_detect_preview(
     yield f"data: {json.dumps({'event': 'done', 'updated': updated, 'failed': failed, 'total': total})}\n\n"
 
 
-@console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/segments/detect-sensitive-save-stream")
+# [2026-10-21 注释] 路由 detect-sensitive-save-stream — 前端无任何按钮调用，SSE 流式检测并存库但不走 Celery。
+# "检测并保存"已统一走 Celery。暂注释，需要时放开装饰器即可。
+# @console_ns.route("/datasets/<uuid:dataset_id>/documents/<uuid:document_id>/segments/detect-sensitive-save-stream")
 class DatasetSensitiveDetectSaveStreamApi(Resource):
     @console_ns.doc("dataset_sensitive_detect_save_stream")
     @console_ns.doc(description="Detect sensitive info with streaming progress events (SSE)")
@@ -2332,7 +2336,9 @@ class DatasetSensitiveEntitiesApi(Resource):
         }, 200
 
 
-@console_ns.route("/datasets/<uuid:dataset_id>/documents/batch-detect-sensitive-stream")
+# [2026-10-21 注释] 路由 batch-detect-sensitive-stream — 前端无任何按钮调用，多文档 SSE 流式检测并存库但不走 Celery。
+# 批量检测已统一走 Celery。暂注释，需要时放开装饰器即可。
+# @console_ns.route("/datasets/<uuid:dataset_id>/documents/batch-detect-sensitive-stream")
 class BatchSensitiveDetectSaveStreamApi(Resource):
     @console_ns.doc("batch_sensitive_detect_save_stream")
     @console_ns.doc(description="Detect sensitive info across multiple documents with SSE progress")
@@ -2897,7 +2903,10 @@ class LocalFileBrowseApi(Resource):
         }, 200
 
 
-@console_ns.route("/datasets/<uuid:dataset_id>/documents/batch-detect-local-stream")
+# [2026-10-21 注释] 路由 batch-detect-local-stream — 前端无任何按钮调用，
+# 本地文件 SSE 流式（含上传+索引+检测）但不走 Celery。批量检测已统一走 Celery。
+# 暂注释，需要时放开装饰器即可。
+# @console_ns.route("/datasets/<uuid:dataset_id>/documents/batch-detect-local-stream")
 class BatchLocalFileDetectStreamApi(Resource):
     @console_ns.doc("batch_local_file_sensitive_detect_save_stream")
     @console_ns.doc(description="Upload local files to dataset then run batch sensitive detection with SSE progress")

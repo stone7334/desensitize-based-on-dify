@@ -142,6 +142,7 @@ def _serialize_task_file(f: DocMaskingTaskFile) -> dict:
         "text_entities_count": f.text_entities_count,
         "image_entities_count": f.image_entities_count,
         "images_masked_count": f.images_masked_count,
+        "progress_history": f.progress_history,
         "error_message": f.error_message,
         "masked_at": f.masked_at.isoformat() if f.masked_at else None,
         "started_at": f.started_at.isoformat() if f.started_at else None,
@@ -610,7 +611,7 @@ class DocMaskingTaskRunApi(Resource):
         )
 
         # Pre-seed current_stage so the frontend can render the 5 audio or
-        # 4 video stage bars on the very first poll, instead of showing the
+        # 9 video stage bars on the very first poll, instead of showing the
         # single generic paragraph bar during the worker's cold start wait.
         first_ext = None
         first_file = db.session.scalar(
@@ -629,7 +630,7 @@ class DocMaskingTaskRunApi(Resource):
             if first_ext in AUDIO_EXTS:
                 stage_seed = "decode"
             elif first_ext in VIDEO_EXTS:
-                stage_seed = "v_audio"
+                stage_seed = "v_decode"
 
         db.session.execute(
             DocMaskingTask.__table__.update()

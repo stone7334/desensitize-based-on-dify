@@ -8,6 +8,7 @@ import type { DocMaskingTask, DocMaskingTaskFile } from '@/service/knowledge/doc
 import { Button } from '@langgenius/dify-ui/button'
 import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { cn } from '@langgenius/dify-ui/cn'
+import { Dialog, DialogCloseButton, DialogContent, DialogTitle } from '@langgenius/dify-ui/dialog'
 import { Input } from '@langgenius/dify-ui/input'
 import { PaginationContent, PaginationNavigation, PaginationNext, PaginationPageJump, PaginationPageSize, PaginationPrevious, PaginationRoot } from '@langgenius/dify-ui/pagination'
 import { Radio } from '@langgenius/dify-ui/radio'
@@ -62,11 +63,16 @@ const MASKING_STAGE_LABEL_KEYS: Record<string, string> = {
   asr: 'docMasking.stageAsr',
   detect: 'docMasking.stageDetect',
   mask: 'docMasking.stageMask',
-  v_audio: 'docMasking.stageVAudio',
+  v_decode: 'docMasking.stageVDecode',
+  v_vad: 'docMasking.stageVVad',
+  v_asr: 'docMasking.stageVAsr',
+  v_adetect: 'docMasking.stageVADetect',
+  v_mask: 'docMasking.stageVMask',
   v_frame: 'docMasking.stageVFrame',
   v_ocr: 'docMasking.stageVOcr',
   v_detect: 'docMasking.stageVDetect',
-  v_mux: 'docMasking.stageVMux',
+  v_paint: 'docMasking.stageVPaint',
+  v_remux: 'docMasking.stageVRemux',
 }
 
 // Audio stages in execution order — while an audio file is masked, the detail
@@ -74,9 +80,43 @@ const MASKING_STAGE_LABEL_KEYS: Record<string, string> = {
 // done/total, pending → 0%) instead of a single switching bar.
 const AUDIO_STAGE_ORDER = ['decode', 'vad', 'asr', 'detect', 'mask']
 
-// Video stages in execution order — videos report four/five v_-prefixed stages
-// and get their own set of bars with the same fill rule as the audio bars.
-const VIDEO_STAGE_ORDER = ['v_audio', 'v_frame', 'v_ocr', 'v_detect', 'v_mux'] as const
+// Video stages in execution order — ten v_-prefixed bars: the audio branch's
+// own five sub-stages (音轨) followed by the picture branch (画面), the
+// paint+re-encode stage and the final remux, with the same fill rule as the
+// audio bars.
+const VIDEO_STAGE_ORDER = [
+  'v_decode',
+  'v_vad',
+  'v_asr',
+  'v_adetect',
+  'v_mask',
+  'v_frame',
+  'v_ocr',
+  'v_detect',
+  'v_paint',
+  'v_remux',
+] as const
+
+// 历史进度行的计数单位：画面相关阶段按帧计数，其余按段计数
+const FRAME_UNIT_STAGES = new Set(['v_frame', 'v_ocr', 'v_detect'])
+
+// 把文件的 progress_history 渲染成只读弹窗里的多行纯文本：
+// 已完成 → "音轨解码: 共 120 段, 已完成"；失败/中断 → "音轨转写: 60/120 段, 失败"
+const formatProgressHistoryLines = (
+  t: TFunction,
+  entries: NonNullable<DetectionTaskFile['progress_history']>,
+): string => entries.map((e) => {
+  const labelKey = e.stage === 'paragraph'
+    ? 'docMasking.progressParagraph'
+    : MASKING_STAGE_LABEL_KEYS[e.stage]
+  // defaultValue 兼作未知 stage 的兜底文本（同时让动态 key 满足 i18next 严格类型）
+  const label = labelKey ? t(labelKey, { ns: 'datasetDocuments', defaultValue: e.stage }) : e.stage
+  const unit = t(FRAME_UNIT_STAGES.has(e.stage) ? 'docMasking.unitFrame' : 'docMasking.unitSegment', { ns: 'datasetDocuments' })
+  if (e.status === 'completed')
+    return t('docMasking.historyCompleted', { ns: 'datasetDocuments', label, total: e.total, unit })
+  const status = t(e.status === 'interrupted' ? 'docMasking.historyStatusInterrupted' : 'docMasking.historyStatusFailed', { ns: 'datasetDocuments' })
+  return t('docMasking.historyPartial', { ns: 'datasetDocuments', label, processed: e.processed, total: e.total, unit, status })
+}).join('\n')
 
 // Backend list endpoints cap per-request limit at 100; the 全部 view fetches
 // every page of both sources and paginates the merged rows on the client.
@@ -169,6 +209,7 @@ const adaptMaskingFile = (f: DocMaskingTaskFile): DetectionTaskFile => ({
   completed_at: f.completed_at,
   created_at: f.created_at,
   updated_at: f.updated_at,
+  progress_history: f.progress_history,
 })
 
 type DetectionTasksProps = {
@@ -382,6 +423,8 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   const [filePage, setFilePage] = useState(1)
   const [filePageSize, setFilePageSize] = useState(50)
   const [filePagination, setFilePagination] = useState<{ total: number, page: number, limit: number } | null>(null)
+  // 历史进度只读弹窗：非 null 时打开，内容来自该文件的 progress_history
+  const [progressHistoryFile, setProgressHistoryFile] = useState<DetectionTaskFile | null>(null)
 
   const queryParams = useMemo(() => ({
     ...appliedFilters,
@@ -779,9 +822,11 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     : 'w-[120px]'
 
   // 当前文件要渲染的多阶段进度条顺序。视频回传 v_ 前缀的阶段名 → 视频
-  // 5 条（音轨脱敏 / 关键帧抽样 / 画面文字识别 / 文字实体检测 / 混流输出）；
-  // 音频回传 decode/vad/asr/detect/mask → 音频 5 条；其余格式 null →
-  // 回退到单条"段落脱敏进度"。
+  // 10 条（音轨 5 条：音轨解码 / 音轨切段 / 音轨转写 / 音轨文字检测 /
+  // 音轨脱敏，视轨 3 条：视轨关键帧抽样 / 视轨画面文字识别 /
+  // 视轨文字实体检测，输出 2 条：解码→画框→重编码 / 音轨混流输出）；音频回传
+  // decode/vad/asr/detect/mask → 音频 5 条；其余格式 null → 回退到单条
+  // "段落脱敏进度"。
   const maskingStageOrder: readonly string[] | null = taskDetail?.current_stage?.startsWith('v_')
     ? VIDEO_STAGE_ORDER
     : (taskDetail?.current_stage && AUDIO_STAGE_ORDER.includes(taskDetail.current_stage))
@@ -1457,7 +1502,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           masker 按批次回调段落进度到 current_chunk_*。
                           视频/音频脱敏回传 current_stage 时一次性渲染全部
                           阶段进度条（已完成→100%，当前→实时 done/total，
-                          未开始→0%）：视频 5 条（v_audio…v_mux），音频 5 条
+                          未开始→0%）：视频 10 条（v_decode…v_remux），音频 5 条
                           （decode…mask）；其余格式回退到单条"段落脱敏进度"。 */}
                       {Number(taskDetail.kind) === TASK_KIND_MASKING && maskingStageOrder
                         ? (
@@ -1585,6 +1630,12 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                 <td className="w-28">
                                   {t('sensitiveDetection.columnError', { ns: 'datasetDocuments' })}
                                 </td>
+                                {/* 历史进度列：仅脱敏任务（kind=4）显示，检测任务不渲染该列 */}
+                                {taskDetail?.kind === TASK_KIND_MASKING && (
+                                  <td className="w-24">
+                                    {t('detectionTasks.fileList.col.progressHistory', { ns: 'dataset' })}
+                                  </td>
+                                )}
                                 <td className="w-16">
                                   {t('list.table.header.action', { ns: 'datasetDocuments' })}
                                 </td>
@@ -1692,6 +1743,25 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                     <td className="w-28 truncate px-3 py-1.5 text-xs text-text-destructive" title={file.error_message ?? ''}>
                                       {file.error_message || '-'}
                                     </td>
+                                    {/* 历史进度：有持久化轨迹时显示"查看"按钮，点击弹出只读文本 */}
+                                    {taskDetail?.kind === TASK_KIND_MASKING && (
+                                      <td className="w-24 px-3 py-1.5 text-xs">
+                                        {file.progress_history && file.progress_history.length > 0
+                                          ? (
+                                              <button
+                                                type="button"
+                                                className="cursor-pointer text-xs text-text-accent hover:underline"
+                                                onClick={(e) => {
+                                                  e.stopPropagation()
+                                                  setProgressHistoryFile(file)
+                                                }}
+                                              >
+                                                {t('detectionTasks.progressHistory.view', { ns: 'dataset' })}
+                                              </button>
+                                            )
+                                          : <span className="text-text-tertiary">-</span>}
+                                      </td>
+                                    )}
                                     <td>
                                       {file.document_id && (
                                         <div className="flex items-center" onClick={e => e.stopPropagation()}>
@@ -1748,6 +1818,32 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
               </>
             )}
       </div>
+
+      {/* 历史进度只读弹窗（脱敏任务文件）：标题 + 多行纯文本 + 关闭 */}
+      <Dialog
+        open={progressHistoryFile !== null}
+        onOpenChange={(open) => {
+          if (!open)
+            setProgressHistoryFile(null)
+        }}
+      >
+        <DialogContent>
+          <DialogTitle className="text-base font-semibold text-text-primary">
+            {t('detectionTasks.progressHistory.title', { ns: 'dataset' })}
+          </DialogTitle>
+          <DialogCloseButton onClick={() => setProgressHistoryFile(null)} />
+          {progressHistoryFile && (
+            <>
+              <div className="mt-1 truncate text-xs text-text-tertiary" title={progressHistoryFile.file_name}>
+                {progressHistoryFile.file_name}
+              </div>
+              <pre className="mt-3 max-h-[50dvh] overflow-y-auto rounded-md bg-background-section-burn p-3 font-mono text-xs leading-5 whitespace-pre-wrap text-text-secondary">
+                {formatProgressHistoryLines(t, progressHistoryFile.progress_history ?? [])}
+              </pre>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

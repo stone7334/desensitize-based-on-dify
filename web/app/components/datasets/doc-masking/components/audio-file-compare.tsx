@@ -779,7 +779,9 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
                   src={audio.url}
                   controls
                   preload="metadata"
-                  className="max-h-[240px] w-full bg-black"
+                  // 高度跟随宽度按原生宽高比缩放（h-auto）：之前用 max-h-[240px]
+                  // 封顶，拉宽面板时高度不涨，画面被 object-contain 居中留出左右黑边。
+                  className="block h-auto w-full bg-black"
                   onTimeUpdate={onTimeUpdate}
                 />
               )

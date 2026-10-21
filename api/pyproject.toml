@@ -54,10 +54,12 @@ dependencies = [
     "python-magic-bin>=0.4.14",
     "mediapipe==1.1.1",
     # Image sensitive-info detection via PP-OCRv6 (docx image masking +
-    # scanned-PDF image-page masking). Pinned to paddlepaddle 3.2.0 because
-    # 3.3.x hits a oneDNN/PIR NotImplementedError on Windows.
+    # scanned-PDF image-page masking). GPU build from Paddle's CUDA 12.6
+    # index, pinned to 3.2.x because 3.3.x hits a oneDNN/PIR
+    # NotImplementedError on Windows. The index is wired up in
+    # tool.uv.index / tool.uv.sources below.
     "paddleocr>=3.7.0",
-    "paddlepaddle>=3.2.0,<3.3.0",
+    "paddlepaddle-gpu>=3.2.0,<3.3.0",
     "funasr>=1.4.16",
     "kaldi-native-fbank>=1.22.3",
 ]
@@ -69,6 +71,14 @@ packages = []
 
 [[tool.uv.index]]
 url = "https://mirrors.aliyun.com/pypi/simple"
+
+# Paddle GPU wheels are only published on Paddle's own CUDA 12.6 index, which
+# answers any package name. It must stay `explicit` — otherwise uv would treat
+# it as a default index and shadow every other dependency during resolution.
+[[tool.uv.index]]
+name = "paddle-gpu"
+url = "https://www.paddlepaddle.org.cn/packages/stable/cu126/"
+explicit = true
 
 [tool.uv.workspace]
 members = ["providers/vdb/*", "providers/trace/*"]
@@ -114,6 +124,7 @@ dify-trace-mlflow = { workspace = true }
 dify-trace-opik = { workspace = true }
 dify-trace-tencent = { workspace = true }
 dify-trace-weave = { workspace = true }
+paddlepaddle-gpu = { index = "paddle-gpu" }
 
 [tool.uv]
 default-groups = ["storage", "tools", "vdb-all", "trace-all"]

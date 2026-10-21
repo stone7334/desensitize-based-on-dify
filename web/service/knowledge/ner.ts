@@ -62,19 +62,16 @@ export type FetchSensitiveRegexRulesResponse = {
   total: number
 }
 
-/**
- * Detect sensitive info in all segments of a document and persist entity
- * coordinates (type + start/end offsets) to the database.
- *
- * The original content is NOT mutated — the frontend renders highlights from
- * coordinate data, so vector indexes remain valid and raw text stays intact.
- */
+/* [2026-10-21 注释] detectAndSave — 前端无任何按钮调用，后端接口 detect-sensitive-save 同步阻塞且不走 Celery，
+   与"检测并保存"按钮（走 Celery run_document_detection_task）功能重叠。暂注释，需要时放开即可。 */
+/*
 export function detectAndSave(datasetId: string, documentId: string): Promise<DetectSaveResponse> {
   return post<DetectSaveResponse>(
     `/datasets/${datasetId}/documents/${documentId}/segments/detect-sensitive-save`,
     { body: {} },
   )
 }
+*/
 
 /**
  * Fetch all sensitive regex rules for management UI.
@@ -822,17 +819,9 @@ export class ModelUnavailableError extends Error {
   }
 }
 
-/**
- * Stream sensitive-entity detection progress via Server-Sent Events.
- *
- * Calls the streaming endpoint and parses each ``data: {json}`` line,
- * invoking ``onProgress`` for every event. Returns the final ``done``
- * payload so the caller can show success/failure toast.
- *
- * Uses native ``fetch`` + ReadableStream (not the system ``post`` helper)
- * because the system helper buffers the whole response body via ``ky``;
- * for SSE we must read chunks as they arrive.
- */
+/* [2026-10-21 注释] detectAndSaveStream — 前端无任何按钮调用，后端接口 detect-sensitive-save-stream
+   为 SSE 流式检测并存库，不走 Celery。"检测并保存"已统一走 Celery，此函数暂注释，需要时放开。 */
+/*
 export async function detectAndSaveStream(
   datasetId: string,
   documentId: string,
@@ -921,6 +910,7 @@ export async function detectAndSaveStream(
     throw new Error('Stream ended without done event')
   return doneEvent
 }
+*/
 
 // ---------------------------------------------------------------------------
 // 预览流式检测（"检测仅浏览"）— 与 detectAndSaveStream 结构一致，但每段

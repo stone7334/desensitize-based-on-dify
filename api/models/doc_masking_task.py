@@ -202,6 +202,14 @@ class DocMaskingTaskFile(TypeBase):
     # drives the preview page's playback highlight and the clickable
     # transcript list. NULL for non-audio files.
     transcript_segments: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    # Per-stage progress trail of THIS file, written once when the file
+    # reaches a terminal state: ``[{stage, processed, total, status}]`` in
+    # execution order (audio: decode…mask, video: v_decode…v_remux, other
+    # formats: a single ``paragraph`` pseudo-stage). ``status`` is
+    # ``completed`` / ``failed`` / ``interrupted``; only the stage that was
+    # running when the file failed/was interrupted carries the non-completed
+    # marker. Cleared back to NULL when a re-run resets the file to PENDING.
+    progress_history: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     error_message: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     masked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)

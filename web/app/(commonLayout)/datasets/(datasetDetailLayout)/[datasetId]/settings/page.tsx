@@ -10,6 +10,7 @@ import ImageDetectionSection from '@/app/components/datasets/settings/form/compo
 import MemprivacyScopeSection from '@/app/components/datasets/settings/form/components/memprivacy-scope-section'
 import SensitiveModelSection from '@/app/components/datasets/settings/form/components/sensitive-model-section'
 import TextMaskStyleSection from '@/app/components/datasets/settings/form/components/text-mask-style-section'
+import VideoDetectionSection from '@/app/components/datasets/settings/form/components/video-detection-section'
 import WordPdfSegmentSection from '@/app/components/datasets/settings/form/components/word-pdf-segment-section'
 import XlsxSegmentSection from '@/app/components/datasets/settings/form/components/xlsx-segment-section'
 
@@ -26,6 +27,7 @@ const Settings = () => {
     { key: 'settings6', label: t('form.wordPdfSegment.tabLabel') },
     { key: 'settings7', label: t('form.faceDetection.tabLabel') },
     { key: 'settings8', label: t('form.audioDetection.tabLabel') },
+    { key: 'settings9', label: t('form.videoDetection.tabLabel') },
   ]
 
   return (
@@ -96,6 +98,11 @@ const Settings = () => {
         {activeTab === 'settings8' && (
           <div className="px-20 pt-4 pb-8">
             <AudioDetectionSection />
+          </div>
+        )}
+        {activeTab === 'settings9' && (
+          <div className="px-20 pt-4 pb-8">
+            <VideoDetectionSection />
           </div>
         )}
       </div>

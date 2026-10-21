@@ -27,6 +27,7 @@ import logging
 import os
 import shutil
 import tempfile
+from typing import TypedDict
 
 from celery import shared_task
 from celery.exceptions import Retry
@@ -46,6 +47,15 @@ from models.doc_masking_task import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _ProgressHistoryEntry(TypedDict):
+    """One stage of a file's ``progress_history`` trail (see the model)."""
+
+    stage: str
+    processed: int
+    total: int
+    status: str  # "completed" | "failed" | "interrupted"
 
 
 def _mark_task_failed_globally(task_id: str, exc: Exception) -> None:
@@ -100,7 +110,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
     if self.request.retries == 0:
         # Reset in-flight / previously-failed / interrupted files back to
         # PENDING so a restart retries everything that has not succeeded
-        # yet; MASKED rows are never re-processed.
+        # yet; MASKED rows are never re-processed.  Their progress_history
+        # is cleared alongside — a re-run writes a fresh trail when the
+        # file reaches its next terminal state.
         db.session.execute(
             DocMaskingTaskFile.__table__.update()
             .where(
@@ -111,7 +123,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     DocMaskingTaskFileStatus.INTERRUPTED,
                 ]),
             )
-            .values(status=DocMaskingTaskFileStatus.PENDING)
+            .values(status=DocMaskingTaskFileStatus.PENDING, progress_history=None)
         )
 
         completed_count = (
@@ -140,8 +152,8 @@ def _run_doc_masking_task_impl(self, task_id: str):
             "current_paragraph_index": 0,
             "current_paragraph_total": 0,
             # Do NOT reset current_stage here — the controller run endpoint may
-            # have pre-seeded it (e.g. "decode" for audio, "v_audio" for video)
-            # so the frontend can render all 5 / 4 stage bars immediately on
+            # have pre-seeded it (e.g. "decode" for audio, "v_decode" for video)
+            # so the frontend can render all 5 / 9 stage bars immediately on
             # the first poll. The real stage_cb in the masker will overwrite
             # it as soon as the pipeline actually starts running.
             "completed_files": completed_count,
@@ -343,7 +355,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
             )
         )
         # Pre-seed the first stage per file type so the frontend renders the
-        # correct 5 / 4 / 1-bar layout immediately after a file switches,
+        # correct 5 / 9 / 1-bar layout immediately after a file switches,
         # before the masker's first real stage_cb fires.
 
         _file_ext = os.path.splitext(task_file.file_name)[1].lower().lstrip(".")
@@ -351,7 +363,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
         if _file_ext in AUDIO_EXTS:
             _file_stage_seed = "decode"
         elif _file_ext in VIDEO_EXTS:
-            _file_stage_seed = "v_audio"
+            _file_stage_seed = "v_decode"
 
         db.session.execute(
             DocMaskingTask.__table__.update()
@@ -370,8 +382,42 @@ def _run_doc_masking_task_impl(self, task_id: str):
         # error is swallowed: progress reporting must never fail masking.
         last_paragraph_pct = -1
 
-        def report_paragraph_progress(processed: int, total: int) -> None:
+        # Per-stage trail for this file's ``progress_history`` column. Both
+        # callbacks below record their last (processed, total) per stage —
+        # stage_cb under its real stage name, the generic paragraph callback
+        # under the ``paragraph`` pseudo-stage. Insertion order = execution
+        # order, so the LAST key is the stage that was running when a
+        # failure/interruption hit. The closures bind it via a default arg
+        # (ruff B023): it is re-assigned on every file-loop iteration.
+        progress_log: dict[str, tuple[int, int]] = {}
+
+        def build_progress_history(
+            terminal: str | None, log: dict[str, tuple[int, int]] = progress_log
+        ) -> list[_ProgressHistoryEntry] | None:
+            """Serialise ``progress_log`` for the file's terminal update.
+
+            ``terminal=None`` → every stage completed (file masked OK, or
+            ``mask_file`` returned but a later save/DB step failed — no
+            stage is at fault then). ``"failed"`` / ``"interrupted"`` → the
+            last-reported stage carries that marker. ``None`` when nothing
+            was ever reported (e.g. the masker raised before its first
+            progress callback).
+            """
+            if not log:
+                return None
+            entries: list[_ProgressHistoryEntry] = [
+                {"stage": stage, "processed": processed, "total": total, "status": "completed"}
+                for stage, (processed, total) in log.items()
+            ]
+            if terminal is not None:
+                entries[-1]["status"] = terminal
+            return entries
+
+        def report_paragraph_progress(
+            processed: int, total: int, log: dict[str, tuple[int, int]] = progress_log
+        ) -> None:
             nonlocal last_paragraph_pct
+            log["paragraph"] = (processed, total)
             try:
                 db.session.execute(
                     DocMaskingTask.__table__.update()
@@ -398,8 +444,11 @@ def _run_doc_masking_task_impl(self, task_id: str):
         # same way as report_paragraph_progress above.
         last_stage_pct = -1
 
-        def report_stage(stage: str, processed: int, total: int) -> None:
+        def report_stage(
+            stage: str, processed: int, total: int, log: dict[str, tuple[int, int]] = progress_log
+        ) -> None:
             nonlocal last_stage_pct
+            log[stage] = (processed, total)
             try:
                 db.session.execute(
                     DocMaskingTask.__table__.update()
@@ -434,6 +483,11 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 return False
 
         output_path = None
+        # Tracks whether mask_file() returned. On failure, a False value
+        # means the last reported stage is the one that failed; a True value
+        # means every stage finished and the save/DB step after the masker
+        # is at fault, so no stage gets the "failed" marker.
+        mask_returned = False
         try:
             build_path, mask_file = _masker_for(task_file.file_name)
             output_path = build_path(task_file.file_path)
@@ -459,9 +513,10 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     **common_kwargs,
                 )
             elif file_ext in VIDEO_EXTS:
-                # Video reports four stages (v_audio / v_frame / v_ocr /
-                # v_mux) through the same stage_cb the audio masker uses, so
-                # the UI can render four per-stage progress bars.
+                # Video reports nine stages (v_decode / v_vad / v_asr /
+                # v_adetect / v_mask / v_frame / v_ocr / v_detect / v_mux)
+                # through the same stage_cb the audio masker uses, so the UI
+                # can render nine per-stage progress bars.
                 masked_obj, stats = mask_file(
                     progress_cb=None,
                     stage_cb=report_stage,
@@ -472,6 +527,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     progress_cb=report_paragraph_progress,
                     **common_kwargs,
                 )
+            mask_returned = True
             # masked_obj is OOXML in memory (python-docx Document for Word,
             # openpyxl Workbook for Excel).  For legacy .doc/.xls sources the
             # on-disk artefact must keep the original binary format, so we
@@ -513,6 +569,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     # Audio masking only: VAD sentence segments for the
                     # playback-highlight preview (NULL for other formats).
                     transcript_segments=stats.get("transcript_segments") or None,
+                    progress_history=build_progress_history(None),
                     error_message=None,
                     masked_at=beijing_now(),
                     completed_at=beijing_now(),
@@ -532,6 +589,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 .values(
                     status=DocMaskingTaskFileStatus.INTERRUPTED,
                     error_message="Task interrupted by user",
+                    progress_history=build_progress_history("interrupted"),
                     completed_at=beijing_now(),
                 )
             )
@@ -573,6 +631,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 .values(
                     status=DocMaskingTaskFileStatus.FAILED,
                     error_message=str(e),
+                    progress_history=build_progress_history(None if mask_returned else "failed"),
                     completed_at=beijing_now(),
                 )
             )

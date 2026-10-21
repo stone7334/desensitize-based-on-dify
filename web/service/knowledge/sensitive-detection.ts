@@ -1,8 +1,5 @@
-import Cookies from 'js-cookie'
-import { API_PREFIX, CSRF_COOKIE_NAME, CSRF_HEADER_NAME } from '@/config'
 // eslint-disable-next-line no-restricted-imports -- consistent with all other knowledge service modules; gradual migration to consoleClient is tracked separately
 import { get } from '../base'
-import { ModelUnavailableError } from './ner'
 
 export type BatchDetectStreamEvent
   = | { event: 'batch_start', total_documents: number, mode: string }
@@ -142,13 +139,9 @@ export async function fetchLocalFileText(
   return res.text()
 }
 
-/**
- * Stream batch sensitive-entity detection for server-local files.
- *
- * Implementation is byte-for-byte aligned with `batchDetectSaveStream`
- * above; only the URL and JSON request body fields differ, so both SSE
- * parsers behave identically for progress/done/batch_done events.
- */
+/* [2026-10-21 注释] batchDetectLocalSaveStream — 前端无任何按钮调用，后端接口 batch-detect-local-stream
+   为 SSE 流式（含上传+索引+检测），不走 Celery。批量检测已统一走 Celery，此函数暂注释，需要时放开。 */
+/*
 export async function batchDetectLocalSaveStream(
   datasetId: string,
   localFilePaths: string[],
@@ -229,14 +222,11 @@ export async function batchDetectLocalSaveStream(
     throw new Error('Stream ended without batch_done event')
   return doneEvent
 }
+*/
 
-/**
- * Stream batch sensitive-entity detection progress via SSE.
- *
- * Reuses the same native fetch + ReadableStream pattern as the single-document
- * detectAndSaveStream in ner.ts, since the ky-based system helper would buffer
- * the entire response body.
- */
+/* [2026-10-21 注释] batchDetectSaveStream — 前端无任何按钮调用，后端接口 batch-detect-sensitive-stream
+   为多文档 SSE 流式检测并存库，不走 Celery。批量检测已统一走 Celery，此函数暂注释，需要时放开。 */
+/*
 export async function batchDetectSaveStream(
   datasetId: string,
   documentIds: string[],
@@ -317,3 +307,4 @@ export async function batchDetectSaveStream(
     throw new Error('Stream ended without batch_done event')
   return doneEvent
 }
+*/

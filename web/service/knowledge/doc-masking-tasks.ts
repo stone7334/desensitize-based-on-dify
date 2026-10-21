@@ -6,6 +6,20 @@ export type DocMaskingTaskStatus = 'pending' | 'running' | 'completed' | 'failed
 // pending → masking → masked / failed (no upload/index stages)
 export type DocMaskingTaskFileStatus = 'pending' | 'masking' | 'masked' | 'failed'
 
+/**
+ * One stage of a file's persisted progress trail. Written once when the
+ * file reaches a terminal state; audio files report decode…mask, video
+ * files v_decode…v_remux, every other format a single ``paragraph``
+ * pseudo-stage. Only the stage that was running when the file failed /
+ * was interrupted carries the non-completed status.
+ */
+export type MaskingProgressHistoryEntry = {
+  stage: string
+  processed: number
+  total: number
+  status: 'completed' | 'failed' | 'interrupted'
+}
+
 export type DocMaskingTaskFile = {
   id: string
   task_id: string
@@ -19,6 +33,7 @@ export type DocMaskingTaskFile = {
   text_entities_count: number
   image_entities_count: number
   images_masked_count: number
+  progress_history?: MaskingProgressHistoryEntry[] | null
   error_message: string | null
   masked_at: string | null
   started_at: string | null

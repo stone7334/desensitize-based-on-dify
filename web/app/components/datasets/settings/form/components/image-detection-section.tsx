@@ -41,6 +41,7 @@ const ImageDetectionSection = () => {
   // ---- Local form state (all edits are local-only until Save is clicked) ----
   const [imageDetectionEnabled, setImageDetectionEnabled] = useState(false)
   const [imageDetectionEngine, setImageDetectionEngine] = useState<'vl' | 'ocr'>('vl')
+  const [ocrDevice, setOcrDevice] = useState<'cpu' | 'gpu'>('cpu')
   const [maskMode, setMaskMode] = useState<'highlight' | 'blackout'>('highlight')
   const [vlOpts, setVlOpts] = useState<VLOptsForm>({ ...DEFAULT_VL_OPTS })
   const [vlPrompt, setVlPrompt] = useState('')
@@ -53,6 +54,7 @@ const ImageDetectionSection = () => {
   const savedRef = useRef<{
     imageDetectionEnabled: boolean
     imageDetectionEngine: 'vl' | 'ocr'
+    ocrDevice: 'cpu' | 'gpu'
     maskMode: 'highlight' | 'blackout'
     vlOpts: VLOptsForm
     vlPrompt: string
@@ -67,9 +69,10 @@ const ImageDetectionSection = () => {
       fetchCodeDictionary('imgdetect').catch(() => null),
       fetchCodeDictionary('imgdetectengine').catch(() => null),
       fetchCodeDictionary('imgmaskmode').catch(() => null),
+      fetchCodeDictionary('ocrdevice').catch(() => null),
       fetchCodeDictionary(VL_OPTS_CODE_TYPE).catch(() => null),
       fetchVlPrompt().catch(() => null),
-    ]).then(([imgdetect, engine, maskmode, vlopts, vlprompt]) => {
+    ]).then(([imgdetect, engine, maskmode, ocrdevice, vlopts, vlprompt]) => {
       const enabled = imgdetect && imgdetect.entries.length > 0
         ? imgdetect.entries[0].code_name === 'true'
         : false
@@ -79,6 +82,10 @@ const ImageDetectionSection = () => {
       const maskVal = maskmode && maskmode.entries.length > 0
         ? (maskmode.entries[0].code_name === 'blackout' ? 'blackout' as const : 'highlight' as const)
         : 'highlight' as const
+      const ocrDeviceVal = ocrdevice && ocrdevice.entries.length > 0
+        && ocrdevice.entries[0].code_name.trim().toLowerCase().startsWith('gpu')
+        ? 'gpu' as const
+        : 'cpu' as const
       let opts: VLOptsForm = { ...DEFAULT_VL_OPTS }
       if (vlopts && vlopts.entries.length > 0) {
         try {
@@ -106,6 +113,7 @@ const ImageDetectionSection = () => {
 
       setImageDetectionEnabled(enabled)
       setImageDetectionEngine(engineVal)
+      setOcrDevice(ocrDeviceVal)
       setMaskMode(maskVal)
       setVlOpts(opts)
       setVlPrompt(prompt)
@@ -115,6 +123,7 @@ const ImageDetectionSection = () => {
       savedRef.current = {
         imageDetectionEnabled: enabled,
         imageDetectionEngine: engineVal,
+        ocrDevice: ocrDeviceVal,
         maskMode: maskVal,
         vlOpts: { ...opts },
         vlPrompt: prompt,
@@ -154,6 +163,18 @@ const ImageDetectionSection = () => {
       )
     }
 
+    if (ocrDevice !== saved.ocrDevice) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: 'ocrdevice',
+          // Backend accepts cpu / gpu / gpu:0 / cuda; store the explicit form.
+          code_name: ocrDevice === 'gpu' ? 'gpu:0' : 'cpu',
+        }).then(() => {
+          saved.ocrDevice = ocrDevice
+        }),
+      )
+    }
+
     if (maskMode !== saved.maskMode) {
       tasks.push(
         savePiIDetectionMode({
@@ -181,7 +202,7 @@ const ImageDetectionSection = () => {
     finally {
       setSavingSettings(false)
     }
-  }, [savingSettings, imageDetectionEnabled, imageDetectionEngine, maskMode, t])
+  }, [savingSettings, imageDetectionEnabled, imageDetectionEngine, ocrDevice, maskMode, t])
 
   // ---- Save Card 2: VL opts (4 params) + VL prompt ----
   const handleSavePrompt = useCallback(async () => {
@@ -301,6 +322,45 @@ const ImageDetectionSection = () => {
                 </span>
               </label>
             </RadioGroup>
+          </div>
+        </div>
+
+        {/* OCR device selector — applies to every OCR call: images, scanned
+            PDFs and video keyframes, not just the 图像检测 engine choice. */}
+        <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.imageDetection.device.title', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="grow">
+            <RadioGroup
+              value={ocrDevice}
+              onValueChange={v => setOcrDevice(v as 'cpu' | 'gpu')}
+              className="flex w-full flex-col gap-y-3"
+            >
+              <label className="flex w-full cursor-pointer flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Radio value="cpu" />
+                  <span className="text-sm">CPU</span>
+                </div>
+                <span className="pl-[22px] text-xs text-text-tertiary">
+                  {t('form.imageDetection.device.cpuDesc', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+              <label className="flex w-full cursor-pointer flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Radio value="gpu" />
+                  <span className="text-sm">GPU</span>
+                </div>
+                <span className="pl-[22px] text-xs text-text-tertiary">
+                  {t('form.imageDetection.device.gpuDesc', { ns: 'datasetSettings' })}
+                </span>
+              </label>
+            </RadioGroup>
+            <div className="mt-1 text-xs text-text-tertiary">
+              {t('form.imageDetection.device.restartHint', { ns: 'datasetSettings' })}
+            </div>
           </div>
         </div>
 

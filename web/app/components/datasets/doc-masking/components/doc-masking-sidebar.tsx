@@ -17,25 +17,41 @@ type SelectedFileInfo = {
 // Non-audio formats leave the stage null and fall back to the generic
 // "段落脱敏进度" single bar.
 //
-// Videos report five stages (v_audio / v_frame / v_ocr / v_detect / v_mux)
-// rendered as five per-stage progress bars.
+// Videos report nine stages (v_decode / v_vad / v_asr / v_adetect / v_mask /
+// v_frame / v_ocr / v_detect / v_paint / v_remux) rendered as ten per-stage progress bars.
 const MASKING_STAGE_LABEL_KEYS: Record<string, string> = {
   decode: 'docMasking.stageDecode',
   vad: 'docMasking.stageVad',
   asr: 'docMasking.stageAsr',
   detect: 'docMasking.stageDetect',
   mask: 'docMasking.stageMask',
-  v_audio: 'docMasking.stageVAudio',
+  v_decode: 'docMasking.stageVDecode',
+  v_vad: 'docMasking.stageVVad',
+  v_asr: 'docMasking.stageVAsr',
+  v_adetect: 'docMasking.stageVADetect',
+  v_mask: 'docMasking.stageVMask',
   v_frame: 'docMasking.stageVFrame',
   v_ocr: 'docMasking.stageVOcr',
   v_detect: 'docMasking.stageVDetect',
-  v_mux: 'docMasking.stageVMux',
+  v_paint: 'docMasking.stageVPaint',
+  v_remux: 'docMasking.stageVRemux',
 }
 
-// Video stages in execution order. The five progress bars are drawn in this
-// order; a stage's fill is 100% for completed stages, the running percentage
-// for the current stage, and 0% for stages not yet started.
-const VIDEO_STAGE_ORDER = ['v_audio', 'v_frame', 'v_ocr', 'v_detect', 'v_mux'] as const
+// Video stages in execution order: the audio branch's own five sub-stages
+// (音轨) followed by the picture branch (画面), paint+re-encode and the
+// final remux. Ten progress bars total.
+const VIDEO_STAGE_ORDER = [
+  'v_decode',
+  'v_vad',
+  'v_asr',
+  'v_adetect',
+  'v_mask',
+  'v_frame',
+  'v_ocr',
+  'v_detect',
+  'v_paint',
+  'v_remux',
+] as const
 
 // Audio stages in execution order — all five bars are drawn simultaneously
 // while an audio file is being masked.
@@ -238,7 +254,7 @@ const DocMaskingSidebar: FC<DocMaskingSidebarProps> = ({
             </div>
           )}
 
-          {/* In-file masking progress (running only). Videos render four
+          {/* In-file masking progress (running only). Videos render nine
               per-stage bars, audio files all five; everything else keeps the
               single paragraph bar. */}
           {isTaskRunning && isVideoStage

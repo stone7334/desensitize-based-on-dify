@@ -198,6 +198,12 @@ class OcrPage:
 logger = logging.getLogger(__name__)
 
 _OCR_ENGINE: Any = None
+# Device string captured on the *caller* thread for the next engine build.
+# The runner thread that actually constructs the engine has no Flask app
+# context, so reading code_dictionary there fails with "Working outside of
+# application context"; the value is primed before dispatch instead.
+# ``None`` means "not primed yet" → CPU.
+_ocr_device_hint: str | None = None
 _ENGINE_LOCK_TOKEN: str | None = None
 # OS thread ident of the thread that constructed the cached engine's native
 # predictors (always the runner thread in practice).  Recorded purely for
@@ -278,6 +284,50 @@ def _run_in_ocr_thread(fn, *args, **kwargs):
 # Engine lifecycle
 # ---------------------------------------------------------------------------
 
+# code_dictionary ``code_type`` for the OCR device (图像检测模型设置 tab).
+# Missing row → "cpu", so existing deployments keep the CPU path and GPU is
+# opt-in. Read when the engine is built; the cached engine keeps the device it
+# was constructed with, so a change needs a worker restart (same contract as
+# the audio tab's device setting).
+_OCR_DEVICE_CODE_TYPE = "ocrdevice"
+
+
+def _load_ocr_device() -> str:
+    """Return the Paddle device string: ``"cpu"`` (default) or ``"gpu:0"``.
+
+    Accepts ``cpu`` / ``gpu`` / ``gpu:0`` / ``cuda`` / ``cuda:0``; anything
+    unrecognised falls back to CPU, which always works with both the CPU and
+    the GPU paddle builds.
+    """
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == _OCR_DEVICE_CODE_TYPE))
+        raw = entry.code_name.strip().lower() if entry is not None else "cpu"
+    except Exception as e:
+        logger.warning(
+            "读取 code_dictionary.ocrdevice 失败，回退 cpu：%s",
+            e,
+        )
+        return "cpu"
+    return "gpu:0" if raw.startswith(("gpu", "cuda")) else "cpu"
+
+
+def _prime_ocr_device() -> None:
+    """Capture ``ocrdevice`` on the caller thread before dispatching to the runner.
+
+    ``db.session`` requires a Flask app context, which only the caller (task /
+    request thread) has — the OCR runner thread does not. Reads the row only
+    while no engine exists, so the per-image cost is a single query per
+    process (and none after a crash-triggered rebuild, which reuses the hint).
+    """
+    global _ocr_device_hint
+    if _OCR_ENGINE is None:
+        _ocr_device_hint = _load_ocr_device()
+
 
 def _get_engine() -> Any:
     """Lazy-load the PaddleOCR engine on first call.
@@ -316,10 +366,13 @@ def _get_engine() -> Any:
             _ocr_runner_ident,
         )
 
+    device = _ocr_device_hint or "cpu"
     try:
         _OCR_ENGINE = _PaddleOCR(
             ocr_version=_OCR_VERSION,
             lang=_OCR_LANG,
+            # "cpu" (default) or "gpu:0" — code_dictionary ``ocrdevice``.
+            device=device,
             # Disable the heavy document-orientation/unwarping preprocessor
             # — sensitive-document images are typically already upright,
             # and PP-OCRv6's textline-orientation model handles small
@@ -337,6 +390,16 @@ def _get_engine() -> Any:
         )
     except Exception as e:
         raise ValueError(f"PaddleOCR 初始化失败（模型路径：{_PADDLE_MODELS_ROOT}）。{e}")
+
+    # Printed once per engine build (i.e. on the first OCR call after the
+    # service starts or after a crash-triggered rebuild — not at process
+    # startup, since the engine is lazy).
+    logger.info(
+        "PP-OCR engine ready: ocr_version=%s lang=%s device=%s",
+        _OCR_VERSION,
+        _OCR_LANG,
+        device,
+    )
 
     _engine_build_ident = build_ident
     return _OCR_ENGINE
@@ -379,6 +442,7 @@ def _recognise(img_bytes: bytes) -> OcrPage:
     Paddle's predictor is thread-affine (see ``_run_in_ocr_thread``), so the
     actual call must run on the thread that owns the engine singleton.
     """
+    _prime_ocr_device()
     return _run_in_ocr_thread(_recognise_impl, img_bytes)
 
 
@@ -1030,6 +1094,7 @@ def warm_up() -> None:
     detection request. Errors are caught and logged so a warm-up failure
     does not break the request that triggered it.
     """
+    _prime_ocr_device()
     try:
         _run_in_ocr_thread(_get_engine)
     except Exception:
