@@ -1,0 +1,184 @@
+'use client'
+import { use, useCallback } from 'react'
+import { useTranslation } from 'react-i18next'
+import HtmlFileCompare from '@/app/components/datasets/doc-masking/components/html-file-compare'
+import MaskingFileCompare from '@/app/components/datasets/doc-masking/components/masking-file-compare'
+import PdfFileCompare from '@/app/components/datasets/doc-masking/components/pdf-file-compare'
+import TxtFileCompare from '@/app/components/datasets/doc-masking/components/txt-file-compare'
+import XlsxFileCompare from '@/app/components/datasets/doc-masking/components/xlsx-file-compare'
+import ImagePreview from '@/app/components/datasets/file-manager/image-preview'
+import MediaPreview from '@/app/components/datasets/file-manager/media-preview'
+import { useRouter, useSearchParams } from '@/next/navigation'
+import { fetchFileManagerPreviewArrayBuffer, fetchFileManagerPreviewText } from '@/service/knowledge/file-manager'
+
+type IProps = {
+  params: Promise<{ datasetId: string }>
+}
+
+const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'bmp', 'webp']
+const AUDIO_EXTS = ['wav', 'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus']
+const VIDEO_EXTS = ['mp4', 'mov', 'm4v', 'webm']
+
+/**
+ * 文档上传管理 file preview. Dispatch by extension, mirroring the doc-masking
+ * preview page: document formats reuse the doc-masking compare renderers in
+ * detectionOnly mode, fed bytes through their optional ``dataLoader`` prop
+ * (fileId-based file-manager preview endpoint instead of the path-based
+ * local-file-download endpoint — same renderers, different fetch). Images /
+ * audio / video use thin dedicated previews because the doc-masking media
+ * compare views have no detectionOnly mode.
+ *
+ * ``key={fileId}`` remounts a renderer when navigating between files, and the
+ * loaders are useCallback-stable so the panels never refetch on re-render.
+ */
+const FileManagerPreviewPage = (props: IProps) => {
+  const { datasetId } = use(props.params)
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const { t } = useTranslation()
+
+  const fileId = searchParams.get('fileId') || ''
+  const name = searchParams.get('name') || ''
+
+  const handleBack = useCallback(() => {
+    router.back()
+  }, [router])
+
+  const arrayBufferLoader = useCallback(
+    (getAbortController?: (controller: AbortController) => void) =>
+      fetchFileManagerPreviewArrayBuffer(datasetId, fileId, getAbortController),
+    [datasetId, fileId],
+  )
+  const textLoader = useCallback(
+    (getAbortController?: (controller: AbortController) => void) =>
+      fetchFileManagerPreviewText(datasetId, fileId, getAbortController),
+    [datasetId, fileId],
+  )
+
+  if (!fileId || !name) {
+    return (
+      <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
+        {t('fileManager.preview.loadFailed', { ns: 'datasetDocuments' })}
+      </div>
+    )
+  }
+
+  const extension = name.split('.').pop()?.toLowerCase() ?? ''
+  if (extension === 'xlsx') {
+    return (
+      <XlsxFileCompare
+        key={fileId}
+        datasetId={datasetId}
+        filePath={name}
+        onBack={handleBack}
+        detectionOnly
+        dataLoader={arrayBufferLoader}
+      />
+    )
+  }
+  if (extension === 'pdf') {
+    return (
+      <PdfFileCompare
+        key={fileId}
+        datasetId={datasetId}
+        filePath={name}
+        onBack={handleBack}
+        detectionOnly
+        dataLoader={arrayBufferLoader}
+        cacheKey={fileId}
+      />
+    )
+  }
+  if (IMAGE_EXTS.includes(extension)) {
+    return (
+      <ImagePreview
+        datasetId={datasetId}
+        fileId={fileId}
+        name={name}
+        onBack={handleBack}
+      />
+    )
+  }
+  if (extension === 'txt' || extension === 'csv') {
+    return (
+      <TxtFileCompare
+        key={fileId}
+        datasetId={datasetId}
+        filePath={name}
+        onBack={handleBack}
+        detectionOnly
+        dataLoader={textLoader}
+        cacheKey={fileId}
+      />
+    )
+  }
+  if (extension === 'html' || extension === 'htm') {
+    return (
+      <HtmlFileCompare
+        key={fileId}
+        datasetId={datasetId}
+        filePath={name}
+        onBack={handleBack}
+        detectionOnly
+        dataLoader={textLoader}
+      />
+    )
+  }
+  if (AUDIO_EXTS.includes(extension)) {
+    return (
+      <MediaPreview
+        kind="audio"
+        datasetId={datasetId}
+        fileId={fileId}
+        name={name}
+        onBack={handleBack}
+      />
+    )
+  }
+  if (VIDEO_EXTS.includes(extension)) {
+    return (
+      <MediaPreview
+        kind="video"
+        datasetId={datasetId}
+        fileId={fileId}
+        name={name}
+        onBack={handleBack}
+      />
+    )
+  }
+  if (extension === 'docx') {
+    return (
+      <MaskingFileCompare
+        key={fileId}
+        datasetId={datasetId}
+        filePath={name}
+        onBack={handleBack}
+        detectionOnly
+        dataLoader={arrayBufferLoader}
+      />
+    )
+  }
+
+  // Direct-URL fallback: the file list only links dispatchable extensions
+  // (PREVIEWABLE_EXTS), so this is reachable only by hand-crafted URLs.
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex shrink-0 items-center gap-3 border-b border-divider-subtle py-2 pr-3 pl-3">
+        <button
+          type="button"
+          onClick={handleBack}
+          className="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border-none bg-transparent px-2 text-sm text-text-secondary hover:bg-state-base-hover"
+        >
+          <span className="i-ri-arrow-left-line size-4" />
+          {t('fileManager.preview.back', { ns: 'datasetDocuments' })}
+        </button>
+        <span className="truncate system-sm-semibold text-text-secondary" title={name}>{name}</span>
+      </div>
+      <div className="flex min-h-0 grow items-center justify-center text-sm text-text-tertiary">
+        {t('fileManager.preview.unsupported', { ns: 'datasetDocuments' })}
+      </div>
+    </div>
+  )
+}
+
+export default FileManagerPreviewPage

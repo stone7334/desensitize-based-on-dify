@@ -1,6 +1,5 @@
 'use client'
 
-import { Button } from '@langgenius/dify-ui/button'
 import { Input } from '@langgenius/dify-ui/input'
 import { Radio } from '@langgenius/dify-ui/radio'
 import { RadioGroup } from '@langgenius/dify-ui/radio-group'
@@ -15,7 +14,9 @@ import {
 } from '@/service/knowledge/ner'
 
 const rowClass = 'flex gap-x-1'
-const cardBase = 'rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur px-4 pt-4 pb-1.5 shadow-xs'
+const labelClass = 'flex w-[200px] shrink-0 flex-col justify-start system-sm-regular text-text-secondary'
+const cardClass = 'mt-2 space-y-4 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs'
+const sectionTitleClass = '-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary'
 
 // code_dictionary keys consumed by internal/audio_mask/masker.py.
 const AUDIO_DETECT_CODE_TYPE = 'audiodetect'
@@ -239,24 +240,17 @@ const AudioDetectionSection = () => {
   }, [saving, audioEnabled, opts, maskMode, maskSound, beepAmplitude, entityMaskPadMs, beepFadeMs, t])
 
   return (
-    <>
-      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
-        <i className="i-ri-music-2-line size-4 shrink-0 text-text-secondary" />
-        {t('form.audioDetection.cardTitle', { ns: 'datasetSettings' })}
+    <div className="space-y-4">
+      {/* A. ASR 转录 + VAD */}
+      <div className={sectionTitleClass}>
+        <i className="i-ri-mic-line size-4 shrink-0 text-text-secondary" />
+        {t('form.audioDetection.cardAsr.title', { ns: 'datasetSettings' })}
       </div>
-      <div className={`mt-2 ${cardBase}`}>
-        {/* Master toggle */}
+      <div className={cardClass}>
         <div className={rowClass}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.audioDetection.title', { ns: 'datasetSettings' })}
-            </div>
-          </div>
+          <div className={labelClass}>{t('form.audioDetection.title', { ns: 'datasetSettings' })}</div>
           <div className="flex grow items-center gap-3">
-            <Switch
-              checked={audioEnabled}
-              onCheckedChange={setAudioEnabled}
-            />
+            <Switch checked={audioEnabled} onCheckedChange={setAudioEnabled} />
             <div className="flex min-w-0 flex-col gap-y-1">
               <span className="text-xs text-text-tertiary">
                 {t('form.audioDetection.desc', { ns: 'datasetSettings' })}
@@ -269,13 +263,8 @@ const AudioDetectionSection = () => {
           </div>
         </div>
 
-        {/* Recognition language */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.audioDetection.languageLabel', { ns: 'datasetSettings' })}
-            </div>
-          </div>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.audioDetection.languageLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <RadioGroup
               value={opts.language}
@@ -297,13 +286,8 @@ const AudioDetectionSection = () => {
           </div>
         </div>
 
-        {/* Inverse text normalisation (spoken numbers → digits) */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.audioDetection.itnLabel', { ns: 'datasetSettings' })}
-            </div>
-          </div>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.audioDetection.itnLabel', { ns: 'datasetSettings' })}</div>
           <div className="flex grow items-center gap-3">
             <Switch
               checked={opts.use_itn}
@@ -316,13 +300,8 @@ const AudioDetectionSection = () => {
           </div>
         </div>
 
-        {/* Compute device */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.audioDetection.deviceLabel', { ns: 'datasetSettings' })}
-            </div>
-          </div>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.audioDetection.deviceLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <RadioGroup
               value={opts.device}
@@ -344,40 +323,39 @@ const AudioDetectionSection = () => {
           </div>
         </div>
 
-        {/* VAD max single segment time */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.audioDetection.vadLabel', { ns: 'datasetSettings' })}
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.audioDetection.vadLabel', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                step="5000"
+                min="5000"
+                max="120000"
+                value={opts.vad_max_single_segment_time}
+                disabled={!audioEnabled}
+                onChange={e => setOpts(o => ({
+                  ...o,
+                  vad_max_single_segment_time: Math.max(5000, Math.min(120000, Number(e.target.value) || 0)),
+                }))}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.audioDetection.vadDesc', { ns: 'datasetSettings' })}
+              </span>
             </div>
-          </div>
-          <div className="flex grow items-center gap-2">
-            <Input
-              type="number"
-              step="5000"
-              min="5000"
-              max="120000"
-              value={opts.vad_max_single_segment_time}
-              disabled={!audioEnabled}
-              onChange={e => setOpts(o => ({
-                ...o,
-                vad_max_single_segment_time: Math.max(5000, Math.min(120000, Number(e.target.value) || 0)),
-              }))}
-              className="h-7 w-28 text-xs"
-            />
-            <span className="text-[11px] text-text-tertiary">
-              {t('form.audioDetection.vadDesc', { ns: 'datasetSettings' })}
-            </span>
           </div>
         </div>
+      </div>
 
-        {/* Silence strategy */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.audioDetection.maskModeLabel', { ns: 'datasetSettings' })}
-            </div>
-          </div>
+      {/* B. 脱敏策略 */}
+      <div className={sectionTitleClass}>
+        <i className="i-ri-shield-user-line size-4 shrink-0 text-text-secondary" />
+        {t('form.audioDetection.cardStrategy.title', { ns: 'datasetSettings' })}
+      </div>
+      <div className={cardClass}>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.audioDetection.maskModeLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <RadioGroup
               value={maskMode}
@@ -406,39 +384,38 @@ const AudioDetectionSection = () => {
           </div>
         </div>
 
-        {/* Entity-span boundary padding (entity mode only) */}
         {maskMode === 'entity' && (
-          <div className={`${rowClass} mt-4`}>
-            <div className="flex w-[180px] shrink-0 flex-col">
-              <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-                {t('form.audioDetection.padMsLabel', { ns: 'datasetSettings' })}
+          <div className={rowClass}>
+            <div className={labelClass}>{t('form.audioDetection.padMsLabel', { ns: 'datasetSettings' })}</div>
+            <div className="grow">
+              <div className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  step="10"
+                  min={ENTITY_MASK_PAD_MIN}
+                  max={ENTITY_MASK_PAD_MAX}
+                  value={entityMaskPadMs}
+                  disabled={!audioEnabled}
+                  onChange={e => setEntityMaskPadMs(Math.max(ENTITY_MASK_PAD_MIN, Math.min(ENTITY_MASK_PAD_MAX, Math.round(Number(e.target.value) || 0))))}
+                  className="h-7 w-28 text-xs"
+                />
+                <span className="text-[11px] text-text-tertiary">
+                  {t('form.audioDetection.padMsDesc', { ns: 'datasetSettings' })}
+                </span>
               </div>
-            </div>
-            <div className="flex grow items-center gap-2">
-              <Input
-                type="number"
-                step="10"
-                min={ENTITY_MASK_PAD_MIN}
-                max={ENTITY_MASK_PAD_MAX}
-                value={entityMaskPadMs}
-                disabled={!audioEnabled}
-                onChange={e => setEntityMaskPadMs(Math.max(ENTITY_MASK_PAD_MIN, Math.min(ENTITY_MASK_PAD_MAX, Math.round(Number(e.target.value) || 0))))}
-                className="h-7 w-28 text-xs"
-              />
-              <span className="text-[11px] text-text-tertiary">
-                {t('form.audioDetection.padMsDesc', { ns: 'datasetSettings' })}
-              </span>
             </div>
           </div>
         )}
+      </div>
 
-        {/* Replacement sound for masked spans */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.audioDetection.maskSoundLabel', { ns: 'datasetSettings' })}
-            </div>
-          </div>
+      {/* C. 替换音 */}
+      <div className={sectionTitleClass}>
+        <i className="i-ri-volume-down-line size-4 shrink-0 text-text-secondary" />
+        {t('form.audioDetection.cardSound.title', { ns: 'datasetSettings' })}
+      </div>
+      <div className={cardClass}>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.audioDetection.maskSoundLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <RadioGroup
               value={maskSound}
@@ -467,68 +444,72 @@ const AudioDetectionSection = () => {
           </div>
         </div>
 
-        {/* Beep volume slider (only when beep is selected) */}
         {maskSound === 'beep' && (
-          <div className={`${rowClass} mt-4`}>
-            <div className="flex w-[180px] shrink-0 flex-col">
-              <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-                {t('form.audioDetection.beepAmpLabel', { ns: 'datasetSettings' })}
+          <div className={rowClass}>
+            <div className={labelClass}>{t('form.audioDetection.beepAmpLabel', { ns: 'datasetSettings' })}</div>
+            <div className="grow">
+              <div className="flex items-center gap-3">
+                <Slider
+                  className="w-48"
+                  min={0.05}
+                  max={1}
+                  step={0.05}
+                  value={beepAmplitude}
+                  disabled={!audioEnabled}
+                  onValueChange={v => setBeepAmplitude(Math.max(0.05, Math.min(1, v)))}
+                  aria-label={t('form.audioDetection.beepAmpLabel', { ns: 'datasetSettings' })}
+                />
+                <span className="min-w-[48px] text-xs text-text-tertiary">
+                  {Math.round(beepAmplitude * 100)}
+                  %
+                </span>
+                <span className="text-xs text-text-tertiary">
+                  {t('form.audioDetection.beepAmpDesc', { ns: 'datasetSettings' })}
+                </span>
               </div>
-            </div>
-            <div className="flex grow items-center gap-3">
-              <Slider
-                className="w-48"
-                min={0.05}
-                max={1}
-                step={0.05}
-                value={beepAmplitude}
-                disabled={!audioEnabled}
-                onValueChange={v => setBeepAmplitude(Math.max(0.05, Math.min(1, v)))}
-                aria-label={t('form.audioDetection.beepAmpLabel', { ns: 'datasetSettings' })}
-              />
-              <span className="min-w-[48px] text-xs text-text-tertiary">
-                {Math.round(beepAmplitude * 100)}
-                %
-              </span>
-              <span className="text-xs text-text-tertiary">
-                {t('form.audioDetection.beepAmpDesc', { ns: 'datasetSettings' })}
-              </span>
             </div>
           </div>
         )}
 
         {maskSound === 'beep' && (
-          <div className={`${rowClass} mt-4`}>
-            <div className="flex w-[180px] shrink-0 flex-col">
-              <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-                {t('form.audioDetection.fadeMsLabel', { ns: 'datasetSettings' })}
+          <div className={rowClass}>
+            <div className={labelClass}>{t('form.audioDetection.fadeMsLabel', { ns: 'datasetSettings' })}</div>
+            <div className="grow">
+              <div className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  step="1"
+                  min={BEEP_FADE_MIN}
+                  max={BEEP_FADE_MAX}
+                  value={beepFadeMs}
+                  disabled={!audioEnabled}
+                  onChange={e => setBeepFadeMs(Math.max(BEEP_FADE_MIN, Math.min(BEEP_FADE_MAX, Math.round(Number(e.target.value) || 0))))}
+                  className="h-7 w-28 text-xs"
+                />
+                <span className="text-[11px] text-text-tertiary">
+                  {t('form.audioDetection.fadeMsDesc', { ns: 'datasetSettings' })}
+                </span>
               </div>
-            </div>
-            <div className="flex grow items-center gap-2">
-              <Input
-                type="number"
-                step="1"
-                min={BEEP_FADE_MIN}
-                max={BEEP_FADE_MAX}
-                value={beepFadeMs}
-                disabled={!audioEnabled}
-                onChange={e => setBeepFadeMs(Math.max(BEEP_FADE_MIN, Math.min(BEEP_FADE_MAX, Math.round(Number(e.target.value) || 0))))}
-                className="h-7 w-28 text-xs"
-              />
-              <span className="text-[11px] text-text-tertiary">
-                {t('form.audioDetection.fadeMsDesc', { ns: 'datasetSettings' })}
-              </span>
             </div>
           </div>
         )}
-
-        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
-          <Button variant="primary" size="small" onClick={handleSave} loading={saving}>
-            {saving ? '保存中...' : '保存'}
-          </Button>
-        </div>
       </div>
-    </>
+
+      {/* 保存 */}
+      <div className="flex items-center gap-3 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
+        <div className="grow text-xs text-text-tertiary">
+          {t('form.audioDetection.saveDesc', { ns: 'datasetSettings' })}
+        </div>
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={saving || savedRef.current === null}
+          className="rounded-md bg-primary-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+        >
+          {saving ? t('form.audioDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.audioDetection.saveBtn', { ns: 'datasetSettings' })}
+        </button>
+      </div>
+    </div>
   )
 }
 

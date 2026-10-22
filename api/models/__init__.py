@@ -122,6 +122,13 @@ from .trigger import (
     TriggerSubscription,
     WorkflowSchedulePlan,
 )
+from .user_upload import (
+    UploadSessionStatus,
+    UserUploadChunk,
+    UserUploadFile,
+    UserUploadFolder,
+    UserUploadSession,
+)
 from .web import PinnedConversation, SavedMessage
 from .workflow import (
     ConversationVariable,
@@ -246,6 +253,11 @@ __all__ = [
     "TriggerOAuthTenantClient",
     "TriggerSubscription",
     "UploadFile",
+    "UploadSessionStatus",
+    "UserUploadChunk",
+    "UserUploadFile",
+    "UserUploadFolder",
+    "UserUploadSession",
     "Whitelist",
     "Workflow",
     "WorkflowAgentBindingType",

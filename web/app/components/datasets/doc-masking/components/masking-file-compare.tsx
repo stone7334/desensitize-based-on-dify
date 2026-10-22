@@ -32,6 +32,12 @@ type MaskingFileCompareProps = {
   /** External entity list for detectionOnly; skips the internal query. */
   entities?: UnifiedEntity[]
   entitiesLoading?: boolean
+  /**
+   * 文档上传管理 (file manager, additive): optional override for fetching the
+   * original file's bytes. Omitted keeps the default
+   * ``fetchLocalDocxArrayBuffer(datasetId, filePath)`` behaviour.
+   */
+  dataLoader?: (getAbortController?: (controller: AbortController) => void) => Promise<ArrayBuffer>
 }
 
 /** Sidebar click target, resolved differently per panel (see DocxPreview). */
@@ -60,6 +66,7 @@ const DocxPreview: FC<{
   path: string
   errorText: string
   mode: 'original' | 'masked'
+  dataLoader?: (getAbortController?: (controller: AbortController) => void) => Promise<ArrayBuffer>
   highlightEntities?: HighlightEntityInput[]
   maskEntities?: MaskEntityInput[]
   imageHighlightEntities?: ImageHighlightInput[]
@@ -71,6 +78,7 @@ const DocxPreview: FC<{
   path,
   errorText,
   mode,
+  dataLoader,
   highlightEntities,
   maskEntities,
   imageHighlightEntities,
@@ -86,6 +94,10 @@ const DocxPreview: FC<{
   const docRendered = renderedPath === path
   // Natural (un-zoomed) content width of the rendered docx, for fit-to-width.
   const naturalWidthRef = useRef(0)
+  // Read the optional fetch override through a ref so its (unstable) identity
+  // never re-triggers the load effect below.
+  const dataLoaderRef = useRef(dataLoader)
+  dataLoaderRef.current = dataLoader
 
   const writeZoom = useCallback((zoom: number) => {
     const wrapper = containerRef.current?.querySelector('.docx-wrapper') as HTMLElement | null
@@ -139,7 +151,9 @@ const DocxPreview: FC<{
       return
     let aborted = false
     let controller: AbortController | null = null
-    fetchLocalDocxArrayBuffer(datasetId, path, (c) => {
+    const fetchBuffer = dataLoaderRef.current
+      ?? ((cb?: (c: AbortController) => void) => fetchLocalDocxArrayBuffer(datasetId, path, cb))
+    fetchBuffer((c) => {
       controller = c
     })
       .then((buffer) => {
@@ -410,6 +424,7 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({
   detectionOnly = false,
   entities: externalEntities,
   entitiesLoading: externalEntitiesLoading = false,
+  dataLoader,
 }) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
@@ -870,6 +885,7 @@ const MaskingFileCompare: FC<MaskingFileCompareProps> = ({
                 path={filePath}
                 errorText={loadErrorText}
                 mode="original"
+                dataLoader={dataLoader}
                 highlightEntities={highlightEntities}
                 imageHighlightEntities={imageHighlightEntities}
                 jumpTarget={jumpTarget}

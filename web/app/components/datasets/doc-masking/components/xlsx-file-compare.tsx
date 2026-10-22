@@ -174,6 +174,8 @@ export type XlsxPreviewHandle = {
 type XlsxUniverPreviewProps = {
   datasetId: string
   path: string
+  /** 文档上传管理 (file manager, additive): optional bytes-fetch override; omitted keeps fetchLocalDocxArrayBuffer. */
+  dataLoader?: (getAbortController?: (controller: AbortController) => void) => Promise<ArrayBuffer>
   rowLimit: number
   errorText: string
   /**
@@ -243,6 +245,7 @@ const readScrollTuple = (workbook: XlsxWorkbookLike): XlsxScrollTuple | null => 
 const XlsxUniverPreview = ({
   datasetId,
   path,
+  dataLoader,
   rowLimit,
   errorText,
   entitiesReady,
@@ -263,6 +266,8 @@ const XlsxUniverPreview = ({
   // Latest-prop refs so the one-time init effect always reads current values.
   const entitiesRef = useRef(entities)
   entitiesRef.current = entities
+  const dataLoaderRef = useRef(dataLoader)
+  dataLoaderRef.current = dataLoader
   const sheetChangeCbRef = useRef(onActiveSheetChange)
   sheetChangeCbRef.current = onActiveSheetChange
   const scrollChangeCbRef = useRef(onScrollChange)
@@ -292,7 +297,9 @@ const XlsxUniverPreview = ({
     readyCbRef.current(false)
     const name = fileNameOf(path)
 
-    fetchLocalDocxArrayBuffer(datasetId, path, (c) => {
+    const fetchBuffer = dataLoaderRef.current
+      ?? ((cb?: (c: AbortController) => void) => fetchLocalDocxArrayBuffer(datasetId, path, cb))
+    fetchBuffer((c) => {
       controller = c
     })
       .then(async (buffer) => {
@@ -714,6 +721,12 @@ type XlsxFileCompareProps = {
   /** External entity list for detectionOnly; skips the internal query. */
   entities?: UnifiedEntity[]
   entitiesLoading?: boolean
+  /**
+   * 文档上传管理 (file manager, additive): optional override for fetching the
+   * original file's bytes. Omitted keeps the default
+   * ``fetchLocalDocxArrayBuffer(datasetId, filePath)`` behaviour.
+   */
+  dataLoader?: (getAbortController?: (controller: AbortController) => void) => Promise<ArrayBuffer>
 }
 
 /** localStorage key for the linked-scrolling toggle (shared with docx compare). */
@@ -726,6 +739,7 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({
   detectionOnly = false,
   entities: externalEntities,
   entitiesLoading: externalEntitiesLoading = false,
+  dataLoader,
 }) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
@@ -1132,6 +1146,7 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({
                     handleRef={setLeftRef}
                     datasetId={datasetId}
                     path={filePath}
+                    dataLoader={dataLoader}
                     rowLimit={rowLimit}
                     errorText={loadErrorText}
                     entitiesReady={entitiesReady}

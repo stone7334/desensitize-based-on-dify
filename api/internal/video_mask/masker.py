@@ -103,6 +103,24 @@ VIDEO_DEDUP_PIXDIFF_CODE_TYPE = "videodeduppixdiff"
 # ``-c:v copy``（现状，秒级、画质无损）；开启且有框时走重编码路径。
 VIDEO_FRAME_MASK_CODE_TYPE = "videoframemask"
 
+# 画面分支的可调参数（「视频模型参数」tab，code_dictionary 每次调用读取）：
+# - ``videomaskpad``：涂抹黑块四周外扩像素（防边缘漏涂）；
+# - ``videoframerefine``：切换边界细化总开关（关掉则退回整秒边界，秒内切换
+#   的错位会复发，但省一次全片轻量解码）；
+# - ``videorefinefps`` / ``videorefinewidth`` / ``videorefinediff``：细化采样
+#   的帧率、缩略图宽度（高按 16:9 推导）、相邻帧平均灰度差阈值；
+# - ``videoframeroundup``：抽帧 ``fps=...:round=up`` 开关（关键帧对齐名义时刻，
+#   是边界细化推定 ``_refine_group_boundaries`` 的前提，默认开）；
+# - ``videominrowratio``：OCR 微小行过滤比例（画面高度的百分比，行高低于该值
+#   的行不送敏感检测）。
+VIDEO_MASK_PAD_CODE_TYPE = "videomaskpad"
+VIDEO_FRAME_REFINE_CODE_TYPE = "videoframerefine"
+VIDEO_REFINE_FPS_CODE_TYPE = "videorefinefps"
+VIDEO_REFINE_WIDTH_CODE_TYPE = "videorefinewidth"
+VIDEO_REFINE_DIFF_CODE_TYPE = "videorefinediff"
+VIDEO_FRAME_ROUNDUP_CODE_TYPE = "videoframeroundup"
+VIDEO_MIN_ROW_RATIO_CODE_TYPE = "videominrowratio"
+
 # 画面文字采样间隔（秒）缺省值。1 s 是「画面文字报告」在 6GB 显存上的推荐值：
 # 更密会线性放大 OCR 次数（视频越长越明显），更疏会明显漏掉短画面。
 # 运行时可调：code_dictionary ``videoframeinterval``，钳位 0.2~10.0。
@@ -143,6 +161,32 @@ VIDEO_DEDUP_ALGORITHM = "dhash"
 # （后续画面涂抹的漏涂防线）。钳位 0~5。运行时可调：``videodeduppixdiff``。
 VIDEO_DEDUP_PIXDIFF = 1.0
 _DEDUP_PIXDIFF_MIN, _DEDUP_PIXDIFF_MAX = 0.0, 5.0
+
+# 画面切换细化采样：抽帧是 1 fps，画面若在「秒内」切换，新布局的 bbox 会从整秒
+# 边界开始套用，切换前那几百毫秒的原画面就被涂上新布局的坐标（黑框偏上/偏左）。
+# 额外做一次低分辨率高频采样（缺省 160 宽灰度、5 fps），用相邻帧平均灰度差定位
+# 真实切换时刻，把稳定画面的区间边界挪过去。OCR 次数不变，只多一次轻量解码。
+# 以下均为缺省值，运行时可调：``videoframerefine``（总开关，缺省开）/
+# ``videorefinefps``（2~10）/ ``videorefinewidth``（80~640，高度按 16:9 推导）/
+# ``videorefinediff``（1.0~30.0）。
+_REFINE_FPS = 5
+_REFINE_WIDTH = 160
+_REFINE_DIFF_THRESHOLD = 6.0
+_REFINE_FPS_MIN, _REFINE_FPS_MAX = 2, 10
+_REFINE_WIDTH_MIN, _REFINE_WIDTH_MAX = 80, 640
+_REFINE_DIFF_MIN, _REFINE_DIFF_MAX = 1.0, 30.0
+
+# 画面 OCR 微小行过滤：行高占画面高度的比例低于该值时，该行不送敏感检测。
+# 这类行多是 Logo/横幅/角标里被切碎的 2~4 个字——例如 854×480 的培训视频，
+# 底部横幅徽标只有 ~14 px（2.9%），PP-OCR 把它读成“申国中”，随后被当成
+# 姓名涂黑一整块。代价：紧贴画面边缘的小字幕姓名可能漏检。
+# 运行时可调：``videominrowratio`` 存百分比整数（0~10），缺省 3。
+_MIN_ROW_HEIGHT_RATIO = 0.03
+_MIN_ROW_RATIO_PCT_MIN, _MIN_ROW_RATIO_PCT_MAX = 0.0, 10.0
+
+# 涂抹矩形四周外扩像素（防边缘漏涂）。运行时可调：``videomaskpad``，0~20。
+_MASK_PAD_PX = 2
+_MASK_PAD_MIN, _MASK_PAD_MAX = 0, 20
 
 # 像素差噪底：单像素灰度差超过该值才算"差异像素"。JPEG 重编码噪声通常在
 # ±8 灰度级以内，取 16 只统计真实内容变化。
@@ -300,6 +344,91 @@ def load_video_frame_mask_enabled() -> bool:
     return raw.strip().lower() not in ("false", "0", "no", "off")
 
 
+def load_video_mask_pad() -> int:
+    """涂抹黑块四周外扩像素（``videomaskpad``），default 2, clamped to 0~20。"""
+    raw = _read_code_name(VIDEO_MASK_PAD_CODE_TYPE)
+    try:
+        value = int(float(raw)) if raw is not None else _MASK_PAD_PX
+    except (TypeError, ValueError):
+        return _MASK_PAD_PX
+    return max(_MASK_PAD_MIN, min(_MASK_PAD_MAX, value))
+
+
+def load_video_frame_refine_enabled() -> bool:
+    """切换边界细化总开关（``videoframerefine``），default True。
+
+    A missing row defaults to **enabled** so existing deployments keep the
+    current behaviour（秒内切换的边界会被细化对齐）until the setting is saved.
+    关闭时跳过低分辨率高频采样，区间退回整秒边界——秒内切换的错位会复发，
+    但省掉一次全片轻量解码。
+    """
+    raw = _read_code_name(VIDEO_FRAME_REFINE_CODE_TYPE)
+    if raw is None:
+        return True
+    return raw.strip().lower() not in ("false", "0", "no", "off")
+
+
+def load_video_refine_fps() -> int:
+    """细化采样帧率（``videorefinefps``），default 5, clamped to 2~10。"""
+    raw = _read_code_name(VIDEO_REFINE_FPS_CODE_TYPE)
+    try:
+        value = int(float(raw)) if raw is not None else _REFINE_FPS
+    except (TypeError, ValueError):
+        return _REFINE_FPS
+    return max(_REFINE_FPS_MIN, min(_REFINE_FPS_MAX, value))
+
+
+def load_video_refine_width() -> int:
+    """细化采样缩略图宽度（``videorefinewidth``），default 160, clamped 80~640。
+
+    高度按 16:9 推导（160 → 90），与缺省值保持同一纵横比。
+    """
+    raw = _read_code_name(VIDEO_REFINE_WIDTH_CODE_TYPE)
+    try:
+        value = int(float(raw)) if raw is not None else _REFINE_WIDTH
+    except (TypeError, ValueError):
+        return _REFINE_WIDTH
+    return max(_REFINE_WIDTH_MIN, min(_REFINE_WIDTH_MAX, value))
+
+
+def load_video_refine_diff_threshold() -> float:
+    """相邻采样帧平均灰度差阈值（``videorefinediff``），default 6.0, 1.0~30.0。"""
+    raw = _read_code_name(VIDEO_REFINE_DIFF_CODE_TYPE)
+    try:
+        value = float(raw) if raw is not None else _REFINE_DIFF_THRESHOLD
+    except (TypeError, ValueError):
+        return _REFINE_DIFF_THRESHOLD
+    return max(_REFINE_DIFF_MIN, min(_REFINE_DIFF_MAX, value))
+
+
+def load_video_frame_roundup_enabled() -> bool:
+    """抽帧 fps 滤镜 ``round=up`` 开关（``videoframeroundup``），default True。
+
+    round=up 让第 n 张关键帧取「名义时间 n 当时或之后」的画面，是
+    ``_refine_group_boundaries`` 边界推定的前提。缺省开；关闭后回落 ffmpeg
+    默认取整（实测会取到该秒偏后的帧），秒级黑框错位会复发。
+    """
+    raw = _read_code_name(VIDEO_FRAME_ROUNDUP_CODE_TYPE)
+    if raw is None:
+        return True
+    return raw.strip().lower() not in ("false", "0", "no", "off")
+
+
+def load_video_min_row_height_ratio() -> float:
+    """OCR 微小行过滤比例（``videominrowratio``）。
+
+    code_dictionary 存百分比数（0~10，缺省 3），返回占比（0.03）；0 表示
+    不过滤。钳位见 ``_MIN_ROW_RATIO_PCT_MIN/_MAX``。
+    """
+    raw = _read_code_name(VIDEO_MIN_ROW_RATIO_CODE_TYPE)
+    try:
+        pct = float(raw) if raw is not None else _MIN_ROW_HEIGHT_RATIO * 100.0
+    except (TypeError, ValueError):
+        return _MIN_ROW_HEIGHT_RATIO
+    pct = max(_MIN_ROW_RATIO_PCT_MIN, min(_MIN_ROW_RATIO_PCT_MAX, pct))
+    return pct / 100.0
+
+
 def _require_ffmpeg() -> str:
     """Return the ffmpeg executable path (音频链路同一前置依赖)."""
     ffmpeg = shutil.which("ffmpeg")
@@ -398,6 +527,36 @@ def _probe_video_dimensions(ffmpeg: str, file_path: str) -> tuple[int, int, floa
     return width, height, fps
 
 
+def _entity_paint_rect(entity: dict) -> tuple[float, float, float, float] | None:
+    """返回一条实体需要涂黑的归一化矩形 ``(x0, y0, x1, y1)``（0-1000）。
+
+    优先用 ``image_char_bboxes``：它是敏感片段本身的逐字框，只覆盖姓名等命中
+    文字；``image_bbox`` 是**整行** OCR 文本框，直接用它涂抹会把同一行里
+    「能力模型」这类无关标签一起涂掉，所以只在逐字框缺失时兜底（fail-closed）。
+    """
+    chars = entity.get("image_char_bboxes")
+    if isinstance(chars, list):
+        rects = [c for c in chars if isinstance(c, (list, tuple)) and len(c) == 4]
+        if rects:
+            return (
+                min(float(r[0]) for r in rects),
+                min(float(r[1]) for r in rects),
+                max(float(r[2]) for r in rects),
+                max(float(r[3]) for r in rects),
+            )
+    bbox = entity.get("image_bbox")
+    if isinstance(bbox, list) and len(bbox) == 4:
+        points = [p for p in bbox if isinstance(p, (list, tuple)) and len(p) == 2]
+        if len(points) == 4:
+            return (
+                min(float(p[0]) for p in points),
+                min(float(p[1]) for p in points),
+                max(float(p[0]) for p in points),
+                max(float(p[1]) for p in points),
+            )
+    return None
+
+
 def _mask_video_frames(
     ffmpeg: str,
     source_path: str,
@@ -409,8 +568,10 @@ def _mask_video_frames(
 ) -> None:
     """逐帧解码 + 按实体框涂黑 + 重编码，产物写 ``output_path``。
 
-    这是画面涂抹的核心函数——检测阶段算出的实体框（归一化四边形）在这里
-    被映射到每帧像素坐标，画成黑块，然后整条视频用 libx264 重编码。
+    这是画面涂抹的核心函数——检测阶段算出的敏感片段在这里被映射到每帧像素
+    坐标，画成黑块，然后整条视频用 libx264 重编码。涂抹范围优先取实体自己的
+    逐字框 ``image_char_bboxes``（只覆盖命中文字），逐字框缺失时才退回整行
+    OCR 框 ``image_bbox``，避免把同一行的无关标签一起涂黑。
 
     参数：
         source_path: 原始视频（任意 ffmpeg 支持容器）
@@ -422,6 +583,12 @@ def _mask_video_frames(
             ``(start_ms, end_ms)`` 为每帧 pts 做区间映射
         stage_cb: 进度回调，stage 固定 ``v_paint``
         should_stop_cb: 中断检查
+
+    实现约束：解码与编码是两个 ffmpeg 子进程，它们之间靠 Python 逐帧搬运
+    像素（decode stdout → 画框 → encode stdin）。这两条 stderr **不能**设成
+    ``subprocess.PIPE``：循环期间没人读它，缓冲区写满后 encode 会阻塞在写
+    stderr、停止消费 stdin，进而把整条流水线锁死且无法超时退出。stderr 一律
+    重定向到临时文件，并把日志压到 ``-loglevel error``，失败时再读尾部报错。
     """
     import json as _json
 
@@ -469,9 +636,14 @@ def _mask_video_frames(
     ]
 
     # decode pipe：ffmpeg → Python（rawvideo RGB）
+    # -nostats -loglevel error：默认每 0.5 秒一条的进度统计会把 stderr 写满，
+    # 见下方 Popen 处关于重定向的说明。
     decode_cmd = [
         ffmpeg,
         "-hide_banner",
+        "-nostats",
+        "-loglevel",
+        "error",
         "-nostdin",
         "-i",
         source_path,
@@ -486,6 +658,9 @@ def _mask_video_frames(
         ffmpeg,
         "-y",
         "-hide_banner",
+        "-nostats",
+        "-loglevel",
+        "error",
         "-nostdin",
         "-f",
         "rawvideo",
@@ -509,10 +684,34 @@ def _mask_video_frames(
         output_path,
     ]
 
-    decode_proc = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    encode_proc = subprocess.Popen(encode_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # stderr 必须落盘而不是接 PIPE：逐帧循环期间没人读 stderr，一旦 ffmpeg
+    # 的 stderr 管道缓冲区写满（管道只有几 KB），encode 就会阻塞在写 stderr、
+    # 不再消费 stdin；Python 的 stdin.write 随之阻塞，decode 的 stdout 管道再
+    # 被填满，三方互等成死锁——循环里没有任何超时能救回来。重定向到临时文件
+    # 后写端永远不会阻塞，失败时再从文件尾部取错误信息。
+    decode_err = tempfile.TemporaryFile()  # noqa: SIM115 — 生命周期需覆盖子进程，关闭在 finally
+    encode_err = tempfile.TemporaryFile()  # noqa: SIM115 — 同上
+    decode_proc = subprocess.Popen(decode_cmd, stdout=subprocess.PIPE, stderr=decode_err)
+    try:
+        encode_proc = subprocess.Popen(
+            encode_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=encode_err
+        )
+    except Exception:
+        # 编码进程没起来时，解码进程会一直挂在管道上，必须直接收掉。
+        decode_proc.kill()
+        decode_err.close()
+        encode_err.close()
+        raise
+
+    # 先上报 0 起点：前端在阶段切换的第一次轮询就能把「解码→画框→重编码」
+    # 这根条切成当前阶段并显示 0/总数。若只在首帧之后才回调（processed=1），
+    # 节流逻辑会继承上一阶段的 100%，中间进度全部被吞掉，UI 只能看到最后一跳。
+    if stage_cb is not None:
+        stage_cb("v_paint", 0, total_frames)
 
     frame_bytes = width * height * 3  # RGB24
+    # 涂抹矩形四周外扩像素（防边缘漏涂），每次任务读一次设置，循环外取值。
+    pad = load_video_mask_pad()
     processed = 0
     try:
         assert decode_proc.stdout is not None
@@ -531,40 +730,27 @@ def _mask_video_frames(
             # 按帧序号算 pts_ms（ffmpeg decode pipe 不带 pts，手动算）
             pts_ms = int(round(processed * 1000.0 / fps))
 
-            # 找这帧落在哪个稳定画面区间 → 取对应的实体框
-            active_bboxes: list[list[list[float]]] = []
+            # 找这帧落在哪个稳定画面区间 → 取对应的敏感片段矩形
+            active_rects: list[tuple[float, float, float, float]] = []
             for start_ms, end_ms, _pic_idx, ents in picture_intervals:
                 if start_ms <= pts_ms < end_ms:
                     for ent in ents:
-                        bbox = ent.get("image_bbox")
-                        if bbox and isinstance(bbox, list) and len(bbox) == 4:
-                            # image_bbox 是 4 点四边形，[0,1000] 归一化
-                            active_bboxes.append(bbox)
+                        rect = _entity_paint_rect(ent)
+                        if rect is not None:
+                            active_rects.append(rect)
                     break
 
             # 转成 numpy 数组，画黑块。
             # np.frombuffer 返回的是只读视图（底层 bytes 不可写），需要涂抹时
             # 先复制一份可写数组；无命中的帧直接透传，省掉每帧一次内存拷贝。
             frame = np.frombuffer(chunk, dtype=np.uint8).reshape((height, width, 3))
-            if active_bboxes:
+            if active_rects:
                 frame = frame.copy()
-            for bbox in active_bboxes:
-                polygon_px: list[tuple[int, int]] = []
-                for p in bbox:
-                    if isinstance(p, (list, tuple)) and len(p) == 2:
-                        px = int(round(float(p[0]) / 1000.0 * width))
-                        py = int(round(float(p[1]) / 1000.0 * height))
-                        polygon_px.append((px, py))
-                if len(polygon_px) < 3:
-                    continue
-                # 外扩 2 像素防边缘漏涂
-                pad = 2
-                xs = [p[0] for p in polygon_px]
-                ys = [p[1] for p in polygon_px]
-                x0 = max(0, min(xs) - pad)
-                y0 = max(0, min(ys) - pad)
-                x1 = min(width, max(xs) + pad + 1)
-                y1 = min(height, max(ys) + pad + 1)
+            for nx0, ny0, nx1, ny1 in active_rects:
+                x0 = max(0, int(round(nx0 / 1000.0 * width)) - pad)
+                y0 = max(0, int(round(ny0 / 1000.0 * height)) - pad)
+                x1 = min(width, int(round(nx1 / 1000.0 * width)) + pad + 1)
+                y1 = min(height, int(round(ny1 / 1000.0 * height)) + pad + 1)
                 if x1 > x0 and y1 > y0:
                     frame[y0:y1, x0:x1] = 0  # 全 0 = 纯黑
 
@@ -581,10 +767,12 @@ def _mask_video_frames(
         encode_proc.wait(timeout=300)
 
         if decode_proc.returncode != 0:
-            err = decode_proc.stderr.read().decode("utf-8", errors="replace") if decode_proc.stderr else ""
+            decode_err.seek(0)
+            err = decode_err.read().decode("utf-8", errors="replace")
             raise MaskingDetectionError(f"视频解码失败：{err[-500:]}")
         if encode_proc.returncode != 0:
-            err = encode_proc.stderr.read().decode("utf-8", errors="replace") if encode_proc.stderr else ""
+            encode_err.seek(0)
+            err = encode_err.read().decode("utf-8", errors="replace")
             raise MaskingDetectionError(f"视频重编码失败：{err[-500:]}")
 
     except Exception:
@@ -598,6 +786,9 @@ def _mask_video_frames(
         except Exception:
             logger.debug("Failed to kill encode process during cleanup", exc_info=True)
         raise
+    finally:
+        decode_err.close()
+        encode_err.close()
 
 
 def _extract_audio_track(ffmpeg: str, file_path: str, tmp_dir: str) -> str | None:
@@ -642,6 +833,115 @@ def _extract_audio_track(ffmpeg: str, file_path: str, tmp_dir: str) -> str | Non
 # ---------------------------------------------------------------------------
 
 
+def _detect_picture_changes(
+    ffmpeg: str,
+    file_path: str,
+    sample_fps: int,
+    sample_width: int,
+    diff_threshold: float,
+) -> list[tuple[int, float]]:
+    """用低分辨率高频采样定位画面的真实切换时刻。
+
+    ``sample_fps`` / ``sample_width`` / ``diff_threshold`` 来自
+    ``videorefinefps`` / ``videorefinewidth`` / ``videorefinediff`` 设置；
+    缩略图高度按 16:9 从宽度推导。返回 ``[(time_ms, diff), ...]``（按时间
+    升序），``diff`` 是相邻采样帧的平均灰度差——同一时间窗里出现多次候选时，
+    用它挑出幅度最大的那次切换。采样或解码失败时返回空列表：边界细化是
+    best-effort，不能让主流程失败。
+    """
+    import numpy as np
+
+    sample_height = max(2, sample_width * 9 // 16)
+    frame_bytes = sample_width * sample_height
+    cmd = [
+        ffmpeg,
+        "-hide_banner",
+        "-nostats",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-i",
+        file_path,
+        "-vf",
+        f"fps={sample_fps},scale={sample_width}:{sample_height},format=gray",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "gray",
+        "-",
+    ]
+    # stderr 同样不能接 PIPE：这里只读 stdout，管道写满会把 ffmpeg 卡死。
+    err_file = tempfile.TemporaryFile()  # noqa: SIM115 — 生命周期需覆盖子进程，关闭在 finally
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err_file)
+    changes: list[tuple[int, float]] = []
+    previous = None
+    try:
+        index = 0
+        while True:
+            chunk = proc.stdout.read(frame_bytes)
+            if not chunk or len(chunk) != frame_bytes:
+                break
+            frame = np.frombuffer(chunk, dtype=np.uint8).astype(np.int16)
+            if previous is not None:
+                diff = float(np.abs(frame - previous).mean())
+                if diff >= diff_threshold:
+                    changes.append((int(round(index * 1000.0 / sample_fps)), diff))
+            previous = frame
+            index += 1
+        proc.wait(timeout=300)
+    except Exception:
+        logger.warning("画面切换细化采样失败，沿用整秒边界：%s", file_path, exc_info=True)
+        try:
+            proc.kill()
+        except Exception:
+            logger.debug("Failed to kill refinement ffmpeg", exc_info=True)
+        return []
+    finally:
+        err_file.close()
+    if proc.returncode != 0:
+        logger.warning("画面切换细化采样返回码 %s，沿用整秒边界：%s", proc.returncode, file_path)
+        return []
+    return changes
+
+
+def _refine_group_boundaries(
+    groups: list[tuple[int, int, int, str]],
+    changes: list[tuple[int, float]],
+    interval_ms: int,
+) -> list[tuple[int, int, int, str]]:
+    """把稳定画面的区间边界对齐到真实切换时刻。
+
+    抽帧用 ``fps=...:round=up`` 保证第 N 张关键帧取的是名义时间 N 的画面，所以
+    它代表「N 之前最后一次画面切换之后」的内容。据此把第 i 段的起点定为
+    ``(上一段起点, 名义起点]`` 内**最后一次**切换：这样切换前的几百毫秒仍归
+    前一段（旧布局 bbox），切换之后的画面才套用新布局的 bbox。
+
+    窗内没有明显切换（相邻帧只是编码噪声差异）时保持名义边界；最后把每段的
+    end 收拢到下一段的 start，保证区间连续、不重叠。
+    """
+    if not changes or len(groups) < 2:
+        return groups
+
+    starts: list[int] = [groups[0][1]]
+    for i in range(1, len(groups)):
+        nominal = groups[i][1]
+        limit = groups[i][2]
+        last_change = None
+        for change_ms, _diff in changes:
+            if starts[-1] < change_ms <= nominal:
+                last_change = change_ms
+        new_start = nominal if last_change is None else last_change
+        # 保证单调、且每段至少 1 ms，避免区间倒挂或空区间。
+        new_start = min(max(new_start, starts[-1] + 1), limit - 1)
+        starts.append(new_start)
+
+    refined: list[tuple[int, int, int, str]] = []
+    for i, (index, _start, end, path) in enumerate(groups):
+        next_start = starts[i + 1] if i + 1 < len(starts) else end
+        refined.append((index, starts[i], max(next_start, starts[i] + 1), path))
+    return refined
+
+
 def _extract_keyframes(
     ffmpeg: str,
     file_path: str,
@@ -674,9 +974,21 @@ def _extract_keyframes(
     collapse poorly); ``phash`` uses dHash + a pixel-diff gate so visually
     identical frames merge despite codec noise. ``dedup_threshold`` /
     ``dedup_pixdiff`` only apply to the phash mode.
+
+    最后会用一次低分辨率高频采样（缺省 5 fps / 160 宽灰度，``videorefinefps``
+    / ``videorefinewidth`` 可调）把每段的起点对齐到真实切换时刻（见
+    ``_refine_group_boundaries``）：1 fps 抽帧只能定位到「秒」，画面在
+    秒内切换时，新布局的 bbox 会提前套到切换前的画面上，表现为黑框偏上/偏左。
+    总开关 ``videoframerefine`` 关闭时跳过这一步。
     """
     frame_pattern = os.path.join(tmp_dir, "frame_%06d.jpg")
+    # round=up（``videoframeroundup``，缺省开）: 第 n 张关键帧取「名义时间
+    # n*interval 当时或之后」的那一帧，保证它代表的是 n*interval 这一刻的
+    # 画面内容（默认 round=near 会取到该秒偏后的帧，与
+    # ``_refine_group_boundaries`` 的边界推定前提不符）。
     vf = f"fps={interval_sec}"
+    if load_video_frame_roundup_enabled():
+        vf += ":round=up"
     if max_width > 0:
         # min(iw,W) = shrink-only (never upscale); the escaped comma keeps the
         # filtergraph from splitting min()'s arguments into two filters.
@@ -729,6 +1041,27 @@ def _extract_keyframes(
         len(groups),
         f" (threshold={dedup_threshold}, pixdiff={dedup_pixdiff}%)" if use_visual else "",
     )
+
+    # 把 1 s 粒度的切入边界细化到真实切换时刻；总开关关闭/失败/无候选时保持原样。
+    if len(groups) > 1 and load_video_frame_refine_enabled():
+        changes = _detect_picture_changes(
+            ffmpeg,
+            file_path,
+            load_video_refine_fps(),
+            load_video_refine_width(),
+            load_video_refine_diff_threshold(),
+        )
+        refined = _refine_group_boundaries(groups, changes, interval_ms)
+        moved = sum(1 for old, new in zip(groups, refined) if old[1] != new[1])
+        if moved:
+            logger.info(
+                "Refined %d/%d picture boundaries (%d detected changes) for %s",
+                moved,
+                len(refined),
+                len(changes),
+                file_path,
+            )
+        groups = refined
     return groups
 
 
@@ -787,6 +1120,25 @@ def _ocr_single_frame(frame_path: str) -> Any | None:
         return None
 
 
+def _row_too_small(line: Any, page: Any, min_ratio: float) -> bool:
+    """行高不足画面高度 ``min_ratio``（0~1 占比）的 OCR 行视为噪声。
+
+    这类行几乎没有可读上下文（典型的就 2~4 个被切碎的字），识别结果不可信：
+    854×480 的源视频里，底部横幅徽标只有 ~14 px，被读成“申国中”后又被判成
+    姓名，整块涂黑。``min_ratio`` 来自 ``videominrowratio``（存百分比，0 表示
+    不过滤）；页面尺寸缺失时不做判断（宁可送检，也不因元数据缺失漏掉整帧
+    文字）。
+    """
+    if min_ratio <= 0:
+        return False
+    quad = getattr(line, "quad", None)
+    image_height = float(getattr(page, "image_height", 0) or 0)
+    if not quad or image_height <= 0:
+        return False
+    ys = [float(point[1]) for point in quad]
+    return (max(ys) - min(ys)) < image_height * min_ratio
+
+
 def _detect_frames_batch(
     frames: list[tuple[int, int, int, str]],
     file_path: str,
@@ -794,7 +1146,7 @@ def _detect_frames_batch(
     tenant_id: str,
     stage_cb: Callable[[str, int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
-) -> list[dict]:
+) -> tuple[list[dict], list[dict]]:
     """画面文字批量检测（OCR 全帧 → 拼接 → 按 batch_max_chars 分批 → MemPrivacy）。
 
     为避免对每个稳定画面各调用一次大模型（N 次推理），先把所有帧的 OCR
@@ -802,6 +1154,15 @@ def _detect_frames_batch(
     调用一次 MemPrivacy——对 60 帧、约 1.2 万字的 1 分钟视频，调用次数
     从 60 降到约 3 次。检出的实体通过子串匹配回填到所在帧和行，附上
     ``frame_start_ms`` / ``image_bbox`` 供前端定位。
+
+    返回 ``(entities, ocr_segments)``：``ocr_segments`` 是每个稳定画面的
+    完整 OCR 文本 ``[{index, start_ms, end_ms, text}]``（不区分是否命中
+    敏感实体），供预览页展示「画面文字」全文。
+
+    两道噪声闸门（只影响送检，不改变 OCR 结果）：
+    ``_row_too_small`` 过滤行高不足画面 3% 的碎片行（Logo/横幅切碎的
+    2~4 个字，会被误判成姓名）；回填实体时按「帧 × 文本 × 类型 × 命中行」
+    去重，消除检测模型对同一段文字重复返回的相同实体。
     """
     from internal.memprivacy.memprivacy_infer import load_memprivacy_scope_context
     from internal.paddle_ocr.ocr_infer import (
@@ -814,11 +1175,14 @@ def _detect_frames_batch(
 
     if not is_ocr_available():
         logger.warning("paddleocr unavailable, skipping 画面文字 report for %s", file_path)
-        return []
+        return [], []
 
     frame_count = len(frames)
     if frame_count == 0:
-        return []
+        return [], []
+
+    # 微小行过滤比例（``videominrowratio``）：每个文件读一次设置。
+    min_row_ratio = load_video_min_row_height_ratio()
 
     # ---- 阶段 v_ocr：逐帧 OCR，收集所有行 --------------------------------
     if stage_cb is not None:
@@ -826,19 +1190,35 @@ def _detect_frames_batch(
     # rows: (frame_index, frame_start_ms, frame_end_ms, OcrLine)
     rows: list[tuple[int, int, int, Any]] = []
     ocr_pages: dict[int, Any] = {}
+    # 每个稳定画面的完整 OCR 文本，供预览页「画面文字」标签展示。
+    ocr_segments: list[dict] = []
     for done, (index, start_ms, end_ms, frame_path) in enumerate(frames, start=1):
         if should_stop_cb is not None and should_stop_cb():
             raise MaskingInterruptedError("Task interrupted during 画面 OCR")
         page = _ocr_single_frame(frame_path)
         if page is not None:
             ocr_pages[index] = page
+            lines = [line.text for line in page.lines if line.text]
+            if lines:
+                ocr_segments.append(
+                    {
+                        "index": index,
+                        "start_ms": start_ms,
+                        "end_ms": end_ms,
+                        "text": "\n".join(lines),
+                    }
+                )
             for line in page.lines:
+                # 微小行只跳过「送检」，仍保留在上面的 ocr_segments 全文里：
+                # 「画面文字」标签展示的是原始识别结果，不因送检过滤而删字。
+                if _row_too_small(line, page, min_row_ratio):
+                    continue
                 rows.append((index, start_ms, end_ms, line))
         if stage_cb is not None:
             stage_cb("v_ocr", done, frame_count)
 
     if not rows:
-        return []
+        return [], ocr_segments
 
     # ---- 阶段 v_detect：拼接全文 → 分批 → MemPrivacy ---------------------
     global_text = "\n".join(line.text for _, _, _, line in rows)
@@ -866,10 +1246,17 @@ def _detect_frames_batch(
 
     # ---- 实体回填帧：子串匹配所在行，计算 bbox ---------------------------
     out: list[dict] = []
+    # 检测模型会为同一段文字返回多个完全相同的实体对象（全局文本里同一行
+    # 出现几次就返回几次），它们在「同一帧 × 同一行」上算出同一个 bbox：
+    # 报告里因此出现 4 条一模一样的姓名。按 (帧, 文本, 类型, 命中的行对象)
+    # 去重——同一帧里真正出现在不同行的同名文字仍会各自保留（各自的 bbox
+    # 都要涂黑）。
+    emitted: set[tuple[int, str, str, int]] = set()
     for ent in batch_entities:
         ent_text = ent.get("entity_text", "")
         if not ent_text:
             continue
+        ent_type = ent.get("entity_type", "")
         matched_frames: set[int] = set()
         for frame_index, start_ms, end_ms, line in rows:
             if _find_entity_in_row(ent_text, line.text) is None:
@@ -878,6 +1265,10 @@ def _detect_frames_batch(
                 # 同一实体在同一帧多行出现时只取第一条，避免重复。
                 continue
             matched_frames.add(frame_index)
+            dedup_key = (frame_index, ent_text, ent_type, id(line))
+            if dedup_key in emitted:
+                continue
+            emitted.add(dedup_key)
             page = ocr_pages.get(frame_index)
             bbox: list | None = None
             char_bboxes: list | None = None
@@ -914,7 +1305,7 @@ def _detect_frames_batch(
                     "frame_end_ms": end_ms,
                 }
             )
-    return out
+    return out, ocr_segments
 
 
 # ---------------------------------------------------------------------------
@@ -993,11 +1384,9 @@ class VideoMaskedOutput:
         try:
             ffmpeg = _require_ffmpeg()
 
-            # 判断是否走涂抹路径：开关开 且 至少有一条带 bbox 的实体
-            has_usable_bbox = any(
-                isinstance(ent.get("image_bbox"), list) and len(ent["image_bbox"]) == 4
-                for ent in self._frame_entities
-            )
+            # 判断是否走涂抹路径：开关开 且 至少有一条能算出涂抹矩形的实体
+            # （逐字框优先，整行框兜底，与 _mask_video_frames 的取框逻辑一致）。
+            has_usable_bbox = any(_entity_paint_rect(ent) is not None for ent in self._frame_entities)
             mask_video = self._frame_mask_enabled and has_usable_bbox
             logger.info(
                 "Video save path for %s: frame_mask_enabled=%s, has_bbox=%s → %s",
@@ -1241,8 +1630,10 @@ def mask_video_file(
 
         # ---- 3. 画面文字检测（OCR 全帧 + 批量 MemPrivacy，报告不抹除）--------
         frame_total = len(frames)
-        frame_entities = (
-            _detect_frames_batch(
+        frame_entities: list[dict] = []
+        frame_ocr_segments: list[dict] = []
+        if frame_detect_enabled:
+            frame_entities, frame_ocr_segments = _detect_frames_batch(
                 frames,
                 file_path,
                 mode=mode,
@@ -1250,9 +1641,6 @@ def mask_video_file(
                 stage_cb=stage_cb,
                 should_stop_cb=should_stop_cb,
             )
-            if frame_detect_enabled
-            else []
-        )
 
         logger.info(
             "Masked video %s (audio_segments=%d, text_entities=%d, pictures=%d, frame_entities=%d)",
@@ -1277,6 +1665,9 @@ def mask_video_file(
             "text_entities": audio_stats.get("text_entities") or [],
             "image_entities": frame_entities,
             "transcript_segments": audio_stats.get("transcript_segments") or [],
+            # 画面文字的完整 OCR 全文（每个稳定画面一条），预览页「画面文字」
+            # 标签使用；未命中敏感实体的画面同样保留。
+            "frame_ocr_segments": frame_ocr_segments,
         }
         return VideoMaskedOutput(
             file_path,

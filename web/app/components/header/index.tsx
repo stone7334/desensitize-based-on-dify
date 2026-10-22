@@ -14,6 +14,7 @@ import AccountDropdown from './account-dropdown'
 import AppNav from './app-nav'
 import DatasetDashboardNav from './dataset-dashboard-nav'
 import DatasetNav from './dataset-nav'
+import DocumentManageNav from './document-manage-nav'
 import EnvNav from './env-nav'
 import ExploreNav from './explore-nav'
 import FileMaskingNav from './file-masking-nav'
@@ -91,6 +92,7 @@ const Header = () => {
           {canShowMenu('tools') && <ToolsNav className={navClassName} />}
           {canShowMenu('dataset_dashboard') && <DatasetDashboardNav className={navClassName} />}
           {canShowMenu('datasets') && <DatasetNav />}
+          {canShowMenu('document_manage') && <DocumentManageNav className={navClassName} />}
           {canShowMenu('upload_detection') && <UploadDetectionNav className={navClassName} />}
           {canShowMenu('offline_detection') && <OfflineDetectionNav className={navClassName} />}
           {canShowMenu('file_masking') && <FileMaskingNav className={navClassName} />}
@@ -111,6 +113,7 @@ const Header = () => {
         {canShowMenu('tools') && <ToolsNav className={navClassName} />}
         {canShowMenu('dataset_dashboard') && <DatasetDashboardNav className={navClassName} />}
         {canShowMenu('datasets') && <DatasetNav />}
+        {canShowMenu('document_manage') && <DocumentManageNav className={navClassName} />}
         {canShowMenu('upload_detection') && <UploadDetectionNav className={navClassName} />}
         {canShowMenu('offline_detection') && <OfflineDetectionNav className={navClassName} />}
         {canShowMenu('file_masking') && <FileMaskingNav className={navClassName} />}

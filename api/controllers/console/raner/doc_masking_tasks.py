@@ -903,6 +903,9 @@ class DocMaskingTaskFileEntitiesApi(Resource):
         # Audio masking only: VAD sentence segments for playback highlight
         # (empty list for non-audio files / pre-migration rows).
         transcript_segments = row.transcript_segments if isinstance(row.transcript_segments, list) else []
+        # Video masking only: complete OCR text of every stable picture
+        # (empty list for non-video files / pre-migration rows).
+        frame_ocr_segments = row.frame_ocr_segments if isinstance(row.frame_ocr_segments, list) else []
         return {
             "file_id": row.id,
             "task_id": row.task_id,
@@ -912,7 +915,9 @@ class DocMaskingTaskFileEntitiesApi(Resource):
             "image_entities": image_entities,
             "text_entities_count": len(text_entities),
             "image_entities_count": len(image_entities),
+            "images_masked_count": row.images_masked_count or 0,
             "transcript_segments": transcript_segments,
+            "frame_ocr_segments": frame_ocr_segments,
         }, 200
 
 

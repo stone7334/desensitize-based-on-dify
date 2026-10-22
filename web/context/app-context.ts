@@ -58,7 +58,9 @@ export const CONSOLE_MENU_KEYS = [
   'apps',
   'dataset_dashboard',
   'datasets',
+  'document_manage',
   'upload_detection',
+  'local_doc_detection',
   'file_masking',
   'tools',
   'plugins',
@@ -76,7 +78,7 @@ export const getBuiltinMenusByRole = (role: ICurrentWorkspace['role']): string[]
   if (role === 'editor')
     return CONSOLE_MENU_KEYS.filter(key => key !== 'members')
   if (role === 'dataset_operator')
-    return ['dataset_dashboard', 'datasets', 'upload_detection', 'file_masking', 'plugins']
+    return ['dataset_dashboard', 'datasets', 'document_manage', 'upload_detection', 'local_doc_detection', 'file_masking', 'plugins']
   // normal
   return CONSOLE_MENU_KEYS.filter(key => !['datasets', 'members'].includes(key))
 }

@@ -1,6 +1,5 @@
 'use client'
 
-import { Button } from '@langgenius/dify-ui/button'
 import { Input } from '@langgenius/dify-ui/input'
 import { Radio } from '@langgenius/dify-ui/radio'
 import { RadioGroup } from '@langgenius/dify-ui/radio-group'
@@ -14,7 +13,9 @@ import {
 } from '@/service/knowledge/ner'
 
 const rowClass = 'flex gap-x-1'
-const cardBase = 'rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur px-4 pt-4 pb-1.5 shadow-xs'
+const labelClass = 'flex w-[200px] shrink-0 flex-col justify-start system-sm-regular text-text-secondary'
+const cardClass = 'mt-2 space-y-4 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs'
+const sectionTitleClass = '-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary'
 
 // code_dictionary keys consumed by internal/video_mask/masker.py.
 const VIDEO_FRAME_DETECT_CODE_TYPE = 'videoframedetect'
@@ -26,6 +27,13 @@ const VIDEO_DEDUP_THRESHOLD_CODE_TYPE = 'videodedupthreshold'
 // videodedupalgorithm 首版固定 dHash（后端白名单只认它），不在界面上保存。
 const VIDEO_DEDUP_PIXDIFF_CODE_TYPE = 'videodeduppixdiff'
 const VIDEO_FRAME_MASK_CODE_TYPE = 'videoframemask'
+const VIDEO_MASK_PAD_CODE_TYPE = 'videomaskpad'
+const VIDEO_FRAME_REFINE_CODE_TYPE = 'videoframerefine'
+const VIDEO_REFINE_FPS_CODE_TYPE = 'videorefinefps'
+const VIDEO_REFINE_WIDTH_CODE_TYPE = 'videorefinewidth'
+const VIDEO_REFINE_DIFF_CODE_TYPE = 'videorefinediff'
+const VIDEO_FRAME_ROUNDUP_CODE_TYPE = 'videoframeroundup'
+const VIDEO_MIN_ROW_RATIO_CODE_TYPE = 'videominrowratio'
 
 const DEFAULT_FRAME_MASK = false
 
@@ -46,6 +54,21 @@ const DEDUP_THRESHOLD_MAX = 10
 const DEFAULT_DEDUP_PIXDIFF = 1.0
 const DEDUP_PIXDIFF_MIN = 0
 const DEDUP_PIXDIFF_MAX = 5
+const DEFAULT_MASK_PAD = 2
+const MASK_PAD_MIN = 0
+const MASK_PAD_MAX = 20
+const DEFAULT_REFINE_FPS = 5
+const REFINE_FPS_MIN = 2
+const REFINE_FPS_MAX = 10
+const DEFAULT_REFINE_WIDTH = 160
+const REFINE_WIDTH_MIN = 80
+const REFINE_WIDTH_MAX = 640
+const DEFAULT_REFINE_DIFF = 6
+const REFINE_DIFF_MIN = 1
+const REFINE_DIFF_MAX = 30
+const DEFAULT_MIN_ROW_RATIO = 3
+const MIN_ROW_RATIO_MIN = 0
+const MIN_ROW_RATIO_MAX = 10
 
 const parseNumber = (raw: string | null | undefined, fallback: number, min: number, max: number): number => {
   const n = Number(raw)
@@ -72,6 +95,13 @@ const VideoDetectionSection = () => {
   const [dedupThreshold, setDedupThreshold] = useState<number>(DEFAULT_DEDUP_THRESHOLD)
   const [dedupPixdiff, setDedupPixdiff] = useState<number>(DEFAULT_DEDUP_PIXDIFF)
   const [frameMask, setFrameMask] = useState<boolean>(DEFAULT_FRAME_MASK)
+  const [maskPad, setMaskPad] = useState<number>(DEFAULT_MASK_PAD)
+  const [refineEnabled, setRefineEnabled] = useState(true)
+  const [refineFps, setRefineFps] = useState<number>(DEFAULT_REFINE_FPS)
+  const [refineWidth, setRefineWidth] = useState<number>(DEFAULT_REFINE_WIDTH)
+  const [refineDiff, setRefineDiff] = useState<number>(DEFAULT_REFINE_DIFF)
+  const [frameRoundup, setFrameRoundup] = useState(true)
+  const [minRowRatio, setMinRowRatio] = useState<number>(DEFAULT_MIN_ROW_RATIO)
   const savedRef = useRef<{
     enabled: boolean
     interval: number
@@ -81,6 +111,13 @@ const VideoDetectionSection = () => {
     dedupThreshold: number
     dedupPixdiff: number
     frameMask: boolean
+    maskPad: number
+    refineEnabled: boolean
+    refineFps: number
+    refineWidth: number
+    refineDiff: number
+    frameRoundup: boolean
+    minRowRatio: number
   } | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -94,7 +131,14 @@ const VideoDetectionSection = () => {
       fetchCodeDictionary(VIDEO_DEDUP_THRESHOLD_CODE_TYPE).catch(() => null),
       fetchCodeDictionary(VIDEO_DEDUP_PIXDIFF_CODE_TYPE).catch(() => null),
       fetchCodeDictionary(VIDEO_FRAME_MASK_CODE_TYPE).catch(() => null),
-    ]).then(([detectEntry, intervalEntry, maxKeyframesEntry, maxWidthEntry, dedupEntry, dedupThresholdEntry, dedupPixdiffEntry, frameMaskEntry]) => {
+      fetchCodeDictionary(VIDEO_MASK_PAD_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_FRAME_REFINE_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_REFINE_FPS_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_REFINE_WIDTH_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_REFINE_DIFF_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_FRAME_ROUNDUP_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(VIDEO_MIN_ROW_RATIO_CODE_TYPE).catch(() => null),
+    ]).then(([detectEntry, intervalEntry, maxKeyframesEntry, maxWidthEntry, dedupEntry, dedupThresholdEntry, dedupPixdiffEntry, frameMaskEntry, maskPadEntry, refineEntry, refineFpsEntry, refineWidthEntry, refineDiffEntry, roundupEntry, minRowRatioEntry]) => {
       // Missing row defaults to enabled, mirroring the backend loader.
       const enabled = detectEntry && detectEntry.entries.length > 0
         ? detectEntry.entries[0]?.code_name !== 'false'
@@ -109,18 +153,37 @@ const VideoDetectionSection = () => {
       const nextDedupMode: DedupMode = dedupEntry?.entries[0]?.code_name === 'phash' ? 'phash' : DEFAULT_DEDUP_MODE
       const nextDedupThreshold = Math.round(parseNumber(dedupThresholdEntry?.entries[0]?.code_name, DEFAULT_DEDUP_THRESHOLD, DEDUP_THRESHOLD_MIN, DEDUP_THRESHOLD_MAX))
       const nextDedupPixdiff = parseNumber(dedupPixdiffEntry?.entries[0]?.code_name, DEFAULT_DEDUP_PIXDIFF, DEDUP_PIXDIFF_MIN, DEDUP_PIXDIFF_MAX)
+      // Missing row defaults to false，mirroring the backend loader.
+      const nextFrameMask = frameMaskEntry && frameMaskEntry.entries.length > 0
+        ? frameMaskEntry.entries[0]?.code_name !== 'false'
+        : DEFAULT_FRAME_MASK
+      const nextMaskPad = Math.round(parseNumber(maskPadEntry?.entries[0]?.code_name, DEFAULT_MASK_PAD, MASK_PAD_MIN, MASK_PAD_MAX))
+      // Missing row defaults to true，mirroring the backend loader.
+      const nextRefineEnabled = refineEntry && refineEntry.entries.length > 0
+        ? refineEntry.entries[0]?.code_name !== 'false'
+        : true
+      const nextRefineFps = Math.round(parseNumber(refineFpsEntry?.entries[0]?.code_name, DEFAULT_REFINE_FPS, REFINE_FPS_MIN, REFINE_FPS_MAX))
+      const nextRefineWidth = Math.round(parseNumber(refineWidthEntry?.entries[0]?.code_name, DEFAULT_REFINE_WIDTH, REFINE_WIDTH_MIN, REFINE_WIDTH_MAX))
+      const nextRefineDiff = parseNumber(refineDiffEntry?.entries[0]?.code_name, DEFAULT_REFINE_DIFF, REFINE_DIFF_MIN, REFINE_DIFF_MAX)
+      const nextFrameRoundup = roundupEntry && roundupEntry.entries.length > 0
+        ? roundupEntry.entries[0]?.code_name !== 'false'
+        : true
+      const nextMinRowRatio = Math.round(parseNumber(minRowRatioEntry?.entries[0]?.code_name, DEFAULT_MIN_ROW_RATIO, MIN_ROW_RATIO_MIN, MIN_ROW_RATIO_MAX))
       setFrameDetectEnabled(enabled)
       setFrameInterval(nextInterval)
       setMaxKeyframes(nextMaxKeyframes)
       setFrameMaxWidth(nextMaxWidth)
       setDedupMode(nextDedupMode)
-      // Missing row defaults to false，mirroring the backend loader.
-      const nextFrameMask = frameMaskEntry && frameMaskEntry.entries.length > 0
-        ? frameMaskEntry.entries[0]?.code_name !== 'false'
-        : DEFAULT_FRAME_MASK
       setDedupThreshold(nextDedupThreshold)
       setDedupPixdiff(nextDedupPixdiff)
       setFrameMask(nextFrameMask)
+      setMaskPad(nextMaskPad)
+      setRefineEnabled(nextRefineEnabled)
+      setRefineFps(nextRefineFps)
+      setRefineWidth(nextRefineWidth)
+      setRefineDiff(nextRefineDiff)
+      setFrameRoundup(nextFrameRoundup)
+      setMinRowRatio(nextMinRowRatio)
       savedRef.current = {
         enabled,
         interval: nextInterval,
@@ -130,6 +193,13 @@ const VideoDetectionSection = () => {
         dedupThreshold: nextDedupThreshold,
         dedupPixdiff: nextDedupPixdiff,
         frameMask: nextFrameMask,
+        maskPad: nextMaskPad,
+        refineEnabled: nextRefineEnabled,
+        refineFps: nextRefineFps,
+        refineWidth: nextRefineWidth,
+        refineDiff: nextRefineDiff,
+        frameRoundup: nextFrameRoundup,
+        minRowRatio: nextMinRowRatio,
       }
     })
   }, [])
@@ -229,6 +299,83 @@ const VideoDetectionSection = () => {
       )
     }
 
+    if (maskPad !== saved.maskPad) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_MASK_PAD_CODE_TYPE,
+          code_name: String(maskPad),
+        }).then(() => {
+          saved.maskPad = maskPad
+        }),
+      )
+    }
+
+    if (refineEnabled !== saved.refineEnabled) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_FRAME_REFINE_CODE_TYPE,
+          code_name: refineEnabled ? 'true' : 'false',
+        }).then(() => {
+          saved.refineEnabled = refineEnabled
+        }),
+      )
+    }
+
+    if (refineFps !== saved.refineFps) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_REFINE_FPS_CODE_TYPE,
+          code_name: String(refineFps),
+        }).then(() => {
+          saved.refineFps = refineFps
+        }),
+      )
+    }
+
+    if (refineWidth !== saved.refineWidth) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_REFINE_WIDTH_CODE_TYPE,
+          code_name: String(refineWidth),
+        }).then(() => {
+          saved.refineWidth = refineWidth
+        }),
+      )
+    }
+
+    if (refineDiff !== saved.refineDiff) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_REFINE_DIFF_CODE_TYPE,
+          code_name: String(refineDiff),
+        }).then(() => {
+          saved.refineDiff = refineDiff
+        }),
+      )
+    }
+
+    if (frameRoundup !== saved.frameRoundup) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_FRAME_ROUNDUP_CODE_TYPE,
+          code_name: frameRoundup ? 'true' : 'false',
+        }).then(() => {
+          saved.frameRoundup = frameRoundup
+        }),
+      )
+    }
+
+    if (minRowRatio !== saved.minRowRatio) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_MIN_ROW_RATIO_CODE_TYPE,
+          code_name: String(minRowRatio),
+        }).then(() => {
+          saved.minRowRatio = minRowRatio
+        }),
+      )
+    }
+
     if (tasks.length === 0) {
       toast.success(t('form.videoDetection.saveSuccess', { ns: 'datasetSettings' }))
       return
@@ -245,115 +392,115 @@ const VideoDetectionSection = () => {
     finally {
       setSaving(false)
     }
-  }, [saving, frameDetectEnabled, frameInterval, maxKeyframes, frameMaxWidth, dedupMode, dedupThreshold, dedupPixdiff, frameMask, t])
+  }, [saving, frameDetectEnabled, frameInterval, maxKeyframes, frameMaxWidth, dedupMode, dedupThreshold, dedupPixdiff, frameMask, maskPad, refineEnabled, refineFps, refineWidth, refineDiff, frameRoundup, minRowRatio, t])
 
   return (
-    <>
-      <div className="-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+    <div className="space-y-4">
+      {/* A. 基础采样 */}
+      <div className={sectionTitleClass}>
         <i className="i-ri-film-line size-4 shrink-0 text-text-secondary" />
-        {t('form.videoDetection.cardTitle', { ns: 'datasetSettings' })}
+        {t('form.videoDetection.cardBasic.title', { ns: 'datasetSettings' })}
       </div>
-      <div className={`mt-2 ${cardBase}`}>
-        {/* Frame detection master toggle */}
+      <div className={cardClass}>
         <div className={rowClass}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.videoDetection.title', { ns: 'datasetSettings' })}
-            </div>
-          </div>
+          <div className={labelClass}>{t('form.videoDetection.title', { ns: 'datasetSettings' })}</div>
           <div className="flex grow items-center gap-3">
-            <Switch
-              checked={frameDetectEnabled}
-              onCheckedChange={setFrameDetectEnabled}
-            />
+            <Switch checked={frameDetectEnabled} onCheckedChange={setFrameDetectEnabled} />
             <span className="text-xs text-text-tertiary">
               {t('form.videoDetection.desc', { ns: 'datasetSettings' })}
             </span>
           </div>
         </div>
 
-        {/* Frame sampling interval */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.videoDetection.intervalLabel', { ns: 'datasetSettings' })}
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.intervalLabel', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                step="0.1"
+                min={FRAME_INTERVAL_MIN}
+                max={FRAME_INTERVAL_MAX}
+                value={frameInterval}
+                disabled={!frameDetectEnabled}
+                onChange={e => setFrameInterval(Math.max(FRAME_INTERVAL_MIN, Math.min(FRAME_INTERVAL_MAX, Number(e.target.value) || DEFAULT_FRAME_INTERVAL)))}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.videoDetection.intervalDesc', { ns: 'datasetSettings' })}
+              </span>
             </div>
-          </div>
-          <div className="flex grow items-center gap-2">
-            <Input
-              type="number"
-              step="0.1"
-              min={FRAME_INTERVAL_MIN}
-              max={FRAME_INTERVAL_MAX}
-              value={frameInterval}
-              disabled={!frameDetectEnabled}
-              onChange={e => setFrameInterval(Math.max(FRAME_INTERVAL_MIN, Math.min(FRAME_INTERVAL_MAX, Number(e.target.value) || DEFAULT_FRAME_INTERVAL)))}
-              className="h-7 w-28 text-xs"
-            />
-            <span className="text-[11px] text-text-tertiary">
-              {t('form.videoDetection.intervalDesc', { ns: 'datasetSettings' })}
-            </span>
           </div>
         </div>
 
-        {/* Max keyframes cap */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.videoDetection.maxKeyframesLabel', { ns: 'datasetSettings' })}
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.maxKeyframesLabel', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                step="100"
+                min={MAX_KEYFRAMES_MIN}
+                max={MAX_KEYFRAMES_MAX}
+                value={maxKeyframes}
+                disabled={!frameDetectEnabled}
+                onChange={e => setMaxKeyframes(Math.max(MAX_KEYFRAMES_MIN, Math.min(MAX_KEYFRAMES_MAX, Math.round(Number(e.target.value) || 0))))}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.videoDetection.maxKeyframesDesc', { ns: 'datasetSettings' })}
+              </span>
             </div>
-          </div>
-          <div className="flex grow items-center gap-2">
-            <Input
-              type="number"
-              step="100"
-              min={MAX_KEYFRAMES_MIN}
-              max={MAX_KEYFRAMES_MAX}
-              value={maxKeyframes}
-              disabled={!frameDetectEnabled}
-              onChange={e => setMaxKeyframes(Math.max(MAX_KEYFRAMES_MIN, Math.min(MAX_KEYFRAMES_MAX, Math.round(Number(e.target.value) || 0))))}
-              className="h-7 w-28 text-xs"
-            />
-            <span className="text-[11px] text-text-tertiary">
-              {t('form.videoDetection.maxKeyframesDesc', { ns: 'datasetSettings' })}
-            </span>
           </div>
         </div>
 
-        {/* Frame max width (downscale) */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.videoDetection.maxWidthLabel', { ns: 'datasetSettings' })}
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.maxWidthLabel', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                step="10"
+                min={0}
+                max={FRAME_MAX_WIDTH_MAX}
+                value={frameMaxWidth}
+                disabled={!frameDetectEnabled}
+                onChange={(e) => {
+                  const raw = Math.round(Number(e.target.value) || 0)
+                  setFrameMaxWidth(raw <= 0 ? 0 : Math.max(FRAME_MAX_WIDTH_MIN, Math.min(FRAME_MAX_WIDTH_MAX, raw)))
+                }}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.videoDetection.maxWidthDesc', { ns: 'datasetSettings' })}
+              </span>
             </div>
-          </div>
-          <div className="flex grow items-center gap-2">
-            <Input
-              type="number"
-              step="10"
-              min={0}
-              max={FRAME_MAX_WIDTH_MAX}
-              value={frameMaxWidth}
-              disabled={!frameDetectEnabled}
-              onChange={(e) => {
-                const raw = Math.round(Number(e.target.value) || 0)
-                setFrameMaxWidth(raw <= 0 ? 0 : Math.max(FRAME_MAX_WIDTH_MIN, Math.min(FRAME_MAX_WIDTH_MAX, raw)))
-              }}
-              className="h-7 w-28 text-xs"
-            />
-            <span className="text-[11px] text-text-tertiary">
-              {t('form.videoDetection.maxWidthDesc', { ns: 'datasetSettings' })}
-            </span>
           </div>
         </div>
 
-        {/* 画面去重规则（互斥单选） */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.videoDetection.dedupTitle', { ns: 'datasetSettings' })}
-            </div>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.roundupLabel', { ns: 'datasetSettings' })}</div>
+          <div className="flex grow items-center gap-2">
+            <Switch
+              checked={frameRoundup}
+              onCheckedChange={setFrameRoundup}
+              disabled={!frameDetectEnabled}
+            />
+            <span className="text-[11px] text-text-tertiary">
+              {t('form.videoDetection.roundupDesc', { ns: 'datasetSettings' })}
+            </span>
           </div>
+        </div>
+      </div>
+
+      {/* B. 去重规则 */}
+      <div className={sectionTitleClass}>
+        <i className="i-ri-filter-line size-4 shrink-0 text-text-secondary" />
+        {t('form.videoDetection.cardDedup.title', { ns: 'datasetSettings' })}
+      </div>
+      <div className={cardClass}>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.dedupTitle', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <RadioGroup
               value={dedupMode}
@@ -382,85 +529,166 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        {/* 感知哈希去重的三个子参数（仅选中时显示） */}
         {dedupMode === 'phash' && (
           <>
-            {/* 相似度阈值 */}
-            <div className={`${rowClass} mt-4`}>
-              <div className="flex w-[180px] shrink-0 flex-col">
-                <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-                  {t('form.videoDetection.dedupThresholdLabel', { ns: 'datasetSettings' })}
+            <div className={rowClass}>
+              <div className={labelClass}>{t('form.videoDetection.dedupThresholdLabel', { ns: 'datasetSettings' })}</div>
+              <div className="grow">
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    step="1"
+                    min={DEDUP_THRESHOLD_MIN}
+                    max={DEDUP_THRESHOLD_MAX}
+                    value={dedupThreshold}
+                    disabled={!frameDetectEnabled}
+                    onChange={e => setDedupThreshold(Math.max(DEDUP_THRESHOLD_MIN, Math.min(DEDUP_THRESHOLD_MAX, Math.round(Number(e.target.value) || 0))))}
+                    className="h-7 w-28 text-xs"
+                  />
+                  <span className="text-[11px] text-text-tertiary">
+                    {t('form.videoDetection.dedupThresholdDesc', { ns: 'datasetSettings' })}
+                  </span>
                 </div>
-              </div>
-              <div className="flex grow items-center gap-2">
-                <Input
-                  type="number"
-                  step="1"
-                  min={DEDUP_THRESHOLD_MIN}
-                  max={DEDUP_THRESHOLD_MAX}
-                  value={dedupThreshold}
-                  disabled={!frameDetectEnabled}
-                  onChange={e => setDedupThreshold(Math.max(DEDUP_THRESHOLD_MIN, Math.min(DEDUP_THRESHOLD_MAX, Math.round(Number(e.target.value) || 0))))}
-                  className="h-7 w-28 text-xs"
-                />
-                <span className="text-[11px] text-text-tertiary">
-                  {t('form.videoDetection.dedupThresholdDesc', { ns: 'datasetSettings' })}
-                </span>
               </div>
             </div>
 
-            {/* 哈希算法（首版仅 dHash，只读展示） */}
-            <div className={`${rowClass} mt-4`}>
-              <div className="flex w-[180px] shrink-0 flex-col">
-                <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-                  {t('form.videoDetection.dedupAlgorithmLabel', { ns: 'datasetSettings' })}
+            <div className={rowClass}>
+              <div className={labelClass}>{t('form.videoDetection.dedupPixdiffLabel', { ns: 'datasetSettings' })}</div>
+              <div className="grow">
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    step="0.1"
+                    min={DEDUP_PIXDIFF_MIN}
+                    max={DEDUP_PIXDIFF_MAX}
+                    value={dedupPixdiff}
+                    disabled={!frameDetectEnabled}
+                    onChange={e => setDedupPixdiff(Math.max(DEDUP_PIXDIFF_MIN, Math.min(DEDUP_PIXDIFF_MAX, Number(e.target.value) || 0)))}
+                    className="h-7 w-28 text-xs"
+                  />
+                  <span className="text-[11px] text-text-tertiary">
+                    {t('form.videoDetection.dedupPixdiffDesc', { ns: 'datasetSettings' })}
+                  </span>
                 </div>
-              </div>
-              <div className="flex grow items-center gap-2">
-                <Input
-                  value="dHash"
-                  disabled
-                  className="h-7 w-28 text-xs"
-                />
-                <span className="text-[11px] text-text-tertiary">
-                  {t('form.videoDetection.dedupAlgorithmDesc', { ns: 'datasetSettings' })}
-                </span>
-              </div>
-            </div>
-
-            {/* 像素差阈值（双重判据恒开启） */}
-            <div className={`${rowClass} mt-4`}>
-              <div className="flex w-[180px] shrink-0 flex-col">
-                <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-                  {t('form.videoDetection.dedupPixdiffLabel', { ns: 'datasetSettings' })}
-                </div>
-              </div>
-              <div className="flex grow items-center gap-2">
-                <Input
-                  type="number"
-                  step="0.1"
-                  min={DEDUP_PIXDIFF_MIN}
-                  max={DEDUP_PIXDIFF_MAX}
-                  value={dedupPixdiff}
-                  disabled={!frameDetectEnabled}
-                  onChange={e => setDedupPixdiff(Math.max(DEDUP_PIXDIFF_MIN, Math.min(DEDUP_PIXDIFF_MAX, Number(e.target.value) || 0)))}
-                  className="h-7 w-28 text-xs"
-                />
-                <span className="text-[11px] text-text-tertiary">
-                  {t('form.videoDetection.dedupPixdiffDesc', { ns: 'datasetSettings' })}
-                </span>
               </div>
             </div>
           </>
         )}
+      </div>
 
-        {/* 画面涂抹开关 */}
-        <div className={`${rowClass} mt-4`}>
-          <div className="flex w-[180px] shrink-0 flex-col">
-            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
-              {t('form.videoDetection.frameMaskLabel', { ns: 'datasetSettings' })}
+      {/* C. 切换边界细化 */}
+      <div className={sectionTitleClass}>
+        <i className="i-ri-scissors-cut-line size-4 shrink-0 text-text-secondary" />
+        {t('form.videoDetection.cardRefine.title', { ns: 'datasetSettings' })}
+      </div>
+      <div className={cardClass}>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.refineLabel', { ns: 'datasetSettings' })}</div>
+          <div className="flex grow items-center gap-2">
+            <Switch
+              checked={refineEnabled}
+              onCheckedChange={setRefineEnabled}
+              disabled={!frameDetectEnabled}
+            />
+            <span className="text-[11px] text-text-tertiary">
+              {t('form.videoDetection.refineDesc', { ns: 'datasetSettings' })}
+            </span>
+          </div>
+        </div>
+
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.refineFpsLabel', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                step="1"
+                min={REFINE_FPS_MIN}
+                max={REFINE_FPS_MAX}
+                value={refineFps}
+                disabled={!frameDetectEnabled || !refineEnabled}
+                onChange={e => setRefineFps(Math.max(REFINE_FPS_MIN, Math.min(REFINE_FPS_MAX, Math.round(Number(e.target.value) || 0))))}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.videoDetection.refineFpsDesc', { ns: 'datasetSettings' })}
+              </span>
             </div>
           </div>
+        </div>
+
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.refineWidthLabel', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                step="10"
+                min={REFINE_WIDTH_MIN}
+                max={REFINE_WIDTH_MAX}
+                value={refineWidth}
+                disabled={!frameDetectEnabled || !refineEnabled}
+                onChange={e => setRefineWidth(Math.max(REFINE_WIDTH_MIN, Math.min(REFINE_WIDTH_MAX, Math.round(Number(e.target.value) || 0))))}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.videoDetection.refineWidthDesc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.refineDiffLabel', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                step="0.5"
+                min={REFINE_DIFF_MIN}
+                max={REFINE_DIFF_MAX}
+                value={refineDiff}
+                disabled={!frameDetectEnabled || !refineEnabled}
+                onChange={e => setRefineDiff(Math.max(REFINE_DIFF_MIN, Math.min(REFINE_DIFF_MAX, Number(e.target.value) || 0)))}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.videoDetection.refineDiffDesc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* D. OCR + 涂抹 */}
+      <div className={sectionTitleClass}>
+        <i className="i-ri-paint-line size-4 shrink-0 text-text-secondary" />
+        {t('form.videoDetection.cardMask.title', { ns: 'datasetSettings' })}
+      </div>
+      <div className={cardClass}>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.minRowRatioLabel', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                step="1"
+                min={MIN_ROW_RATIO_MIN}
+                max={MIN_ROW_RATIO_MAX}
+                value={minRowRatio}
+                disabled={!frameDetectEnabled}
+                onChange={e => setMinRowRatio(Math.max(MIN_ROW_RATIO_MIN, Math.min(MIN_ROW_RATIO_MAX, Math.round(Number(e.target.value) || 0))))}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.videoDetection.minRowRatioDesc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.frameMaskLabel', { ns: 'datasetSettings' })}</div>
           <div className="flex grow items-center gap-2">
             <Switch
               checked={frameMask}
@@ -473,13 +701,43 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
-          <Button variant="primary" size="small" onClick={handleSave} loading={saving}>
-            {saving ? '保存中...' : '保存'}
-          </Button>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.maskPadLabel', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                step="1"
+                min={MASK_PAD_MIN}
+                max={MASK_PAD_MAX}
+                value={maskPad}
+                disabled={!frameDetectEnabled}
+                onChange={e => setMaskPad(Math.max(MASK_PAD_MIN, Math.min(MASK_PAD_MAX, Math.round(Number(e.target.value) || 0))))}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.videoDetection.maskPadDesc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
-    </>
+
+      {/* 保存按钮 */}
+      <div className="flex items-center gap-3 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
+        <div className="grow text-xs text-text-tertiary">
+          {t('form.videoDetection.saveDesc', { ns: 'datasetSettings' })}
+        </div>
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={saving || savedRef.current === null}
+          className="rounded-md bg-primary-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+        >
+          {saving ? t('form.videoDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.videoDetection.saveBtn', { ns: 'datasetSettings' })}
+        </button>
+      </div>
+    </div>
   )
 }
 

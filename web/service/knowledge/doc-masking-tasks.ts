@@ -242,6 +242,19 @@ export type TranscriptSegment = {
   text: string
 }
 
+/**
+ * Complete OCR text of one stable picture (video masking only).
+ * ``start_ms`` / ``end_ms`` are the picture's timeline range; ``text`` is
+ * every OCR line of that picture joined with newlines — saved regardless of
+ * whether the picture hit a sensitive entity.
+ */
+export type FrameOcrSegment = {
+  index: number
+  start_ms: number
+  end_ms: number
+  text: string
+}
+
 export type MaskedTextEntity = {
   kind: 'text'
   entity_text: string
@@ -300,8 +313,12 @@ export type MaskedTaskFileEntitiesResponse = {
   image_entities: MaskedImageEntity[]
   text_entities_count: number
   image_entities_count: number
+  /** Video only: how many picture entities were actually painted (0 when 画面涂抹 off). */
+  images_masked_count?: number
   /** Audio masking only: VAD sentence segments (empty for other formats). */
   transcript_segments?: TranscriptSegment[]
+  /** Video masking only: complete OCR text of every stable picture. */
+  frame_ocr_segments?: FrameOcrSegment[]
 }
 
 export function getMaskedTaskFileEntities(

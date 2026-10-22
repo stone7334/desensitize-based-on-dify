@@ -29,6 +29,14 @@ type PdfFileCompareProps = {
   /** External entity list for detectionOnly; skips the internal query. */
   entities?: UnifiedEntity[]
   entitiesLoading?: boolean
+  /**
+   * 文档上传管理 (file manager, additive): optional override for fetching the
+   * original file's bytes. Omitted keeps the default
+   * ``fetchLocalDocxArrayBuffer(datasetId, filePath)`` behaviour.
+   */
+  dataLoader?: (getAbortController?: (controller: AbortController) => void) => Promise<ArrayBuffer>
+  /** Extra react-query cache-key segment — pass a stable file id so same-name files never share cached bytes. */
+  cacheKey?: string
 }
 
 /** Normalised 0–1000 bbox extents (flat AABB or four-point polygon). */
@@ -749,6 +757,8 @@ const PdfPreview: FC<{
   path: string
   errorText: string
   mode: 'original' | 'masked'
+  dataLoader?: (getAbortController?: (controller: AbortController) => void) => Promise<ArrayBuffer>
+  cacheKey?: string
   entities?: UnifiedEntity[]
   jumpUid?: string | null
   jumpNonce: number
@@ -762,6 +772,8 @@ const PdfPreview: FC<{
   path,
   errorText,
   mode,
+  dataLoader,
+  cacheKey,
   entities,
   jumpUid,
   jumpNonce,
@@ -773,10 +785,17 @@ const PdfPreview: FC<{
 }) => {
   const rootRef = useRef<HTMLDivElement>(null)
   const scrollToRef = useRef<((highlight: IHighlight) => void) | null>(null)
+  // Read the optional fetch override through a ref: react-query keys cannot
+  // hold function identities, and the loader is stable for a mounted panel.
+  const dataLoaderRef = useRef(dataLoader)
+  dataLoaderRef.current = dataLoader
 
+  // dataLoader is constant for a mounted panel (callers remount via key) and
+  // cacheKey carries the cache distinction, so it must not enter the queryKey.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   const { data: buffer, error } = useQuery({
-    queryKey: ['local-pdf-bytes', datasetId, path],
-    queryFn: () => fetchLocalDocxArrayBuffer(datasetId, path),
+    queryKey: ['local-pdf-bytes', datasetId, path, cacheKey],
+    queryFn: () => (dataLoaderRef.current ? dataLoaderRef.current() : fetchLocalDocxArrayBuffer(datasetId, path)),
     enabled: !!path,
     staleTime: 5 * 60 * 1000,
   })
@@ -1021,6 +1040,8 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({
   detectionOnly = false,
   entities: externalEntities,
   entitiesLoading: externalEntitiesLoading = false,
+  dataLoader,
+  cacheKey,
 }) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
@@ -1494,6 +1515,8 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({
                 path={filePath}
                 errorText={loadErrorText}
                 mode="original"
+                dataLoader={dataLoader}
+                cacheKey={cacheKey}
                 entities={entities}
                 jumpUid={jumpUid}
                 jumpNonce={jumpNonce}

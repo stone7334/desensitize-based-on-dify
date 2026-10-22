@@ -17,6 +17,8 @@ import {
   RiFileTextLine,
   RiFocus2Fill,
   RiFocus2Line,
+  RiFolderUploadFill,
+  RiFolderUploadLine,
   RiGitBranchFill,
   RiGitBranchLine,
   RiScales3Fill,
@@ -84,7 +86,7 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
     if (v?.type === 'workflow-canvas-maximize')
       setHideHeader(v.payload)
   })
-  const { isCurrentWorkspaceDatasetOperator } = useAppContext()
+  const { isCurrentWorkspaceDatasetOperator, accessibleMenus } = useAppContext()
 
   const media = useBreakpoints()
   const isMobile = media === MediaType.mobile
@@ -195,7 +197,15 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
         disabled: false,
       })
       // Insert after "概览首页" (dashboard) so the overview stays first.
+      // 文档上传管理 goes in front of 文档上传检测 per product spec.
       baseNavigation.splice(1, 0, {
+        name: t('datasetMenus.documentUploadManage', { ns: 'common' }),
+        href: `/datasets/${datasetId}/fileManager`,
+        icon: RiFolderUploadLine,
+        selectedIcon: RiFolderUploadFill,
+        disabled: isButtonDisabledWithPipeline,
+      })
+      baseNavigation.splice(2, 0, {
         name: t('datasetMenus.documentUploadCheck', { ns: 'common' }),
         href: `/datasets/${datasetId}/documents`,
         icon: RiFileTextLine,
@@ -204,8 +214,12 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
       })
     }
 
-    return baseNavigation
-  }, [t, datasetId, isButtonDisabledWithPipeline, datasetRes?.provider])
+    // 文档上传检测（批量任务）跟随「菜单分配」中 local_doc_detection 权限显隐
+    return baseNavigation.filter(item => (
+      item.href !== `/datasets/${datasetId}/sensitiveDetection`
+      || accessibleMenus.includes('local_doc_detection')
+    ))
+  }, [t, datasetId, isButtonDisabledWithPipeline, datasetRes?.provider, accessibleMenus])
 
   useDocumentTitle(datasetRes?.name || t('menus.datasets', { ns: 'common' }))
 

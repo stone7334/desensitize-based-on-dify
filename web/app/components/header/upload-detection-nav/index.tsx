@@ -16,6 +16,7 @@ import {
 } from '@remixicon/react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useAppContext } from '@/context/app-context'
 import { useParams, useRouter, useSelectedLayoutSegments } from '@/next/navigation'
 import { useDatasetDetail } from '@/service/knowledge/use-dataset'
 
@@ -28,6 +29,7 @@ const UploadDetectionNav = ({
 }: UploadDetectionNavProps) => {
   const { t } = useTranslation()
   const router = useRouter()
+  const { accessibleMenus } = useAppContext()
   const { datasetId } = useParams()
   const segments = useSelectedLayoutSegments()
   const { data: currentDataset } = useDatasetDetail(datasetId as string)
@@ -93,14 +95,18 @@ const UploadDetectionNav = ({
             </DropdownMenuItem>
           )
         }
-        <DropdownMenuItem
-          className="h-9 gap-2 px-3 py-[6px] font-normal text-text-secondary"
-          disabled={isButtonDisabledWithPipeline}
-          onClick={() => router.push(`/datasets/${datasetId}/sensitiveDetection`)}
-        >
-          <RiShieldKeyholeLine className="size-4 shrink-0 text-text-secondary" />
-          {t('datasetMenus.localDocDetection', { ns: 'common' })}
-        </DropdownMenuItem>
+        {
+          accessibleMenus.includes('local_doc_detection') && (
+            <DropdownMenuItem
+              className="h-9 gap-2 px-3 py-[6px] font-normal text-text-secondary"
+              disabled={isButtonDisabledWithPipeline}
+              onClick={() => router.push(`/datasets/${datasetId}/sensitiveDetection`)}
+            >
+              <RiShieldKeyholeLine className="size-4 shrink-0 text-text-secondary" />
+              {t('datasetMenus.localDocDetection', { ns: 'common' })}
+            </DropdownMenuItem>
+          )
+        }
       </DropdownMenuContent>
     </DropdownMenu>
   )

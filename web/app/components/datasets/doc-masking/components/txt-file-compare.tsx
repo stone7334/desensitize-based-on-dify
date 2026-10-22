@@ -28,6 +28,14 @@ type TxtFileCompareProps = {
   /** External entity list for detectionOnly; skips the internal query. */
   entities?: UnifiedEntity[]
   entitiesLoading?: boolean
+  /**
+   * 文档上传管理 (file manager, additive): optional override for fetching the
+   * original file's text. Omitted keeps the default
+   * ``fetchLocalFileText(datasetId, filePath)`` behaviour.
+   */
+  dataLoader?: (getAbortController?: (controller: AbortController) => void) => Promise<string>
+  /** Extra react-query cache-key segment — pass a stable file id so same-name files never share cached text. */
+  cacheKey?: string
 }
 
 /** Sidebar click target. TXT only has text entities (one per line span). */
@@ -178,6 +186,8 @@ const TxtPreview: FC<{
   datasetId: string
   path: string
   errorText: string
+  dataLoader?: (getAbortController?: (controller: AbortController) => void) => Promise<string>
+  cacheKey?: string
   tokensByLine: Map<number, LineToken[]>
   jumpTarget: JumpTarget | null
   jumpNonce: number
@@ -186,14 +196,24 @@ const TxtPreview: FC<{
   datasetId,
   path,
   errorText,
+  dataLoader,
+  cacheKey,
   tokensByLine,
   jumpTarget,
   jumpNonce,
   scrollRef,
 }) => {
+  // Read the optional fetch override through a ref: react-query keys cannot
+  // hold function identities, and the loader is stable for a mounted panel.
+  const dataLoaderRef = useRef(dataLoader)
+  dataLoaderRef.current = dataLoader
+
+  // dataLoader is constant for a mounted panel (callers remount via key) and
+  // cacheKey carries the cache distinction, so it must not enter the queryKey.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   const { data: text, isLoading, isError } = useQuery({
-    queryKey: ['local-file-text', datasetId, path],
-    queryFn: () => fetchLocalFileText(datasetId, path),
+    queryKey: ['local-file-text', datasetId, path, cacheKey],
+    queryFn: () => (dataLoaderRef.current ? dataLoaderRef.current() : fetchLocalFileText(datasetId, path)),
     enabled: !!path,
     staleTime: 30_000,
   })
@@ -388,6 +408,8 @@ const TxtFileCompare: FC<TxtFileCompareProps> = ({
   detectionOnly = false,
   entities: externalEntities,
   entitiesLoading: externalEntitiesLoading = false,
+  dataLoader,
+  cacheKey,
 }) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
@@ -785,6 +807,8 @@ const TxtFileCompare: FC<TxtFileCompareProps> = ({
                 datasetId={datasetId}
                 path={filePath}
                 errorText={loadErrorText}
+                dataLoader={dataLoader}
+                cacheKey={cacheKey}
                 tokensByLine={tokensByLineOriginal}
                 jumpTarget={jumpTarget}
                 jumpNonce={jumpNonce}

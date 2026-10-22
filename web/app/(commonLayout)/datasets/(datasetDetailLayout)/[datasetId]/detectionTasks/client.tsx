@@ -1445,7 +1445,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                             {t('sensitiveDetection.progressFile', { ns: 'datasetDocuments' })}
                             :
                             {' '}
-                            {taskDetail.current_file_index + 1}
+                            {/* current_file_index 是「当前正在处理」文件的 0 基下标，
+                                也就是已完成文件数，与下方百分比（index / total）同口径：
+                                刚进入 0/4（0%）、完成第一个 1/4（25%）、完成三个 3/4（75%）。 */}
+                            {taskDetail.current_file_index}
                             /
                             {taskDetail.total_files}
                           </span>

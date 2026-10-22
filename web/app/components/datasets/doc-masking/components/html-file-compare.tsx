@@ -29,6 +29,12 @@ type HtmlFileCompareProps = {
    * backend html-preview highlight injection. Ignored in compare mode.
    */
   taskFileId?: string
+  /**
+   * 文档上传管理 (file manager, additive): optional override for fetching the
+   * original pane's HTML text. Omitted keeps the default
+   * ``fetchHtmlPreviewText(datasetId, filePath, panel, taskFileId)`` behaviour.
+   */
+  dataLoader?: (getAbortController?: (controller: AbortController) => void) => Promise<string>
 }
 
 type JumpTarget = {
@@ -76,15 +82,20 @@ const HtmlPreviewPane: FC<{
   path: string
   panel: 'original' | 'masked'
   taskFileId: string | null
+  dataLoader?: (getAbortController?: (controller: AbortController) => void) => Promise<string>
   jumpTarget: JumpTarget | null
   jumpNonce: number
   iframeRef: RefObject<HTMLIFrameElement | null>
   onLoaded?: () => void
-}> = ({ datasetId, path, panel, taskFileId, jumpTarget, jumpNonce, iframeRef, onLoaded }) => {
+}> = ({ datasetId, path, panel, taskFileId, dataLoader, jumpTarget, jumpNonce, iframeRef, onLoaded }) => {
   const { t } = useTranslation()
   const [src, setSrc] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const blobUrlRef = useRef<string | null>(null)
+  // Read the optional fetch override through a ref so its (unstable) identity
+  // never re-triggers the load effect below.
+  const dataLoaderRef = useRef(dataLoader)
+  dataLoaderRef.current = dataLoader
 
   // The compare view reads the document DOM (zoom fit, jump highlight, scroll
   // sync), so the HTML is fetched with auth and loaded via a blob URL — a
@@ -94,7 +105,9 @@ const HtmlPreviewPane: FC<{
   useEffect(() => {
     let cancelled = false
     let controller: AbortController | null = null
-    fetchHtmlPreviewText(datasetId, path, panel, taskFileId, (c) => {
+    const fetchText = dataLoaderRef.current
+      ?? ((cb?: (c: AbortController) => void) => fetchHtmlPreviewText(datasetId, path, panel, taskFileId, cb))
+    fetchText((c) => {
       controller = c
     })
       .then((html) => {
@@ -364,6 +377,7 @@ const HtmlFileCompare: FC<HtmlFileCompareProps> = ({
   entities: externalEntities,
   entitiesLoading: externalEntitiesLoading = false,
   taskFileId: externalTaskFileId,
+  dataLoader,
 }) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
@@ -627,6 +641,7 @@ const HtmlFileCompare: FC<HtmlFileCompareProps> = ({
                 path={filePath}
                 panel="original"
                 taskFileId={taskFileId}
+                dataLoader={dataLoader}
                 jumpTarget={jumpTarget}
                 jumpNonce={jumpNonce}
                 iframeRef={leftIframeRef}

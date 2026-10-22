@@ -202,6 +202,12 @@ class DocMaskingTaskFile(TypeBase):
     # drives the preview page's playback highlight and the clickable
     # transcript list. NULL for non-audio files.
     transcript_segments: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    # Video masking only: the complete OCR text of every stable picture
+    # (``[{index, start_ms, end_ms, text}]``), saved whether or not the
+    # picture hit a sensitive entity — the preview page's 画面文字 tab renders
+    # it as the full recognition report. NULL for other formats, for
+    # videos masked with 画面检测 off, and for rows predating the migration.
+    frame_ocr_segments: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     # Per-stage progress trail of THIS file, written once when the file
     # reaches a terminal state: ``[{stage, processed, total, status}]`` in
     # execution order (audio: decode…mask, video: v_decode…v_remux, other

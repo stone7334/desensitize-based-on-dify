@@ -442,26 +442,36 @@ def _run_doc_masking_task_impl(self, task_id: str):
         # boundaries (processed 0 / total) always commit so the label flips
         # immediately; the per-batch ASR / detection ticks are throttled the
         # same way as report_paragraph_progress above.
+        #
+        # ``last_stage_pct`` must be reset when the stage changes: the throttle
+        # is shared across stages, and a previous stage ending at 100% would
+        # otherwise swallow every intermediate tick of the next one (only its
+        # final ``processed == total`` tick would commit, making the UI jump
+        # from 0 to the full counter in one poll). The first tick of each stage
+        # therefore always commits and re-baselines the throttle.
         last_stage_pct = -1
+        last_stage_name: str | None = None
 
         def report_stage(
             stage: str, processed: int, total: int, log: dict[str, tuple[int, int]] = progress_log
         ) -> None:
-            nonlocal last_stage_pct
+            nonlocal last_stage_pct, last_stage_name
+            first_tick_of_stage = stage != last_stage_name
             log[stage] = (processed, total)
             try:
-                db.session.execute(
-                    DocMaskingTask.__table__.update()
-                    .where(DocMaskingTask.id == task_id)
-                    .values(
-                        current_stage=stage,
-                        current_paragraph_index=processed,
-                        current_paragraph_total=total,
-                    )
-                )
                 pct = int(processed * 100 / total) if total else 0
-                if processed in (0, total) or pct >= last_stage_pct + 5:
+                if first_tick_of_stage or processed in (0, total) or pct >= last_stage_pct + 5:
+                    db.session.execute(
+                        DocMaskingTask.__table__.update()
+                        .where(DocMaskingTask.id == task_id)
+                        .values(
+                            current_stage=stage,
+                            current_paragraph_index=processed,
+                            current_paragraph_total=total,
+                        )
+                    )
                     db.session.commit()
+                    last_stage_name = stage
                     last_stage_pct = pct
             except Exception:
                 db.session.rollback()
@@ -569,6 +579,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     # Audio masking only: VAD sentence segments for the
                     # playback-highlight preview (NULL for other formats).
                     transcript_segments=stats.get("transcript_segments") or None,
+                    # Video masking only: complete OCR text of every stable
+                    # picture (NULL for other formats / when 画面检测 is off).
+                    frame_ocr_segments=stats.get("frame_ocr_segments") or None,
                     progress_history=build_progress_history(None),
                     error_message=None,
                     masked_at=beijing_now(),

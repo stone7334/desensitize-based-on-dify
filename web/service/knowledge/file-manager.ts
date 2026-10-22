@@ -1,0 +1,421 @@
+// 文档上传管理 (file manager) service layer.
+//
+// Mirrors the backend endpoints in api/controllers/console/raner/file_manager.py:
+// - folder tree CRUD
+// - file list / direct upload / download / preview / delete
+// - quota + the five uploadcfg limits
+// - resumable chunked-upload session endpoints
+//
+// All endpoints are scoped to the current dataset via the URL path and to the
+// current user via the session cookie (the backend resolves owner_id from the
+// logged-in account).
+
+// eslint-disable-next-line no-restricted-imports
+import { del, get, patch, post, put } from '../base'
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+export type FolderNode = {
+  id: string
+  parent_id: string | null
+  name: string
+  is_system: boolean
+  file_count: number
+  total_bytes: number
+  children: FolderNode[]
+}
+
+export type UserUploadFile = {
+  id: string
+  folder_id: string | null
+  original_name: string
+  ext: string
+  size_bytes: number
+  file_hash: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export type UploadSessionStatus
+  = | 'pending'
+    | 'uploading'
+    | 'paused'
+    | 'success'
+    | 'failed'
+    | 'canceled'
+
+export type UserUploadSession = {
+  id: string
+  folder_id: string | null
+  original_name: string
+  ext: string
+  size_bytes: number
+  file_hash: string
+  total_chunks: number
+  uploaded_count: number
+  status: UploadSessionStatus
+  error_message: string | null
+  storage_key: string | null
+  created_at: string | null
+  updated_at: string | null
+  uploaded_chunk_indexes?: number[] | null
+}
+
+export type UploadLimits = {
+  DOC_SIZE: number
+  VIDEO_SIZE: number
+  AUDIO_SIZE: number
+  USER_QUOTA: number
+  CHUNK_THRESHOLD: number
+}
+
+export type QuotaUsage = {
+  used_bytes: number
+  total_bytes: number
+  remaining_bytes: number
+}
+
+// ---------------------------------------------------------------------------
+// Folder endpoints
+// ---------------------------------------------------------------------------
+
+export function fetchFolderTree(datasetId: string): Promise<{ tree: FolderNode[] }> {
+  return get<{ tree: FolderNode[] }>(`/datasets/${datasetId}/file-manager/tree`)
+}
+
+export function createFolder(
+  datasetId: string,
+  payload: { name: string, parent_id: string | null },
+): Promise<{ id: string, parent_id: string | null, name: string }> {
+  return post(`/datasets/${datasetId}/file-manager/folders`, { body: payload })
+}
+
+export function renameFolder(
+  datasetId: string,
+  folderId: string,
+  name: string,
+): Promise<{ id: string, name: string, parent_id: string | null }> {
+  return patch(`/datasets/${datasetId}/file-manager/folders/${folderId}`, { body: { name } })
+}
+
+export function deleteFolder(datasetId: string, folderId: string): Promise<void> {
+  return del(`/datasets/${datasetId}/file-manager/folders/${folderId}`)
+}
+
+/**
+ * Ensure a nested path of folders exists under an optional starting parent.
+ *
+ * Used by the directory-upload flow to mirror the local sub-folder tree
+ * server-side.  ``pathParts`` are the ordered folder names from parent to
+ * deepest.  Folders that already exist are reused; missing ones are created.
+ * Returns the deepest folder's id/name so callers can upload files into it
+ * immediately.
+ */
+export function ensureFolderPath(
+  datasetId: string,
+  args: { parentId: string | null, pathParts: string[] },
+): Promise<{ id: string, parent_id: string | null, name: string }> {
+  return post(`/datasets/${datasetId}/file-manager/folders:ensurePath`, {
+    body: { parent_id: args.parentId, path_parts: args.pathParts },
+  })
+}
+
+// ---------------------------------------------------------------------------
+// File endpoints
+// ---------------------------------------------------------------------------
+
+export function fetchFiles(
+  datasetId: string,
+  folderId: string | null,
+  sortBy?: string,
+  sortDir?: string,
+): Promise<{ files: UserUploadFile[] }> {
+  const params = new URLSearchParams()
+  if (folderId)
+    params.set('folder_id', folderId)
+  if (sortBy)
+    params.set('sort_by', sortBy)
+  if (sortDir)
+    params.set('sort_dir', sortDir)
+  const qs = params.toString()
+  return get<{ files: UserUploadFile[] }>(`/datasets/${datasetId}/file-manager/files${qs ? `?${qs}` : ''}`)
+}
+
+export function deleteFile(datasetId: string, fileId: string): Promise<{ deleted: number }> {
+  return del(`/datasets/${datasetId}/file-manager/files/${fileId}`)
+}
+
+export function batchDeleteFiles(
+  datasetId: string,
+  fileIds: string[],
+): Promise<{ deleted: number }> {
+  return post(`/datasets/${datasetId}/file-manager/files:batchDelete`, {
+    body: { file_ids: fileIds },
+  })
+}
+
+/** Build the URL used by <a download> / window.open for the download endpoint. */
+export function buildDownloadUrl(datasetId: string, fileId: string): string {
+  return `/console/api/datasets/${datasetId}/file-manager/files/${fileId}/download`
+}
+
+/** Build the URL used by preview iframes / <img> / <video> / <audio>. */
+export function buildPreviewUrl(datasetId: string, fileId: string): string {
+  return `/console/api/datasets/${datasetId}/file-manager/files/${fileId}/preview`
+}
+
+/**
+ * Fetch a user-uploaded file's bytes through the authenticated console API
+ * client (cookies / CORS handled by the shared base fetch). The fileManager
+ * preview page uses this to feed the doc-masking compare renderers through
+ * their optional ``dataLoader`` prop; ``getAbortController`` lets the caller
+ * cancel the in-flight request on unmount.
+ */
+export async function fetchFileManagerPreviewArrayBuffer(
+  datasetId: string,
+  fileId: string,
+  getAbortController?: (controller: AbortController) => void,
+): Promise<ArrayBuffer> {
+  const res = await get<Response>(
+    `/datasets/${datasetId}/file-manager/files/${fileId}/preview`,
+    {},
+    { needAllResponseContent: true, getAbortController },
+  )
+  return res.arrayBuffer()
+}
+
+/**
+ * Same endpoint as ``fetchFileManagerPreviewArrayBuffer``, decoded as text
+ * for the txt/csv/html previews. The endpoint serves raw bytes; decoding
+ * follows the response Content-Type charset (utf-8 for text types).
+ */
+export async function fetchFileManagerPreviewText(
+  datasetId: string,
+  fileId: string,
+  getAbortController?: (controller: AbortController) => void,
+): Promise<string> {
+  const res = await get<Response>(
+    `/datasets/${datasetId}/file-manager/files/${fileId}/preview`,
+    {},
+    { needAllResponseContent: true, getAbortController },
+  )
+  return res.text()
+}
+
+// ---------------------------------------------------------------------------
+// Quota + limits
+// ---------------------------------------------------------------------------
+
+export function fetchQuota(datasetId: string): Promise<QuotaUsage> {
+  return get<QuotaUsage>(`/datasets/${datasetId}/file-manager/quota`)
+}
+
+export type FileManagerSummary = {
+  file_count: number
+  folder_count: number
+}
+
+export function fetchSummary(datasetId: string): Promise<FileManagerSummary> {
+  return get<FileManagerSummary>(`/datasets/${datasetId}/file-manager/summary`)
+}
+
+export function fetchLimits(datasetId: string): Promise<UploadLimits> {
+  return get<UploadLimits>(`/datasets/${datasetId}/file-manager/limits`)
+}
+
+export function updateLimits(
+  datasetId: string,
+  updates: Partial<UploadLimits>,
+): Promise<UploadLimits> {
+  return put<UploadLimits>(`/datasets/${datasetId}/file-manager/limits`, { body: updates })
+}
+
+// ---------------------------------------------------------------------------
+// Processable file types (allowed-extensions)
+// ---------------------------------------------------------------------------
+
+export type AllowedExtensionGates = {
+  /** ffmpeg on PATH — required for audio/video detection. */
+  ffmpeg: boolean
+  /** soffice resolvable — required for legacy .doc/.xls. */
+  libreoffice: boolean
+  /** audiodetect toggle on + SenseVoiceSmall/fsmn-vad model dirs present. */
+  audio_model: boolean
+}
+
+export type AllowedExtensions = {
+  /** Master list grouped by category — the checkbox options. */
+  groups: Record<string, string[]>
+  /** Admin-checked subset (lower-cased, no dot) — the stored intent. */
+  allowed: string[]
+  /** Upload gate = allowed ∩ runtime capability. What enqueue/backend enforce. */
+  effective: string[]
+  /** Runtime capability probe results, for Settings hints. */
+  gates: AllowedExtensionGates
+}
+
+export function fetchAllowedExtensions(datasetId: string): Promise<AllowedExtensions> {
+  return get<AllowedExtensions>(`/datasets/${datasetId}/file-manager/allowed-extensions`)
+}
+
+export function updateAllowedExtensions(
+  datasetId: string,
+  allowed: string[],
+): Promise<AllowedExtensions> {
+  return put<AllowedExtensions>(`/datasets/${datasetId}/file-manager/allowed-extensions`, { body: { allowed } })
+}
+
+// ---------------------------------------------------------------------------
+// Direct upload (small files)
+// ---------------------------------------------------------------------------
+
+export type DirectUploadResponse = {
+  session: UserUploadSession
+  file: UserUploadFile
+}
+
+export function directUpload(
+  datasetId: string,
+  args: {
+    file: File
+    folderId: string | null
+    fileHash: string
+  },
+): Promise<DirectUploadResponse> {
+  const form = new FormData()
+  form.append('file', args.file)
+  if (args.folderId)
+    form.append('folder_id', args.folderId)
+  form.append('file_hash', args.fileHash)
+  // bodyStringify:false + deleteContentType — send the FormData as a real
+  // multipart body (the default json: option would stringify it and the
+  // backend would 400 with "缺少 file 字段").
+  return post<DirectUploadResponse>(`/datasets/${datasetId}/file-manager/files`, {
+    body: form,
+  }, { bodyStringify: false, deleteContentType: true })
+}
+
+// ---------------------------------------------------------------------------
+// Chunked (resumable) upload
+// ---------------------------------------------------------------------------
+
+export type InitUploadResponse = {
+  session_id: string
+  uploaded_chunk_indexes: number[]
+  resumed: boolean
+  session: UserUploadSession
+}
+
+export function initUpload(
+  datasetId: string,
+  payload: {
+    original_name: string
+    ext: string
+    size_bytes: number
+    file_hash: string
+    total_chunks: number
+    folder_id: string | null
+  },
+): Promise<InitUploadResponse> {
+  return post<InitUploadResponse>(`/datasets/${datasetId}/file-manager/uploads/init`, {
+    body: payload,
+  })
+}
+
+export function failUpload(
+  datasetId: string,
+  sessionId: string,
+  errorMessage: string,
+): Promise<{ session: UserUploadSession }> {
+  return post<{ session: UserUploadSession }>(
+    `/datasets/${datasetId}/file-manager/uploads/${sessionId}/fail`,
+    { body: { error_message: errorMessage } },
+  )
+}
+
+export function uploadChunk(
+  datasetId: string,
+  args: {
+    session_id: string
+    chunk_index: number
+    chunk: Blob
+  },
+): Promise<{
+  session_id: string
+  chunk_index: number
+  uploaded_count: number
+  total_chunks: number
+  duplicate: boolean
+}> {
+  const form = new FormData()
+  form.append('session_id', args.session_id)
+  form.append('chunk_index', String(args.chunk_index))
+  form.append('file', args.chunk, `chunk-${args.chunk_index}`)
+  // Same multipart handling as directUpload (see comment there).
+  return post(`/datasets/${datasetId}/file-manager/uploads/chunk`, { body: form }, { bodyStringify: false, deleteContentType: true })
+}
+
+export function mergeUpload(
+  datasetId: string,
+  sessionId: string,
+): Promise<{ file: UserUploadFile }> {
+  return post(`/datasets/${datasetId}/file-manager/uploads/merge`, {
+    body: { session_id: sessionId },
+  })
+}
+
+export function fetchUploadSessions(
+  datasetId: string,
+  filter?: { status?: UploadSessionStatus, name?: string, page?: number, limit?: number },
+): Promise<{ sessions: UserUploadSession[], total: number, page: number, limit: number }> {
+  const params = new URLSearchParams()
+  if (filter?.status)
+    params.set('status', filter.status)
+  if (filter?.name)
+    params.set('name', filter.name)
+  if (filter?.page !== undefined)
+    params.set('page', String(filter.page))
+  if (filter?.limit !== undefined)
+    params.set('limit', String(filter.limit))
+  const qs = params.toString()
+  return get<{ sessions: UserUploadSession[], total: number, page: number, limit: number }>(
+    `/datasets/${datasetId}/file-manager/uploads${qs ? `?${qs}` : ''}`,
+  )
+}
+
+export function fetchUploadSession(
+  datasetId: string,
+  sessionId: string,
+): Promise<UserUploadSession> {
+  return get<UserUploadSession>(`/datasets/${datasetId}/file-manager/uploads/${sessionId}`)
+}
+
+export function pauseUpload(
+  datasetId: string,
+  sessionId: string,
+): Promise<{ session: UserUploadSession }> {
+  return post(`/datasets/${datasetId}/file-manager/uploads/${sessionId}/pause`, { body: {} })
+}
+
+export function resumeUpload(
+  datasetId: string,
+  sessionId: string,
+): Promise<{ session: UserUploadSession, uploaded_chunk_indexes: number[] }> {
+  return post(`/datasets/${datasetId}/file-manager/uploads/${sessionId}/resume`, { body: {} })
+}
+
+export function cancelUpload(
+  datasetId: string,
+  sessionId: string,
+): Promise<{ session: UserUploadSession }> {
+  return post(`/datasets/${datasetId}/file-manager/uploads/${sessionId}/cancel`, { body: {} })
+}
+
+export function deleteUploadSessionRecord(
+  datasetId: string,
+  sessionId: string,
+): Promise<void> {
+  return del(`/datasets/${datasetId}/file-manager/uploads/${sessionId}`)
+}

@@ -1,7 +1,7 @@
 'use client'
 import type { CSSProperties, FC, RefObject } from 'react'
 import type { UnifiedEntity } from './masking-entity-sidebar'
-import type { MaskedImageEntity, MaskedTextEntity, TranscriptSegment } from '@/service/knowledge/doc-masking-tasks'
+import type { FrameOcrSegment, MaskedImageEntity, MaskedTextEntity, TranscriptSegment } from '@/service/knowledge/doc-masking-tasks'
 import { cn } from '@langgenius/dify-ui/cn'
 import { StatusDot } from '@langgenius/dify-ui/status-dot'
 import { Switch } from '@langgenius/dify-ui/switch'
@@ -298,6 +298,10 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
   const [maskedNotFound, setMaskedNotFound] = useState(false)
   const [taskFileId, setTaskFileId] = useState<string | null>(null)
   const [showSidebar, setShowSidebar] = useState(true)
+  // Video only: which text list each pane shows. 「音轨文字」is the audio
+  // transcript; 「画面文字」is the complete OCR text saved per stable picture.
+  const [leftTextTab, setLeftTextTab] = useState<'audio' | 'frame'>('audio')
+  const [rightTextTab, setRightTextTab] = useState<'audio' | 'frame'>('audio')
 
   // Linked scrolling of the two transcript panes, on by default.
   const [scrollSync, setScrollSync] = useState<boolean>(() => {
@@ -363,6 +367,14 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
     () => entitiesData?.transcript_segments ?? [],
     [entitiesData],
   )
+
+  // Video only: the complete OCR text of every stable picture, saved by the
+  // video masker regardless of whether that picture hit a sensitive entity.
+  const frameOcrSegments = useMemo<FrameOcrSegment[]>(
+    () => entitiesData?.frame_ocr_segments ?? [],
+    [entitiesData],
+  )
+  const isVideo = mediaKind === 'video'
 
   // Text entities come from the transcript (one per char span); video runs add
   // the 画面文字 report as image entities carrying ``frame_start_ms``.  Both
@@ -549,18 +561,23 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
   const lastScrolledRightRef = useRef<number | null>(null)
 
   useEffect(() => {
+    // The 画面文字 tab has its own rows; there is nothing to auto-scroll to.
+    if (leftTextTab !== 'audio')
+      return
     if (activeSegIndexLeft < 0 || activeSegIndexLeft === lastScrolledLeftRef.current)
       return
     lastScrolledLeftRef.current = activeSegIndexLeft
     scrollPaneToSegment(leftTranscriptRef.current, leftRowRef.current, activeSegIndexLeft)
-  }, [activeSegIndexLeft])
+  }, [activeSegIndexLeft, leftTextTab])
 
   useEffect(() => {
+    if (rightTextTab !== 'audio')
+      return
     if (activeSegIndexRight < 0 || activeSegIndexRight === lastScrolledRightRef.current)
       return
     lastScrolledRightRef.current = activeSegIndexRight
     scrollPaneToSegment(rightTranscriptRef.current, rightRowRef.current, activeSegIndexRight)
-  }, [activeSegIndexRight])
+  }, [activeSegIndexRight, rightTextTab])
 
   // Sidebar jump: centre the token (or its masked placeholder) in both panes
   // and run the same masking-jump-highlight pulse the docx/txt views use.
@@ -732,6 +749,96 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
               : <span key={p.key}>{p.text}</span>)}
           </span>
         </p>
+      </div>
+    )
+  }
+
+  /**
+   * Masked pane's 画面文字 row: rewrite every entity detected on that picture
+   * with the configured replacement glyphs.  Only used when the video was
+   * actually painted (``images_masked_count > 0``); with 画面涂抹 off the
+   * masked file is untouched, so the original text is shown as-is.
+   */
+  const maskFrameOcrText = (seg: FrameOcrSegment) => {
+    const frameEntities = (entitiesData?.image_entities ?? []).filter(
+      e => e.frame_start_ms === seg.start_ms && e.entity_text,
+    )
+    let text = seg.text
+    for (const ent of frameEntities) {
+      const at = text.indexOf(ent.entity_text)
+      if (at < 0)
+        continue
+      text = text.slice(0, at)
+        + buildMaskedText(ent.entity_text, fullChar, halfChar)
+        + text.slice(at + ent.entity_text.length)
+    }
+    return text
+  }
+
+  /** Tab strip for video panes: 音轨文字 (transcript) vs 画面文字 (OCR). */
+  const renderTextTabs = (active: 'audio' | 'frame', onChange: (tab: 'audio' | 'frame') => void) => (
+    <div className="flex shrink-0 items-center gap-1 border-b border-divider-subtle px-2 py-1">
+      {(['audio', 'frame'] as const).map(tab => (
+        <button
+          key={tab}
+          type="button"
+          onClick={() => onChange(tab)}
+          className={cn(
+            'cursor-pointer rounded-md px-2 py-0.5 system-xs-medium transition-colors',
+            active === tab
+              ? 'bg-state-accent-hover text-text-accent'
+              : 'text-text-tertiary hover:bg-state-base-hover',
+          )}
+        >
+          {t(tab === 'audio' ? 'docMasking.textTabAudio' : 'docMasking.textTabFrame', { ns: 'datasetDocuments' })}
+        </button>
+      ))}
+    </div>
+  )
+
+  /** Scrollable 画面文字 list: one row per stable picture (click seeks). */
+  const renderFrameOcr = (mode: 'original' | 'masked', scrollRef: RefObject<HTMLDivElement | null>) => {
+    const seek = mode === 'original' ? seekLeft : seekRight
+    const currentTime = mode === 'original' ? currentTimeLeft : currentTimeRight
+    // Pixels are only painted when 画面涂抹 is on; otherwise both panes show
+    // the same recognized text.
+    const painted = mode === 'masked' && (entitiesData?.images_masked_count ?? 0) > 0
+    return (
+      <div ref={scrollRef} className="min-h-0 grow overflow-y-auto px-2 py-2">
+        {entitiesLoading && taskFileId && <Loading type="area" />}
+        {!entitiesLoading && frameOcrSegments.length === 0 && (
+          <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
+            {t('docMasking.frameOcrEmpty', { ns: 'datasetDocuments' })}
+          </div>
+        )}
+        {!entitiesLoading && frameOcrSegments.map((seg) => {
+          const isActive = currentTime >= seg.start_ms && currentTime < seg.end_ms
+          return (
+            <div
+              key={seg.index}
+              onClick={() => seek(seg.start_ms)}
+              className={cn(
+                'flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 transition-colors',
+                isActive ? 'bg-state-accent-hover' : 'hover:bg-state-base-hover',
+              )}
+            >
+              <span
+                className={cn(
+                  'mt-0.5 shrink-0 rounded px-1 py-0.5 font-mono text-xs tabular-nums',
+                  isActive
+                    ? 'bg-text-accent text-text-primary-on-surface'
+                    : 'bg-components-button-secondary-bg text-text-tertiary',
+                )}
+                title={formatMs(seg.start_ms)}
+              >
+                {formatMs(seg.start_ms)}
+              </span>
+              <p className="min-w-0 flex-1 text-sm leading-6 whitespace-pre-wrap text-text-primary">
+                {painted ? maskFrameOcrText(seg) : seg.text}
+              </p>
+            </div>
+          )
+        })}
       </div>
     )
   }
@@ -1032,7 +1139,10 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
               </span>
             </div>
             {renderPlayer(leftAudio, leftAudioRef, handleTimeUpdateLeft)}
-            {renderTranscript('original', leftTranscriptRef)}
+            {isVideo && renderTextTabs(leftTextTab, setLeftTextTab)}
+            {isVideo && leftTextTab === 'frame'
+              ? renderFrameOcr('original', leftTranscriptRef)
+              : renderTranscript('original', leftTranscriptRef)}
           </div>
 
           {/* Resizable divider */}
@@ -1060,7 +1170,10 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
             {!loadingMasked && !maskedNotFound && (
               <>
                 {renderPlayer(rightAudio, rightAudioRef, handleTimeUpdateRight)}
-                {renderTranscript('masked', rightTranscriptRef)}
+                {isVideo && renderTextTabs(rightTextTab, setRightTextTab)}
+                {isVideo && rightTextTab === 'frame'
+                  ? renderFrameOcr('masked', rightTranscriptRef)
+                  : renderTranscript('masked', rightTranscriptRef)}
               </>
             )}
           </div>
