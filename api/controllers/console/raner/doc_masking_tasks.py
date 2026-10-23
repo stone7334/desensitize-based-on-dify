@@ -48,6 +48,7 @@ from models.doc_masking_task import (
 )
 from services.custom_role_service import CustomRoleService
 from services.dataset_service import DatasetService
+from services.file_manager_service import FileManagerService
 
 from .ner import (
     _validate_local_path,
@@ -55,6 +56,39 @@ from .ner import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 文档库文件标识（与检测任务保持一致）：
+# ``filemanager://<file_id>/<original_name>``
+LIBRARY_FILE_PREFIX = "filemanager://"
+
+
+def _parse_library_file_ref(raw: str) -> str | None:
+    """从文档库标识中取出 file_id；非标识返回 None。"""
+    if not raw.startswith(LIBRARY_FILE_PREFIX):
+        return None
+    file_id = raw[len(LIBRARY_FILE_PREFIX):].split("/", 1)[0].strip()
+    return file_id or None
+
+
+def _looks_like_storage_key(path: str) -> bool:
+    """Return True when ``path`` looks like an opendal storage key rather
+    than a local absolute path or a filemanager:// identifier.
+
+    Local absolute paths start with ``X:\\`` / ``X:/`` on Windows, ``/`` on
+    POSIX. Identifiers start with the prefix above. Anything else (no
+    drive letter, no leading slash, no prefix) is treated as a storage
+    key — both the original uploaded file keys (``user_uploads/...``) and
+    our masked-copy keys (``masked/{tenant}/{task}/{file}/...``).
+    """
+    if path.startswith(LIBRARY_FILE_PREFIX):
+        return False
+    if os.path.isabs(path):
+        return False
+    # Windows-style drive absolute: ``C:\...`` or ``C:/...``
+    if len(path) >= 2 and path[1] == ":" and path[0].isalpha():
+        return False
+    return True
+
 
 # Masking supports Word (.docx + legacy .doc), Excel (.xlsx + legacy .xls),
 # PDF (.pdf, image-based/scanned files), PowerPoint (.pptx), plain-text
@@ -432,7 +466,46 @@ class DocMaskingTaskListApi(Resource):
         if not args.file_paths:
             return {"error": "file_paths is required"}, 400
 
-        validated = _validate_docx_file_paths(args.file_paths)
+        # 文档库标识与本地绝对路径可混用。
+        library_refs: list[str] = []
+        local_paths: list[str] = []
+        for raw in args.file_paths:
+            if _parse_library_file_ref(raw):
+                library_refs.append(raw)
+            else:
+                local_paths.append(raw)
+
+        validated = _validate_docx_file_paths(local_paths)
+
+        # 解析文档库标识：校验归属当前用户/数据集、扩展名受支持，并
+        # 归一化为 ``filemanager://<file_id>/<original_name>``。
+        resolved_library: list[tuple[str, str, int | None]] = []
+        seen_library_ids: set[str] = set()
+        for raw in library_refs:
+            file_id = _parse_library_file_ref(raw)
+            if not file_id or file_id in seen_library_ids:
+                continue
+            row = FileManagerService.get_file(
+                tenant_id=current_tenant_id,
+                dataset_id=dataset_id_str,
+                owner_id=current_user.id,
+                file_id=file_id,
+            )
+            if row is None:
+                from werkzeug.exceptions import NotFound
+                raise NotFound(f"File not found: {raw}")
+            ext = (row.ext or "").lower().lstrip(".")
+            if not ext:
+                ext = os.path.splitext(row.original_name)[1].lstrip(".").lower()
+            if ext not in DOC_MASKING_ALLOWED_EXTENSIONS:
+                from werkzeug.exceptions import Forbidden
+                raise Forbidden(f"Unsupported file extension .{ext} for file: {row.original_name}")
+            seen_library_ids.add(file_id)
+            resolved_library.append((
+                f"{LIBRARY_FILE_PREFIX}{row.id}/{row.original_name}",
+                row.original_name,
+                row.size_bytes,
+            ))
 
         task = DocMaskingTask(
             tenant_id=current_tenant_id,
@@ -441,7 +514,7 @@ class DocMaskingTaskListApi(Resource):
             description=args.description,
             status=DocMaskingTaskStatus.PENDING,
             mode=get_current_pii_mode(),
-            total_files=len(validated),
+            total_files=len(validated) + len(resolved_library),
             created_by=current_user.id,
         )
         db.session.add(task)
@@ -460,6 +533,20 @@ class DocMaskingTaskListApi(Resource):
                 file_path=abs_path,
                 file_name=file_name,
                 file_size=file_size,
+                status=DocMaskingTaskFileStatus.PENDING,
+            )
+            db.session.add(task_file)
+
+        # 文档库文件行：file_path 存稳定标识；output_path 最终会存
+        # 脱敏文件的 storage_key。
+        for library_path, library_name, library_size in resolved_library:
+            task_file = DocMaskingTaskFile(
+                task_id=task.id,
+                tenant_id=current_tenant_id,
+                dataset_id=dataset_id_str,
+                file_path=library_path,
+                file_name=library_name,
+                file_size=library_size,
                 status=DocMaskingTaskFileStatus.PENDING,
             )
             db.session.add(task_file)
@@ -723,16 +810,26 @@ class DocMaskingTaskByFileApi(Resource):
         if not file_path:
             return {"error": "file_path is required"}, 400
 
-        # Validates whitelist / traversal and confirms the original exists.
-        normalized = _validate_local_file_path(file_path, DOC_MASKING_ALLOWED_EXTENSIONS)
-
-        conditions = [
-            DocMaskingTaskFile.tenant_id == current_tenant_id,
-            # Case-insensitive path match (Windows drive-letter casing)
-            func.lower(DocMaskingTaskFile.file_path) == normalized.lower(),
-            DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
-            DocMaskingTaskFile.output_path.is_not(None),
-        ]
+        if file_path.startswith(LIBRARY_FILE_PREFIX):
+            # 文档库标识没有本地路径可校验；归属/存在性由 FileManagerService
+            # 在创建任务时已经保证，这里直接用字符串匹配。
+            normalized = file_path.strip()
+            conditions = [
+                DocMaskingTaskFile.tenant_id == current_tenant_id,
+                DocMaskingTaskFile.file_path == normalized,
+                DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+                DocMaskingTaskFile.output_path.is_not(None),
+            ]
+        else:
+            # 本地绝对路径：校验白名单 / 穿越 / 扩展名。
+            normalized = _validate_local_file_path(file_path, DOC_MASKING_ALLOWED_EXTENSIONS)
+            conditions = [
+                DocMaskingTaskFile.tenant_id == current_tenant_id,
+                # Case-insensitive path match (Windows drive-letter casing)
+                func.lower(DocMaskingTaskFile.file_path) == normalized.lower(),
+                DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+                DocMaskingTaskFile.output_path.is_not(None),
+            ]
         # Dataset-scoped by default; the cross_dataset_view pseudo-menu lifts
         # the scoping to the whole tenant (see class docstring).
         if not _can_view_across_datasets(current_user, current_tenant_id):
@@ -798,6 +895,10 @@ class DocMaskingTaskMappingsApi(Resource):
 
         normalized_paths: list[str] = []
         for raw in raw_paths:
+            if raw.startswith(LIBRARY_FILE_PREFIX):
+                # 文档库标识没有本地路径可校验，原样保留。
+                normalized_paths.append(raw.strip())
+                continue
             try:
                 normalized_paths.append(
                     _validate_local_file_path(raw, DOC_MASKING_ALLOWED_EXTENSIONS)
@@ -805,6 +906,18 @@ class DocMaskingTaskMappingsApi(Resource):
             except HTTPException:
                 logger.warning("Skipping invalid path in mappings batch: %s", raw)
         if not normalized_paths:
+            return {"mappings": {}}, 200
+
+        # 区分 filemanager:// 标识 和 本地路径：标识不走 func.lower()，
+        # 本地路径（Windows）走 lower 保持大小写不敏感。
+        lib_paths = [p for p in normalized_paths if p.startswith(LIBRARY_FILE_PREFIX)]
+        local_paths = [p for p in normalized_paths if not p.startswith(LIBRARY_FILE_PREFIX)]
+        where_clauses = []
+        if lib_paths:
+            where_clauses.append(DocMaskingTaskFile.file_path.in_(lib_paths))
+        if local_paths:
+            where_clauses.append(func.lower(DocMaskingTaskFile.file_path).in_([p.lower() for p in local_paths]))
+        if not where_clauses:
             return {"mappings": {}}, 200
 
         rows = db.session.execute(
@@ -825,17 +938,23 @@ class DocMaskingTaskMappingsApi(Resource):
                 DocMaskingTaskFile.tenant_id == current_tenant_id,
                 DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
                 DocMaskingTaskFile.output_path.is_not(None),
-                func.lower(DocMaskingTaskFile.file_path).in_([p.lower() for p in normalized_paths]),
+                db.or_(*where_clauses),
             )
             # Oldest first: the file list renders versions chronologically
             # and marks the final entry as the latest version.
             .order_by(DocMaskingTaskFile.masked_at.asc().nullslast(), DocMaskingTaskFile.id.asc())
         ).all()
 
-        norm = (lambda p: p.lower()) if os.name == "nt" else (lambda p: p)
+        def _norm_key(p: str) -> str:
+            """Filemanager:// identifiers are stable & case-sensitive;
+            local absolute paths stay Windows-case-folded."""
+            if p.startswith(LIBRARY_FILE_PREFIX):
+                return p
+            return p.lower() if os.name == "nt" else p
+
         mappings: dict[str, list[dict]] = {}
         for row in rows:
-            key = norm(row.file_path)
+            key = _norm_key(row.file_path)
             mappings.setdefault(key, []).append(
                 {
                     "task_file_id": row.task_file_id,
@@ -967,8 +1086,12 @@ class LocalFileDownloadApi(Resource):
     """
 
     @console_ns.doc("download_local_file")
-    @console_ns.doc(description="Stream a local docx/xlsx/xls file by absolute path")
-    @console_ns.doc(params={"dataset_id": "Dataset ID", "path": "Absolute local file path"})
+    @console_ns.doc(
+        description="Stream a local docx/xlsx/xls file by absolute path, filemanager:// identifier, or storage key"
+    )
+    @console_ns.doc(
+        params={"dataset_id": "Dataset ID", "path": "Local path, filemanager://<id>/<name>, or storage key"}
+    )
     @setup_required
     @login_required
     @account_initialization_required
@@ -979,10 +1102,55 @@ class LocalFileDownloadApi(Resource):
         _check_dataset_permission(dataset_id_str, current_user)
 
         raw_path = request.args.get("path") or ""
-        normalized = _validate_local_file_path(raw_path, DOC_MASKING_ALLOWED_EXTENSIONS)
+        if not raw_path:
+            return {"error": "path is required"}, 400
 
-        file_name = os.path.basename(normalized)
-        ext = os.path.splitext(normalized)[1].lower().lstrip(".")
+        from extensions.ext_storage import storage as _storage
+
+        # 三种来源统一解析成 ``(_raw_bytes, file_name, ext, _from_storage)``。
+        # 所有 storage 来源直接走 ``load_once`` 全量入内存——彻底绕开
+        # Windows 上文件锁 + 临时文件生命周期管理，也比 download→写盘→读盘
+        # 少了两次磁盘 I/O。本地绝对路径也统一读成 bytes，后续 send_file
+        # 全部喂 BytesIO，避免任何文件句柄残留。
+        if raw_path.startswith(LIBRARY_FILE_PREFIX):
+            # 文档库标识：取 file_id → FileManagerService → storage_key
+            file_id = _parse_library_file_ref(raw_path)
+            if not file_id:
+                return {"error": "Invalid filemanager:// identifier"}, 400
+            row = FileManagerService.get_file(
+                tenant_id=str(current_user.current_tenant_id),
+                dataset_id=dataset_id_str,
+                owner_id=current_user.id,
+                file_id=file_id,
+            )
+            if row is None:
+                return {"error": "File not found"}, 404
+            file_name = row.original_name
+            ext = (row.ext or "").lower().lstrip(".") or os.path.splitext(file_name)[1].lstrip(".").lower()
+            try:
+                _raw_bytes = _storage.load_once(row.storage_key)
+            except Exception as dl_err:
+                return {"error": f"Failed to load file from storage: {dl_err}"}, 502
+            _from_storage = True
+        elif _looks_like_storage_key(raw_path):
+            # storage_key（可能是原 user_uploads 也可能是我们自己写的
+            # masked/{...} 脱敏副本）。
+            if not _storage.exists(raw_path):
+                return {"error": "File not found in storage"}, 404
+            file_name = os.path.basename(raw_path)
+            ext = os.path.splitext(raw_path)[1].lower().lstrip(".")
+            try:
+                _raw_bytes = _storage.load_once(raw_path)
+            except Exception as dl_err:
+                return {"error": f"Failed to load file from storage: {dl_err}"}, 502
+            _from_storage = True
+        else:
+            # 本地绝对路径：原来的校验/白名单逻辑。
+            normalized = _validate_local_file_path(raw_path, DOC_MASKING_ALLOWED_EXTENSIONS)
+            file_name = os.path.basename(normalized)
+            ext = os.path.splitext(normalized)[1].lower().lstrip(".")
+            _raw_bytes = pathlib.Path(normalized).read_bytes()
+            _from_storage = False
 
         # Legacy .doc is converted to .docx on the fly so the frontend
         # (docx-preview) receives OOXML bytes — the exact same function
@@ -991,7 +1159,14 @@ class LocalFileDownloadApi(Resource):
         if ext == "doc":
             try:
                 with tempfile.TemporaryDirectory(prefix="dify_preview_doc_") as tmp_dir:
-                    docx_path = convert_doc_to_docx(normalized, output_dir=tmp_dir)
+                    # storage 来源先把 bytes 写进磁盘路径给 libreoffice；
+                    # 本地来源 normalized 已经是路径，直接用。
+                    if _from_storage:
+                        input_path = os.path.join(tmp_dir, "input.doc")
+                        pathlib.Path(input_path).write_bytes(_raw_bytes)
+                    else:
+                        input_path = normalized
+                    docx_path = convert_doc_to_docx(input_path, output_dir=tmp_dir)
                     docx_bytes = pathlib.Path(docx_path).read_bytes()
             except DocConversionError as doc_conversion_error:
                 raise DocConversionFailedError(str(doc_conversion_error))
@@ -1007,9 +1182,8 @@ class LocalFileDownloadApi(Resource):
         # (Univer / exceljs) receives OOXML bytes — the same path the
         # dataset upload pipeline takes in FileService.upload_file.
         if ext == "xls":
-            xls_bytes = pathlib.Path(normalized).read_bytes()
             try:
-                xlsx_bytes = convert_xls_bytes_to_xlsx_bytes(xls_bytes)
+                xlsx_bytes = convert_xls_bytes_to_xlsx_bytes(_raw_bytes)
             except DocConversionError as doc_conversion_error:
                 raise DocConversionFailedError(str(doc_conversion_error))
             download_name = os.path.splitext(file_name)[0] + ".xlsx"
@@ -1024,7 +1198,7 @@ class LocalFileDownloadApi(Resource):
             # PDF is served as-is (no conversion); the frontend uses
             # react-pdf-highlighter for both preview and compare.
             return send_file(
-                normalized,
+                io.BytesIO(_raw_bytes),
                 mimetype="application/pdf",
                 as_attachment=False,
                 download_name=file_name,
@@ -1036,7 +1210,12 @@ class LocalFileDownloadApi(Resource):
         if ext == "pptx":
             try:
                 with tempfile.TemporaryDirectory(prefix="dify_preview_pptx_") as tmp_dir:
-                    pdf_path = convert_pptx_to_pdf(normalized, output_dir=tmp_dir)
+                    if _from_storage:
+                        input_path = os.path.join(tmp_dir, "input.pptx")
+                        pathlib.Path(input_path).write_bytes(_raw_bytes)
+                    else:
+                        input_path = normalized
+                    pdf_path = convert_pptx_to_pdf(input_path, output_dir=tmp_dir)
                     pdf_bytes = pathlib.Path(pdf_path).read_bytes()
             except DocConversionError as doc_conversion_error:
                 raise DocConversionFailedError(str(doc_conversion_error))
@@ -1054,7 +1233,13 @@ class LocalFileDownloadApi(Resource):
         # fetch through this endpoint, so this one branch covers them both.
         if ext in ("tif", "tiff"):
             try:
-                png_bytes = _convert_tiff_to_png_bytes(normalized)
+                if _from_storage:
+                    with tempfile.TemporaryDirectory(prefix="dify_preview_tif_") as tmp_dir:
+                        input_path = os.path.join(tmp_dir, f"input.{ext}")
+                        pathlib.Path(input_path).write_bytes(_raw_bytes)
+                        png_bytes = _convert_tiff_to_png_bytes(input_path)
+                else:
+                    png_bytes = _convert_tiff_to_png_bytes(normalized)
             except Exception as tiff_error:
                 raise DocConversionFailedError(str(tiff_error)) from tiff_error
             download_name = os.path.splitext(file_name)[0] + ".png"
@@ -1077,7 +1262,7 @@ class LocalFileDownloadApi(Resource):
         }
         if ext in image_mimetypes:
             return send_file(
-                normalized,
+                io.BytesIO(_raw_bytes),
                 mimetype=image_mimetypes[ext],
                 as_attachment=False,
                 download_name=file_name,
@@ -1091,7 +1276,13 @@ class LocalFileDownloadApi(Resource):
         # through the same text branch (additive, for the 文档禁传检测
         # preview — the masking pipeline itself never touches csv).
         if ext in ("txt", "csv"):
-            text, _codec = read_text_file(normalized)
+            if _from_storage:
+                with tempfile.TemporaryDirectory(prefix="dify_preview_txt_") as tmp_dir:
+                    input_path = os.path.join(tmp_dir, f"input.{ext}")
+                    pathlib.Path(input_path).write_bytes(_raw_bytes)
+                    text, _codec = read_text_file(input_path)
+            else:
+                text, _codec = read_text_file(normalized)
             # send_file appends "; charset=utf-8" itself for in-memory bytes;
             # passing an explicit charset here would duplicate it.
             return send_file(
@@ -1117,7 +1308,7 @@ class LocalFileDownloadApi(Resource):
         }
         if ext in audio_mimetypes:
             return send_file(
-                normalized,
+                io.BytesIO(_raw_bytes),
                 mimetype=audio_mimetypes[ext],
                 as_attachment=False,
                 download_name=file_name,
@@ -1129,7 +1320,7 @@ class LocalFileDownloadApi(Resource):
             else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         )
         return send_file(
-            normalized,
+            io.BytesIO(_raw_bytes),
             mimetype=mimetype,
             as_attachment=False,
             download_name=file_name,

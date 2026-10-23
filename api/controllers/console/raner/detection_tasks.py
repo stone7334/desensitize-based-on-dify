@@ -43,6 +43,7 @@ from models.detection_task import (
 )
 from models.model import UploadFile
 from services.dataset_service import DatasetService, DocumentService
+from services.file_manager_service import FileManagerService
 from tasks.detection_task import _clean_up_single_document
 
 from .ner import (
@@ -52,6 +53,19 @@ from .ner import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 文档库文件标识：``filemanager://<file_id>/<original_name>``。
+# 批量检测任务不再依赖本地绝对路径，而是存这个稳定标识；worker 检测前
+# 通过 FileManagerService + storage.download 物化成临时文件。
+LIBRARY_FILE_PREFIX = "filemanager://"
+
+
+def _parse_library_file_ref(raw: str) -> str | None:
+    """从文档库标识中取出 file_id；非标识返回 None。"""
+    if not raw.startswith(LIBRARY_FILE_PREFIX):
+        return None
+    file_id = raw[len(LIBRARY_FILE_PREFIX):].split("/", 1)[0].strip()
+    return file_id or None
 
 
 # ---------------------------------------------------------------------------
@@ -404,7 +418,52 @@ class DetectionTaskListApi(Resource):
         if args.kind not in (TaskKind.BATCH, TaskKind.OFFLINE_BATCH):
             return {"error": "Invalid task kind."}, 400
 
-        validated = _validate_local_file_paths(args.file_paths)
+        # 文档库标识与本地绝对路径可混用；标识仅用于 kind=3（文档禁传
+        # 检测）——kind=2 的流水线仍走本地文件上传/建文档。
+        library_refs: list[str] = []
+        local_paths: list[str] = []
+        for raw in args.file_paths:
+            if _parse_library_file_ref(raw):
+                if args.kind != TaskKind.OFFLINE_BATCH:
+                    return {"error": "Library file references are only supported for offline batch tasks."}, 400
+                library_refs.append(raw)
+            else:
+                local_paths.append(raw)
+
+        validated = _validate_local_file_paths(local_paths)
+
+        # 解析文档库标识：校验归属当前用户/数据集、扩展名受支持，并
+        # 归一化为 ``filemanager://<file_id>/<original_name>``。
+        resolved_library: list[tuple[str, str, int | None]] = []
+        seen_library_ids: set[str] = set()
+        for raw in library_refs:
+            file_id = _parse_library_file_ref(raw)
+            if not file_id or file_id in seen_library_ids:
+                continue
+            row = FileManagerService.get_file(
+                tenant_id=current_tenant_id,
+                dataset_id=dataset_id_str,
+                owner_id=current_user.id,
+                file_id=file_id,
+            )
+            if row is None:
+                from werkzeug.exceptions import NotFound
+
+                raise NotFound(f"File not found: {raw}")
+            ext = (row.ext or "").lower().lstrip(".")
+            if not ext:
+                ext = os.path.splitext(row.original_name)[1].lstrip(".").lower()
+            if ext not in LOCAL_FILE_ALLOWED_EXTENSIONS:
+                from werkzeug.exceptions import Forbidden
+
+                raise Forbidden(f"Unsupported file extension .{ext} for file: {row.original_name}")
+            seen_library_ids.add(file_id)
+            resolved_library.append((
+                f"{LIBRARY_FILE_PREFIX}{row.id}/{row.original_name}",
+                row.original_name,
+                row.size_bytes,
+            ))
+
         mode = args.mode or get_current_pii_mode()
 
         task = DetectionTask(
@@ -419,7 +478,7 @@ class DetectionTaskListApi(Resource):
             # 2 = 文档上传检测（批量任务，upload→index→detect），3 =
             # 文档禁传检测（批量任务，本地直接检测、不建文档）。
             kind=args.kind,
-            total_files=len(validated),
+            total_files=len(validated) + len(resolved_library),
             completed_files=0,
             failed_files=0,
             current_file_index=0,
@@ -447,6 +506,22 @@ class DetectionTaskListApi(Resource):
                 char_count=None,
                 # 与任务的 NOT_STARTED 对应：开始检测时的重置逻辑
                 # 会把文件归位为 PENDING 后才派发执行。
+                status=TaskFileStatus.NOT_STARTED,
+                document_id=None,
+                error_message=None,
+            )
+            db.session.add(task_file)
+
+        # 文档库文件行：file_path 存稳定标识，worker 检测时再解析下载。
+        for library_path, library_name, library_size in resolved_library:
+            task_file = DetectionTaskFile(
+                task_id=task.id,
+                tenant_id=current_tenant_id,
+                dataset_id=dataset_id_str,
+                file_path=library_path,
+                file_name=library_name,
+                file_size=library_size,
+                char_count=None,
                 status=TaskFileStatus.NOT_STARTED,
                 document_id=None,
                 error_message=None,

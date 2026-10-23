@@ -66,6 +66,14 @@ export type LocalFileStage
 
 export type LocalFilePerStage = Record<string, LocalFileStage>
 
+/** 可排序的数据列（状态/字符数列不参与排序）。 */
+export type LocalFileSortField = 'name' | 'size' | 'mtime' | 'upload_time'
+export type LocalFileSortDir = 'asc' | 'desc'
+export type LocalFileDetectionTime = {
+  startedAt: string | null
+  completedAt: string | null
+}
+
 type LocalFileListProps = {
   files: LocalFileInfo[]
   selectedPaths: string[]
@@ -87,6 +95,26 @@ type LocalFileListProps = {
    */
   detectedPaths?: Set<string>
   onFilePreview?: (path: string) => void
+  /**
+   * 列头排序（文档禁传检测批次页）：三个 props 同时传入时表头可点击排序；
+   * 不传时保持静态表头，文档上传检测页行为不变。
+   */
+  sortBy?: LocalFileSortField
+  sortDir?: LocalFileSortDir
+  onSortChange?: (field: LocalFileSortField) => void
+  /** 是否显示「字符数」列（默认显示）；文档禁传检测批次页不展示该列。 */
+  showCharCount?: boolean
+  /**
+   * 文档禁传检测批次页：时间列改为「上传时间」+「检测开始时间」+「检测结束时间」，
+   * 不再显示「文件修改时间」与「上传(检测)时间」。
+   */
+  showDetectionColumns?: boolean
+  /** 每个路径的检测起止时间（来自 kind=3 任务明细），键与 absolute_path 一致。 */
+  detectionTimes?: Map<string, LocalFileDetectionTime>
+  /** 每个路径的检测次数，供状态列显示「已检测 X 次」。 */
+  detectedFileCounts?: Map<string, number>
+  /** 点击状态列超链接 → 打开该文件的历史检测记录弹窗。 */
+  onOpenFileHistory?: (path: string) => void
 }
 
 const LocalFileList: FC<LocalFileListProps> = ({
@@ -98,6 +126,14 @@ const LocalFileList: FC<LocalFileListProps> = ({
   onNavigateDocument,
   detectedPaths,
   onFilePreview,
+  sortBy,
+  sortDir,
+  onSortChange,
+  showCharCount = true,
+  showDetectionColumns = false,
+  detectionTimes,
+  detectedFileCounts,
+  onOpenFileHistory,
 }) => {
   const { t } = useTranslation()
   const pageSize = pagination.limit ?? 50
@@ -127,18 +163,25 @@ const LocalFileList: FC<LocalFileListProps> = ({
   // 临时占位：批量任务文件列表的状态列暂不展示具体状态，统一显示"-"。
   // 原状态渲染逻辑（按 fileStage/document_id/available 判定 已检测/失败/
   // 检测中/未检测）已移除，需要恢复时从 git 历史找回。
-  // 文档禁传检测（批量任务）传入了 detectedPaths 时改为绿色状态点 + 已检测。
+  // 文档禁传检测（批量任务）传入了 detectedPaths 时改为绿色状态点 + 已检测 X 次（超链接）。
   const renderStatus = (file: LocalFileInfo) => {
     if (detectedPaths?.has(file.absolute_path)) {
+      const count = detectedFileCounts?.get(file.absolute_path) ?? 1
+      const availableLabel = t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })
+      const timesLabel = t('sensitiveDetection.localFile.timesUnit', { ns: 'datasetDocuments' })
+      const label = `${availableLabel} ${count}${timesLabel}`
       return (
         <span
           className="inline-flex items-center"
-          title={t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
+          title={label}
         >
           <StatusDot status="success" className="mr-2" />
-          <span className="text-xs text-util-colors-green-green-600">
-            {t('sensitiveDetection.localFile.statusAvailable', { ns: 'datasetDocuments' })}
-          </span>
+          <a
+            className="cursor-pointer text-xs text-util-colors-green-green-600 underline hover:text-util-colors-green-green-700"
+            onClick={onOpenFileHistory ? () => onOpenFileHistory(file.absolute_path) : undefined}
+          >
+            {label}
+          </a>
         </span>
       )
     }
@@ -146,6 +189,48 @@ const LocalFileList: FC<LocalFileListProps> = ({
       <span className="text-xs text-text-tertiary">-</span>
     )
   }
+
+  // 可排序列头：未传 onSortChange 时渲染静态文本（文档上传检测页），
+  // 传入后点击切换列排序，箭头指示当前排序字段与方向。
+  const renderSortableHeader = (field: LocalFileSortField, label: string, className?: string) => {
+    if (!onSortChange)
+      return <td className={className}>{label}</td>
+    const isActive = sortBy === field
+    const isDesc = isActive && sortDir === 'desc'
+    return (
+      <td className={className}>
+        <button
+          type="button"
+          className="flex items-center bg-transparent p-0 text-left hover:text-text-secondary"
+          onClick={() => onSortChange(field)}
+        >
+          {label}
+          <span
+            className={cn(
+              'ml-0.5 i-ri-arrow-down-line size-3 transition-all',
+              isActive ? 'text-text-tertiary' : 'text-text-disabled',
+              isActive && !isDesc ? 'rotate-180' : '',
+            )}
+          />
+        </button>
+      </td>
+    )
+  }
+
+  // ISO 时间字符串 → 表格时间格式；无效/缺失显示 '-'。
+  const formatIsoTime = (iso?: string | null) => {
+    if (!iso)
+      return '-'
+    const ms = new Date(iso).getTime()
+    if (Number.isNaN(ms))
+      return '-'
+    return formatTime({ date: ms, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
+  }
+
+  // 表格总宽随时间列形态调整：名称列保持 460px。
+  // 默认 1164px（含字符数）；隐藏字符数 1068px；
+  // 检测列形态 1196px（上传时间 + 检测开始 + 检测结束）。
+  const tableWidth = showDetectionColumns ? 1196 : (showCharCount ? 1164 : 1068)
 
   return (
     <div className="relative mt-3 flex size-full flex-col">
@@ -157,9 +242,14 @@ const LocalFileList: FC<LocalFileListProps> = ({
       >
         {/* 固定总宽 + table-fixed（与 masking-local-file-list 一致）：侧边栏
             打开挤压容器时列宽不变，容器出横向滚动条而非压缩表头换行。
-            48+460+96+96+128+128+128+80 = 1164px，名称列自动分得 460px。 */}
-        <table className="w-[1164px] min-w-[1164px] table-fixed border-collapse border-0 text-sm">
-          <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
+            48+460+96+96+128+128+128+80 = 1164px，名称列自动分得 460px；
+            隐藏字符数列时总宽减 96px。 */}
+        <table
+          className="table-fixed border-collapse border-0 text-sm"
+          style={{ width: `${tableWidth}px`, minWidth: `${tableWidth}px` }}
+        >
+          {/* 表头固定在滚动容器顶部（sticky），行数据在其下滚动。 */}
+          <thead className="sticky top-0 z-10 h-8 border-b border-divider-subtle bg-components-panel-bg text-xs/8 font-medium text-text-tertiary uppercase">
             <tr>
               <td className="w-12">
                 <div className="flex items-center" onClick={e => e.stopPropagation()}>
@@ -172,24 +262,50 @@ const LocalFileList: FC<LocalFileListProps> = ({
                   #
                 </div>
               </td>
-              <td>
-                {t('list.table.header.fileName', { ns: 'datasetDocuments' })}
-              </td>
-              <td className="w-24">
-                {t('sensitiveDetection.localFile.fileSize', { ns: 'datasetDocuments' })}
-              </td>
-              <td className="w-24">
-                {t('sensitiveDetection.localFile.columnCharCount', { ns: 'datasetDocuments' })}
-              </td>
+              {renderSortableHeader('name', t('list.table.header.fileName', { ns: 'datasetDocuments' }))}
+              {renderSortableHeader(
+                'size',
+                t('sensitiveDetection.localFile.fileSize', { ns: 'datasetDocuments' }),
+                'w-24',
+              )}
+              {showCharCount && (
+                <td className="w-24">
+                  {t('sensitiveDetection.localFile.columnCharCount', { ns: 'datasetDocuments' })}
+                </td>
+              )}
               <td className="w-32">
                 {t('sensitiveDetection.localFile.columnAvailable', { ns: 'datasetDocuments' })}
               </td>
-              <td className="w-32">
-                {t('sensitiveDetection.localFile.columnModTime', { ns: 'datasetDocuments' })}
-              </td>
-              <td className="w-32">
-                {t('sensitiveDetection.localFile.columnUploadTime', { ns: 'datasetDocuments' })}
-              </td>
+              {showDetectionColumns
+                ? renderSortableHeader(
+                    'upload_time',
+                    t('fileManager.uploadTime', { ns: 'datasetDocuments' }),
+                    'w-32',
+                  )
+                : (
+                    <>
+                      {renderSortableHeader(
+                        'mtime',
+                        t('sensitiveDetection.localFile.columnModTime', { ns: 'datasetDocuments' }),
+                        'w-32',
+                      )}
+                      {renderSortableHeader(
+                        'upload_time',
+                        t('sensitiveDetection.localFile.columnUploadTime', { ns: 'datasetDocuments' }),
+                        'w-32',
+                      )}
+                    </>
+                  )}
+              {showDetectionColumns && (
+                <>
+                  <td className="w-32">
+                    {t('sensitiveDetection.localFile.columnDetectStart', { ns: 'datasetDocuments' })}
+                  </td>
+                  <td className="w-32">
+                    {t('sensitiveDetection.localFile.columnDetectEnd', { ns: 'datasetDocuments' })}
+                  </td>
+                </>
+              )}
               <td className="w-20">
                 {t('list.table.header.action', { ns: 'datasetDocuments' })}
               </td>
@@ -256,22 +372,44 @@ const LocalFileList: FC<LocalFileListProps> = ({
                   <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
                     {formatFileSize(file.size)}
                   </td>
-                  <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
-                    {formatCharCount(file.char_count)}
-                  </td>
+                  {showCharCount && (
+                    <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
+                      {formatCharCount(file.char_count)}
+                    </td>
+                  )}
                   <td className="text-left">
                     {renderStatus(file)}
                   </td>
-                  <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
-                    {file.mtime
-                      ? formatTime({ date: file.mtime * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
-                      : '-'}
-                  </td>
-                  <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
-                    {file.upload_time
-                      ? formatTime({ date: file.upload_time * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
-                      : '-'}
-                  </td>
+                  {showDetectionColumns
+                    ? (
+                        <>
+                          <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
+                            {file.upload_time
+                              ? formatTime({ date: file.upload_time * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
+                              : '-'}
+                          </td>
+                          <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
+                            {formatIsoTime(detectionTimes?.get(file.absolute_path)?.startedAt)}
+                          </td>
+                          <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
+                            {formatIsoTime(detectionTimes?.get(file.absolute_path)?.completedAt)}
+                          </td>
+                        </>
+                      )
+                    : (
+                        <>
+                          <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
+                            {file.mtime
+                              ? formatTime({ date: file.mtime * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
+                              : '-'}
+                          </td>
+                          <td className={cn('text-xs', rowTextColor || 'text-text-tertiary')}>
+                            {file.upload_time
+                              ? formatTime({ date: file.upload_time * 1000, dateFormat: t('segment.dateTimeFormat', { ns: 'datasetDocuments' }) })
+                              : '-'}
+                          </td>
+                        </>
+                      )}
                   <td>
                     <div className="flex items-center" onClick={e => e.stopPropagation()}>
                       <button

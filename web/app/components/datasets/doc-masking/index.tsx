@@ -8,7 +8,7 @@ import { Input } from '@langgenius/dify-ui/input'
 import { Textarea } from '@langgenius/dify-ui/textarea'
 import { toast } from '@langgenius/dify-ui/toast'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useBoolean } from 'ahooks'
+import { useBoolean, useDebounce } from 'ahooks'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import ErrorBoundary from '@/app/components/base/error-boundary'
@@ -25,8 +25,11 @@ import {
   runDocMaskingTask,
   stopDocMaskingTask,
 } from '@/service/knowledge/doc-masking-tasks'
-import { browseLocalDirectory } from '@/service/knowledge/sensitive-detection'
-import LocalFileTree from '../sensitive-detection/components/local-file-tree'
+import {
+  fetchFiles,
+  fetchFolderTree,
+} from '@/service/knowledge/file-manager'
+import FolderTree from '../file-manager/folder-tree'
 import { useLocalFilePageState } from '../sensitive-detection/hooks/use-local-file-page-state'
 import DocMaskingHeader from './components/doc-masking-header'
 import DocMaskingSidebar from './components/doc-masking-sidebar'
@@ -57,7 +60,6 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     setSelectedPaths,
     expandedFolders,
     toggleFolderExpanded,
-    resetInvalidLocalState,
     isDetecting: localIsDetectingFlag,
     setIsDetecting: setLocalIsDetecting,
   } = useLocalFilePageState('', `doc-masking-state-${datasetId}`)
@@ -251,60 +253,52 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     }
   }, [])
 
-  // Right panel: files at currentPath
-  const {
-    data: localRes,
-    isFetching: isLocalFetching,
-    error: localBrowseQueryError,
-    refetch: refetchLocalBrowse,
-  } = useQuery({
-    // No pager UI on the masking file list: limit=0 makes the browse
-    // endpoint return every file of the folder in one response.
-    queryKey: ['localBrowse', datasetId, currentPath],
-    queryFn: () => browseLocalDirectory(datasetId, {
-      path: currentPath,
-      page: 1,
-      limit: 0,
-      masking: true,
-    }),
-    retry: false,
+  // Left panel: the same document-library folder tree 文档管理 uses.
+  const { data: treeRes, isFetching: isTreeFetching, refetch: refetchTree } = useQuery({
+    queryKey: ['fileManagerTree', datasetId],
+    queryFn: () => fetchFolderTree(datasetId),
+    staleTime: 30_000,
+  })
+  const tree = treeRes?.tree ?? []
+
+  // Right panel: files directly under the selected folder. The tree/folder
+  // UI is folder-scoped exactly like 文档管理 (no "all files" root view).
+  const { data: filesRes, isFetching: isFilesFetching } = useQuery({
+    queryKey: ['docMaskingFiles', datasetId, currentPath],
+    queryFn: () => fetchFiles(datasetId, currentPath),
+    enabled: !!currentPath,
     placeholderData: keepPreviousData,
-    // 全局 staleTime 是 5 分钟，目录内容会随时变化（新建/删除文件），
-    // 这里必须始终视为过期：重进目录/切回页面时后台重新拉取。
     staleTime: 0,
   })
 
-  // Tree root: drive folders from the same root-level browse call
-  const { data: rootBrowseRes } = useQuery({
-    queryKey: ['localBrowseRoot', datasetId],
-    queryFn: () => browseLocalDirectory(datasetId, { path: '', page: 1, limit: 200 }),
-    retry: false,
-    staleTime: 0,
-  })
+  // Map document-library rows onto the existing local-file row model so the
+  // table columns / styles / interactions stay untouched. `absolute_path`
+  // carries the stable identifier the backend understands.
+  const allFiles: LocalFileInfo[] = useMemo(() => (filesRes?.files ?? []).map(f => ({
+    name: f.original_name,
+    absolute_path: `filemanager://${f.id}/${f.original_name}`,
+    extension: f.ext,
+    size: f.size_bytes,
+    mtime: (() => {
+      const ts = f.updated_at || f.created_at
+      return ts ? Math.floor(new Date(ts).getTime() / 1000) : 0
+    })(),
+    upload_time: f.created_at ? Math.floor(new Date(f.created_at).getTime() / 1000) : null,
+    char_count: null,
+    document_id: null,
+  })), [filesRes])
 
-  const rootFolders = rootBrowseRes?.folders ?? []
+  // Simple front-end keyword filter + sort (same pattern as offline-detection).
+  const [keyword, setKeyword] = useState('')
+  const debouncedKeyword = useDebounce(keyword, { wait: 500 })
 
-  const localBrowseError = useMemo<string | null>(() => {
-    if (!localBrowseQueryError)
-      return null
-    const err = localBrowseQueryError as unknown as { message?: string }
-    return err?.message || t('docMasking.notInWhitelist', { ns: 'datasetDocuments' })
-  }, [localBrowseQueryError, t])
-
-  // The directory remembered in localStorage was renamed/moved on disk and
-  // browse-local 404s (baseFetch rethrows non-2xx as a raw Response object).
-  // Reset to the drive-root view and clear stale selections so the page
-  // recovers instead of staying stuck on the error.
-  useEffect(() => {
-    const err = localBrowseQueryError as unknown
-    if (!(err instanceof Response) || err.status !== 404)
-      return
-    resetInvalidLocalState()
-    toast.error(t('docMasking.pathMovedOrDeleted', { ns: 'datasetDocuments' }))
-  }, [localBrowseQueryError, resetInvalidLocalState, t])
-
-  const localFiles: LocalFileInfo[] = useMemo(() => localRes?.files.data ?? [], [localRes])
-  const localTotal = localRes?.files.total ?? 0
+  const localFiles: LocalFileInfo[] = useMemo(() => {
+    const kw = debouncedKeyword.trim().toLowerCase()
+    if (!kw)
+      return allFiles
+    return allFiles.filter(f => f.name.toLowerCase().includes(kw))
+  }, [allFiles, debouncedKeyword])
+  const localTotal = localFiles.length
 
   const selectedFileDetails = useMemo(() => {
     if (selectedPaths.length === 0)
@@ -422,53 +416,34 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
 
   // -------------------------- Render --------------------------------------
   const renderLocalContent = () => {
-    if (isLocalFetching && !localRes)
+    if (isTreeFetching && tree.length === 0)
       return <Loading type="app" />
 
-    if (localBrowseError) {
-      return (
-        <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
-          {localBrowseError}
-        </div>
-      )
-    }
-
-    const isEmptyFolder = !!currentPath && localFiles.length === 0 && localTotal === 0
+    const isEmptyFolder = !!currentPath && !isFilesFetching && localTotal === 0
 
     return (
       <div
         ref={containerRef}
         className={`flex h-full min-h-0 grow gap-1 rounded-xl bg-background-default-subtle ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
       >
-        {/* Left panel: directory tree */}
+        {/* Left panel: 文档库目录树（只读，和文档管理的左栏一致） */}
         <div
           className="flex h-full shrink-0 flex-col overflow-hidden rounded-xl border border-divider-intense bg-components-panel-bg"
           style={{ width: `${leftWidth}px` }}
         >
-          {localRes?.parent_path && (
-            <button
-              type="button"
-              onClick={() => setCurrentPath(localRes.parent_path!)}
-              disabled={localIsDetectingFlag}
-              className="mt-2 mb-1 ml-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-text-tertiary hover:bg-state-base-hover hover:text-text-primary disabled:opacity-50"
-            >
-              ↑
-              {' '}
-              {localRes.parent_path}
-            </button>
-          )}
-          <div className="min-h-0 flex-1 overflow-auto py-1">
-            <LocalFileTree
-              datasetId={datasetId}
-              rootFolders={rootFolders}
-              selectedPath={currentPath}
-              expandedFolders={expandedFolders}
-              onFolderSelect={(p) => {
-                setCurrentPath(p)
-              }}
-              onToggleExpand={toggleFolderExpanded}
-            />
-          </div>
+          <FolderTree
+            datasetId={datasetId}
+            tree={tree}
+            selectedFolderId={currentPath || null}
+            expandedIds={expandedFolders}
+            onToggleExpand={toggleFolderExpanded}
+            onSelect={(id) => {
+              setCurrentPath(id ?? '')
+              setKeyword('')
+            }}
+            onRefresh={() => refetchTree()}
+            readOnly
+          />
         </div>
 
         {/* Resizable divider */}
@@ -487,22 +462,30 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
         {/* Right panel: file list */}
         <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-divider-intense bg-components-panel-bg">
           <div className="flex h-full min-h-0 flex-col px-3 py-3">
-            {isEmptyFolder
+            {!currentPath
               ? (
                   <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
-                    {t('docMasking.emptyFolder', { ns: 'datasetDocuments' })}
+                    {t('fileManager.selectFolderHint', { ns: 'datasetDocuments' })}
                   </div>
                 )
-              : (
-                  <MaskingLocalFileList
-                    datasetId={datasetId}
-                    files={localFiles}
-                    selectedPaths={selectedPaths}
-                    onSelectedPathsChange={handleSelectedPathsChange}
-                    isDetecting={localIsDetectingFlag}
-                    onPreviewFile={handlePreviewFile}
-                  />
-                )}
+              : isFilesFetching && !filesRes
+                ? <Loading type="app" />
+                : isEmptyFolder
+                  ? (
+                      <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
+                        {t('docMasking.emptyFolder', { ns: 'datasetDocuments' })}
+                      </div>
+                    )
+                  : (
+                      <MaskingLocalFileList
+                        datasetId={datasetId}
+                        files={localFiles}
+                        selectedPaths={selectedPaths}
+                        onSelectedPathsChange={handleSelectedPathsChange}
+                        isDetecting={localIsDetectingFlag}
+                        onPreviewFile={handlePreviewFile}
+                      />
+                    )}
           </div>
         </div>
       </div>
@@ -519,9 +502,22 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
         embeddingAvailable={embeddingAvailable}
         showSidebar={showSidebar}
         onToggleSidebar={() => setShowSidebar(!showSidebar)}
-        onRefresh={() => refetchLocalBrowse()}
-        refreshing={isLocalFetching}
+        onRefresh={() => { refetchTree() }}
+        refreshing={isTreeFetching}
       />
+      {currentPath && (
+        <div className="flex items-center gap-2 px-6 pb-1">
+          <div className="relative w-[200px]">
+            <span className="absolute top-1/2 left-2 i-ri-search-line size-4 -translate-y-1/2 text-components-input-text-placeholder" />
+            <Input
+              className="pl-[26px]"
+              value={keyword}
+              onChange={e => setKeyword(e.target.value)}
+              placeholder={t('operation.search', { ns: 'common' })}
+            />
+          </div>
+        </div>
+      )}
       <div className="flex h-0 grow flex-row px-6 pt-4">
         <div className="flex min-h-0 min-w-0 grow flex-col pr-3 pb-3">
           {renderLocalContent()}

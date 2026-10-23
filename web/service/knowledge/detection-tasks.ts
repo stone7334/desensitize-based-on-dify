@@ -274,8 +274,59 @@ export function getDetectionTaskFileEntities(
   )
 }
 
-export function listDetectedFilePaths(datasetId: string): Promise<{ paths: string[] }> {
-  return get<{ paths: string[] }>(`/datasets/${datasetId}/detection-tasks/detected-paths`)
+export type DetectedFileInfo = {
+  path: string
+  /** Total number of completed detection runs for this file (kind=3). */
+  detection_count: number
+  /** Most recent detection window (kind=3 offline batch task rows). */
+  started_at: string | null
+  completed_at: string | null
+}
+
+export function listDetectedFilePaths(datasetId: string): Promise<{ paths: string[], items: DetectedFileInfo[] }> {
+  return get<{ paths: string[], items: DetectedFileInfo[] }>(`/datasets/${datasetId}/detection-tasks/detected-paths`)
+}
+
+/** One entity item inside a detection-history record (backend JSON). */
+export type DetectionEntityRecord = {
+  type?: string
+  entity_text?: string
+  entity_type?: string
+  kind?: string
+  location?: string | number
+  [key: string]: unknown
+}
+
+export type FileHistoryRecord = {
+  task_id: string
+  task_name: string
+  task_status: string
+  kind: number
+  file_status: string
+  error_message: string | null
+  file_size: number | null
+  char_count: number | null
+  started_at: string | null
+  completed_at: string | null
+  total_tokens: number
+  completion_tokens: number | null
+  llm_latency: number | null
+  text_entities_count: number
+  image_entities_count: number
+  text_entities: DetectionEntityRecord[]
+  image_entities: DetectionEntityRecord[]
+  created_at: string | null
+}
+
+export type FileHistoryResponse = {
+  path: string
+  total: number
+  items: FileHistoryRecord[]
+}
+
+export function getFileDetectionHistory(datasetId: string, path: string): Promise<FileHistoryResponse> {
+  const sp = new URLSearchParams({ path })
+  return get<FileHistoryResponse>(`/datasets/${datasetId}/detection-tasks/file-history?${sp.toString()}`)
 }
 
 // ----------------------------------------------------------------------------

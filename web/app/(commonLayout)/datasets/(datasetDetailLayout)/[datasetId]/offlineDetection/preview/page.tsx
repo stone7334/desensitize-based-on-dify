@@ -14,6 +14,10 @@ import {
   getDetectedFileByPath,
   getDetectionTaskFileEntities,
 } from '@/service/knowledge/detection-tasks'
+import {
+  fetchFileManagerPreviewArrayBuffer,
+  fetchFileManagerPreviewText,
+} from '@/service/knowledge/file-manager'
 
 type IProps = {
   params: Promise<{ datasetId: string }>
@@ -40,6 +44,27 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
   const { t } = useTranslation()
 
   const filePath = searchParams.get('path') || ''
+
+  // 文档库文件标识 ``filemanager://<file_id>/<name>``：原文内容走文档管理
+  // 现成的 preview 接口，不依赖本地磁盘路径。
+  const LIBRARY_FILE_PREFIX = 'filemanager://'
+  const libraryFileId = filePath.startsWith(LIBRARY_FILE_PREFIX)
+    ? filePath.slice(LIBRARY_FILE_PREFIX.length).split('/')[0]
+    : null
+  const bufferLoader = useMemo(
+    () => libraryFileId
+      ? (getAbortController?: (controller: AbortController) => void) =>
+          fetchFileManagerPreviewArrayBuffer(datasetId, libraryFileId, getAbortController)
+      : undefined,
+    [datasetId, libraryFileId],
+  )
+  const textLoader = useMemo(
+    () => libraryFileId
+      ? (getAbortController?: (controller: AbortController) => void) =>
+          fetchFileManagerPreviewText(datasetId, libraryFileId, getAbortController)
+      : undefined,
+    [datasetId, libraryFileId],
+  )
 
   // Resolve the latest DETECTED offline task-file row for this path.
   const { data: fileRes } = useQuery({
@@ -126,6 +151,7 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
         detectionOnly
         entities={entities}
         entitiesLoading={entitiesLoading}
+        dataLoader={bufferLoader}
       />
     )
   }
@@ -138,6 +164,7 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
         detectionOnly
         entities={entities}
         entitiesLoading={entitiesLoading}
+        dataLoader={bufferLoader}
       />
     )
   }
@@ -150,6 +177,7 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
         detectionOnly
         entities={entities}
         entitiesLoading={entitiesLoading}
+        dataLoader={textLoader}
       />
     )
   }
@@ -163,6 +191,7 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
         entities={entities}
         entitiesLoading={entitiesLoading}
         taskFileId={taskFile?.id}
+        dataLoader={textLoader}
       />
     )
   }
@@ -175,6 +204,7 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
       detectionOnly
       entities={entities}
       entitiesLoading={entitiesLoading}
+      dataLoader={bufferLoader}
     />
   )
 }

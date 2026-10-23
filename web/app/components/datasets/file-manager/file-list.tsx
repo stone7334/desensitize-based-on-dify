@@ -131,6 +131,8 @@ type FileListProps = {
   sortBy: string
   sortDir: SortOrder
   onSortChange: (field: string) => void
+  // Debounced keyword from the header toolbar; filters files by name.
+  keyword: string
 }
 
 const FileList: FC<FileListProps> = memo(({
@@ -146,18 +148,28 @@ const FileList: FC<FileListProps> = memo(({
   sortBy,
   sortDir,
   onSortChange,
+  keyword,
 }) => {
   const { t } = useTranslation()
   const [deleting, setDeleting] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null)
   const [scrollHover, setScrollHover] = useState(false)
 
-  const totalPages = Math.max(1, Math.ceil(files.length / pageSize))
+  // Client-side name filter; the keyword arrives already debounced from the
+  // header toolbar in index.tsx.
+  const filteredFiles = useMemo(() => {
+    const kw = keyword.trim().toLowerCase()
+    if (!kw)
+      return files
+    return files.filter(f => f.original_name.toLowerCase().includes(kw))
+  }, [files, keyword])
+
+  const totalPages = Math.max(1, Math.ceil(filteredFiles.length / pageSize))
   const safePage = Math.min(page, totalPages)
   const pagedFiles = useMemo(() => {
     const start = (safePage - 1) * pageSize
-    return files.slice(start, start + pageSize)
-  }, [files, safePage, pageSize])
+    return filteredFiles.slice(start, start + pageSize)
+  }, [filteredFiles, safePage, pageSize])
 
   const allIds = useMemo(() => pagedFiles.map(f => f.id), [pagedFiles])
   const allSelected = allIds.length > 0 && allIds.every(id => selectedIds.includes(id))
@@ -395,7 +407,7 @@ const FileList: FC<FileListProps> = memo(({
       </div>
 
       {/* Pagination */}
-      {files.length > 0 && (
+      {filteredFiles.length > 0 && (
         <Pagination
           className="shrink-0 border-t border-divider-subtle"
           page={safePage}

@@ -25,8 +25,11 @@ signal delivery needed, and because the masker raises before its
 
 import logging
 import os
+import pathlib
 import shutil
 import tempfile
+from contextlib import contextmanager
+from datetime import datetime
 from typing import TypedDict
 
 from celery import shared_task
@@ -36,6 +39,7 @@ from sqlalchemy import func, select
 
 from core.rag.extractor.doc_converter import convert_docx_to_doc, convert_xlsx_to_xls
 from extensions.ext_database import db
+from extensions.ext_storage import storage
 from internal.masking_common import MaskingInterruptedError
 from libs.datetime_utils import beijing_now
 from models.dataset import Dataset
@@ -45,8 +49,96 @@ from models.doc_masking_task import (
     DocMaskingTaskFileStatus,
     DocMaskingTaskStatus,
 )
+from services.file_manager_service import FileManagerService
 
 logger = logging.getLogger(__name__)
+
+# 与 controller 侧保持一致的文档库文件标识前缀。
+LIBRARY_FILE_PREFIX = "filemanager://"
+
+# 脱敏文件写入 storage 的 key 模板；tenant/task/file 维度分组，
+# 方便后续按任务清理过期产物。
+MASKED_STORAGE_KEY_TEMPLATE = "masked_outputs/{tenant_id}/{task_id}/{file_id}/{timestamp}_{name}"
+
+
+def _parse_library_file_ref(raw: str) -> str | None:
+    if not raw.startswith(LIBRARY_FILE_PREFIX):
+        return None
+    file_id = raw[len(LIBRARY_FILE_PREFIX):].split("/", 1)[0].strip()
+    return file_id or None
+
+
+def _build_masked_storage_key(
+    tenant_id: str,
+    task_id: str,
+    file_id: str,
+    output_name: str,
+) -> str:
+    """Generate a stable, tenant-scoped storage key for a masked copy."""
+    ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S_%f")
+    return MASKED_STORAGE_KEY_TEMPLATE.format(
+        tenant_id=tenant_id,
+        task_id=task_id,
+        file_id=file_id,
+        timestamp=ts,
+        name=output_name,
+    )
+
+
+@contextmanager
+def _resolve_mask_io_paths(
+    task_file: DocMaskingTaskFile,
+    owner_id: str,
+):
+    """Yield ``(input_local_path, output_local_path, file_id_or_None)``.
+
+    For document-library files (``filemanager://…``) the input is
+    downloaded from storage into a temp dir and the output path is set
+    inside the same temp dir so the masker's ``save()`` writes to a disk
+    that will be uploaded back to storage.  The caller is responsible for
+    uploading and cleaning up.
+
+    For local absolute paths, the paths are returned as-is with ``None``
+    as the third element — the caller keeps its original on-disk save
+    path and skips any storage round-trip (back-compat with pre-storage
+    tasks).
+    """
+    file_path = task_file.file_path
+    file_id = _parse_library_file_ref(file_path)
+    if not file_id:
+        # 本地路径 — 原样返回，让原有逻辑继续工作。
+        # output_path 的计算由 caller（worker 主体）负责。
+        yield file_path, None, None
+        return
+
+    tenant_id = task_file.tenant_id
+    dataset_id = task_file.dataset_id
+    row = FileManagerService.get_file(
+        tenant_id=tenant_id,
+        dataset_id=dataset_id,
+        owner_id=owner_id,
+        file_id=file_id,
+    )
+    if row is None:
+        raise FileNotFoundError(f"File manager row not found for {file_path}")
+
+    ext = (row.ext or "").lower().lstrip(".") or os.path.splitext(row.original_name)[1].lstrip(".").lower()
+
+    with tempfile.TemporaryDirectory(prefix=f"dify_mask_library_{file_id}_") as tmp_dir:
+        # input — 从 storage 下载。
+        input_local = os.path.join(tmp_dir, f"input.{ext}")
+        storage.download(row.storage_key, input_local)
+
+        # output — 手动算，绕开 build_path（它基于 dirname(input)，
+        # 对 filemanager:// 会算出垃圾路径）。命名沿用本地模式：
+        # 源文件名去后缀 + "_masked_{timestamp}.{ext}"。
+        base = os.path.splitext(row.original_name)[0]
+        ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S_%f")
+        output_name = f"{base}_masked_{ts}.{ext}"
+        output_local = os.path.join(tmp_dir, output_name)
+
+        yield input_local, output_local, file_id
+        # tmp_dir 自动删除；如果 caller 已经把 output 上传了，本地副本就丢了——这正是我们想要的。
 
 
 class _ProgressHistoryEntry(TypedDict):
@@ -493,6 +585,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 return False
 
         output_path = None
+        # 对文档库脱敏产物，output_path 在 DB 里存 storage_key（不是
+        # 本地路径）。cleanup 需要知道用 storage.delete 而不是 os.remove。
+        output_storage_key: str | None = None
         # Tracks whether mask_file() returned. On failure, a False value
         # means the last reported stage is the one that failed; a True value
         # means every stage finished and the save/DB step after the masker
@@ -500,95 +595,104 @@ def _run_doc_masking_task_impl(self, task_id: str):
         mask_returned = False
         try:
             build_path, mask_file = _masker_for(task_file.file_name)
-            output_path = build_path(task_file.file_path)
-            # mask_file no longer writes to disk — it returns (masked_obj, stats_dict).
-            # We save AFTER the mask succeeds, inside the same try block as
-            # the DB update below, so a DB write failure cannot leave a
-            # partially-successful mask as an orphaned file on disk.
-            # Audio containers additionally report their internal pipeline
-            # stage via stage_cb so bar 2 shows the running stage; every other
-            # masker keeps the generic paragraph callback.
-            file_ext = os.path.splitext(task_file.file_name)[1].lower().lstrip(".")
-            common_kwargs = {
-                "file_path": task_file.file_path,
-                "tenant_id": tenant_id,
-                "mode": mode,
-                "scope_ctx": scope_ctx,
-                "should_stop_cb": should_stop,
-            }
-            if file_ext in AUDIO_EXTS:
-                masked_obj, stats = mask_file(
-                    progress_cb=None,
-                    stage_cb=report_stage,
-                    **common_kwargs,
-                )
-            elif file_ext in VIDEO_EXTS:
-                # Video reports nine stages (v_decode / v_vad / v_asr /
-                # v_adetect / v_mask / v_frame / v_ocr / v_detect / v_mux)
-                # through the same stage_cb the audio masker uses, so the UI
-                # can render nine per-stage progress bars.
-                masked_obj, stats = mask_file(
-                    progress_cb=None,
-                    stage_cb=report_stage,
-                    **common_kwargs,
-                )
-            else:
-                masked_obj, stats = mask_file(
-                    progress_cb=report_paragraph_progress,
-                    **common_kwargs,
-                )
-            mask_returned = True
-            # masked_obj is OOXML in memory (python-docx Document for Word,
-            # openpyxl Workbook for Excel).  For legacy .doc/.xls sources the
-            # on-disk artefact must keep the original binary format, so we
-            # save the OOXML object to a temp dir and convert it back
-            # (.docx→.doc / .xlsx→.xls) before placing it at output_path.
-            # Modern .docx/.xlsx sources are saved directly.
-            source_path_lower = task_file.file_path.lower()
-            if source_path_lower.endswith(".doc"):
-                with tempfile.TemporaryDirectory(prefix="dify_mask_doc_out_") as tmp_dir:
-                    tmp_docx = os.path.join(tmp_dir, "masked.docx")
-                    masked_obj.save(tmp_docx)
-                    convert_docx_to_doc(tmp_docx, output_dir=tmp_dir)
-                    shutil.move(os.path.join(tmp_dir, "masked.doc"), output_path)
-            elif source_path_lower.endswith(".xls"):
-                with tempfile.TemporaryDirectory(prefix="dify_mask_xls_out_") as tmp_dir:
-                    tmp_xlsx = os.path.join(tmp_dir, "masked.xlsx")
-                    masked_obj.save(tmp_xlsx)
-                    convert_xlsx_to_xls(tmp_xlsx, output_dir=tmp_dir)
-                    shutil.move(os.path.join(tmp_dir, "masked.xls"), output_path)
-            else:
-                masked_obj.save(output_path)
 
-            output_name = output_path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
-            db.session.execute(
-                DocMaskingTaskFile.__table__.update()
-                .where(DocMaskingTaskFile.id == task_file.id)
-                .values(
-                    status=DocMaskingTaskFileStatus.MASKED,
-                    output_path=output_path,
-                    output_file_name=output_name,
-                    text_entities_count=stats["text_entities_count"],
-                    image_entities_count=stats["image_entities_count"],
-                    images_masked_count=stats["images_masked_count"],
-                    # Detected-entity detail for the future type sidebar.
-                    # Empty lists are stored as NULL (same convention as the
-                    # detection pipeline's ``sensitive_entities*`` columns).
-                    masked_text_entities=stats["text_entities"] or None,
-                    masked_image_entities=stats["image_entities"] or None,
-                    # Audio masking only: VAD sentence segments for the
-                    # playback-highlight preview (NULL for other formats).
-                    transcript_segments=stats.get("transcript_segments") or None,
-                    # Video masking only: complete OCR text of every stable
-                    # picture (NULL for other formats / when 画面检测 is off).
-                    frame_ocr_segments=stats.get("frame_ocr_segments") or None,
-                    progress_history=build_progress_history(None),
-                    error_message=None,
-                    masked_at=beijing_now(),
-                    completed_at=beijing_now(),
+            # 路径解析：本地路径 vs 文档库标识。
+            with _resolve_mask_io_paths(task_file, owner_id=account.id) as (
+                input_local,
+                output_local_prebuild,
+                file_id,
+            ):
+                is_library = file_id is not None
+                mask_input_path = input_local
+                if is_library:
+                    # 文档库模式 — output_local_prebuild 已经由 contextmanager 算好了。
+                    output_path = output_local_prebuild
+                else:
+                    # 本地模式 — 保持原来的 build_path(task_file.file_path) 行为。
+                    output_path = build_path(task_file.file_path)
+
+                # mask_file 原来用 task_file.file_path 打开本地文件。
+                # 对文档库，input 已下载到临时目录；对本地，直接用原路径。
+                file_ext = os.path.splitext(task_file.file_name)[1].lower().lstrip(".")
+                common_kwargs = {
+                    "file_path": mask_input_path,
+                    "tenant_id": tenant_id,
+                    "mode": mode,
+                    "scope_ctx": scope_ctx,
+                    "should_stop_cb": should_stop,
+                }
+                if file_ext in AUDIO_EXTS or file_ext in VIDEO_EXTS:
+                    masked_obj, stats = mask_file(
+                        progress_cb=None,
+                        stage_cb=report_stage,
+                        **common_kwargs,
+                    )
+                else:
+                    masked_obj, stats = mask_file(
+                        progress_cb=report_paragraph_progress,
+                        **common_kwargs,
+                    )
+                mask_returned = True
+
+                # masked_obj is OOXML in memory. Legacy .doc/.xls sources
+                # get converted back to binary on save — same as before, but
+                # now we judge by task_file.file_name (source filename)
+                # rather than task_file.file_path (which is a library://
+                # identifier for document-library rows).
+                source_name_lower = task_file.file_name.lower()
+                if source_name_lower.endswith(".doc"):
+                    with tempfile.TemporaryDirectory(prefix="dify_mask_doc_out_") as tmp_dir:
+                        tmp_docx = os.path.join(tmp_dir, "masked.docx")
+                        masked_obj.save(tmp_docx)
+                        convert_docx_to_doc(tmp_docx, output_dir=tmp_dir)
+                        shutil.move(os.path.join(tmp_dir, "masked.doc"), output_path)
+                elif source_name_lower.endswith(".xls"):
+                    with tempfile.TemporaryDirectory(prefix="dify_mask_xls_out_") as tmp_dir:
+                        tmp_xlsx = os.path.join(tmp_dir, "masked.xlsx")
+                        masked_obj.save(tmp_xlsx)
+                        convert_xlsx_to_xls(tmp_xlsx, output_dir=tmp_dir)
+                        shutil.move(os.path.join(tmp_dir, "masked.xls"), output_path)
+                else:
+                    masked_obj.save(output_path)
+
+                # 保存后统一处理 output：上传 storage（文档库模式）+
+                # 更新 DB。
+                output_name = os.path.basename(output_path)
+                if is_library and file_id is not None:
+                    # 上传到 storage，DB 存 storage_key 替代本地路径。
+                    output_storage_key = _build_masked_storage_key(
+                        tenant_id=tenant_id,
+                        task_id=task_id,
+                        file_id=file_id,
+                        output_name=output_name,
+                    )
+                    storage.save(output_storage_key, pathlib.Path(output_path))
+                    db_output_path = output_storage_key
+                else:
+                    db_output_path = output_path
+
+                db.session.execute(
+                    DocMaskingTaskFile.__table__.update()
+                    .where(DocMaskingTaskFile.id == task_file.id)
+                    .values(
+                        status=DocMaskingTaskFileStatus.MASKED,
+                        output_path=db_output_path,
+                        output_file_name=output_name,
+                        file_size=os.path.getsize(output_path),
+                        text_entities_count=stats["text_entities_count"],
+                        image_entities_count=stats["image_entities_count"],
+                        images_masked_count=stats["images_masked_count"],
+                        masked_text_entities=stats["text_entities"] or None,
+                        masked_image_entities=stats["image_entities"] or None,
+                        transcript_segments=stats.get("transcript_segments") or None,
+                        frame_ocr_segments=stats.get("frame_ocr_segments") or None,
+                        progress_history=build_progress_history(None),
+                        error_message=None,
+                        masked_at=beijing_now(),
+                        completed_at=beijing_now(),
+                    )
                 )
-            )
-            total_updated += 1
+                total_updated += 1
         except MaskingInterruptedError:
             # Masker was asked to stop mid-file.  No partial masked object
             # is returned (MaskingInterruptedError is raised BEFORE
@@ -625,18 +729,26 @@ def _run_doc_masking_task_impl(self, task_id: str):
             # picked up when the task is re-run; we never skip a failed file
             # to produce a zero-entity "fake success" masked copy.
             logger.exception("Failed to mask file: %s", task_file.file_name)
-            # Clean up any orphan masked copy written if save() succeeded
-            # but the subsequent DB update raised (the save → DB update
-            # split makes that window possible).
+            # Clean up any orphan masked copy.  Two cases:
+            #   1. 本地路径 — os.remove(output_path) 即可。
+            #   2. 文档库模式 — output 临时文件在 contextmanager 退出后
+            #      自动随 tmp_dir 删除，但 save 到 storage 的那份需要
+            #      手动 storage.delete(output_storage_key)。
             try:
-                if output_path and os.path.exists(output_path):
+                if output_storage_key:
+                    storage.delete(output_storage_key)
+                    logger.warning(
+                        "Removed orphan masked storage object %s after failure",
+                        output_storage_key,
+                    )
+                elif output_path and os.path.exists(output_path):
                     os.remove(output_path)
                     logger.warning(
                         "Removed orphan masked file %s after failure", output_path
                     )
-            except OSError:
+            except Exception:
                 logger.exception(
-                    "Failed to clean up orphan masked file %s", output_path
+                    "Failed to clean up orphan masked output for %s", task_file.file_name
                 )
             db.session.execute(
                 DocMaskingTaskFile.__table__.update()

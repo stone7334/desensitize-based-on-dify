@@ -30,6 +30,11 @@ type FolderTreeProps = {
   onToggleExpand: (id: string) => void
   onSelect: (id: string | null) => void
   onRefresh: () => void
+  /**
+   * 只读模式（例如「文档敏感信息检测（批次）」的左栏）：仍可展开/选中，
+   * 但不提供右键新建/重命名/删除。默认 false，文档管理页行为不变。
+   */
+  readOnly?: boolean
 }
 
 type ContextMenuState = {
@@ -47,7 +52,7 @@ const FolderTreeRow: FC<{
   expandedIds: Set<string>
   onToggleExpand: (id: string) => void
   onSelect: (id: string | null) => void
-  onContextMenu: (e: React.MouseEvent, id: string | null, name: string, isSystem: boolean) => void
+  onContextMenu?: (e: React.MouseEvent, id: string | null, name: string, isSystem: boolean) => void
 }> = memo(({
   node,
   level,
@@ -72,7 +77,9 @@ const FolderTreeRow: FC<{
         style={{ paddingLeft: `${8 + level * 16}px` }}
         title={node.name}
         onClick={() => onSelect(node.id)}
-        onContextMenu={e => onContextMenu(e, node.id, node.name, node.is_system)}
+        onContextMenu={onContextMenu
+          ? e => onContextMenu(e, node.id, node.name, node.is_system)
+          : undefined}
       >
         <div
           className="mr-0.5 flex size-4 shrink-0 items-center justify-center"
@@ -131,6 +138,7 @@ const FolderTree: FC<FolderTreeProps> = ({
   onToggleExpand,
   onSelect,
   onRefresh,
+  readOnly = false,
 }) => {
   const { t } = useTranslation()
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null)
@@ -240,7 +248,7 @@ const FolderTree: FC<FolderTreeProps> = ({
             expandedIds={expandedIds}
             onToggleExpand={onToggleExpand}
             onSelect={onSelect}
-            onContextMenu={handleContextMenu}
+            onContextMenu={readOnly ? undefined : handleContextMenu}
           />
         ))}
         {tree.length === 0 && (

@@ -1,20 +1,22 @@
 'use client'
 import type { FC } from 'react'
-import type { LocalFilePerStage, LocalFileStage } from '../sensitive-detection/components/local-file-list'
+import type { LocalFileDetectionTime, LocalFilePerStage, LocalFileSortDir, LocalFileSortField, LocalFileStage } from '../sensitive-detection/components/local-file-list'
 import type { DetectionTask, DetectionTaskFile } from '@/service/knowledge/detection-tasks'
 import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
 import { Button } from '@langgenius/dify-ui/button'
+import { cn } from '@langgenius/dify-ui/cn'
 import { Dialog, DialogContent, DialogTitle } from '@langgenius/dify-ui/dialog'
 import { Input } from '@langgenius/dify-ui/input'
 import { Textarea } from '@langgenius/dify-ui/textarea'
 import { toast } from '@langgenius/dify-ui/toast'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useBoolean } from 'ahooks'
+import { useBoolean, useDebounce } from 'ahooks'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import ErrorBoundary from '@/app/components/base/error-boundary'
 import FloatRightContainer from '@/app/components/base/float-right-container'
 import Loading from '@/app/components/base/loading'
+import Sort from '@/app/components/base/sort'
 import { useDatasetDetailContextWithSelector } from '@/context/dataset-detail'
 import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
 import { useRouter } from '@/next/navigation'
@@ -29,22 +31,27 @@ import {
   TASK_KIND_OFFLINE_BATCH,
 } from '@/service/knowledge/detection-tasks'
 import {
-  browseLocalDirectory,
-  fetchSensitiveEntitiesSummary,
-} from '@/service/knowledge/sensitive-detection'
+  fetchFiles,
+  fetchFolderTree,
+} from '@/service/knowledge/file-manager'
+import { fetchSensitiveEntitiesSummary } from '@/service/knowledge/sensitive-detection'
 import { useInvalidDocumentList } from '@/service/knowledge/use-document'
+import FolderTree from '../file-manager/folder-tree'
 import DetectionSidebar from '../sensitive-detection/components/detection-sidebar'
 import LocalFileList from '../sensitive-detection/components/local-file-list'
-import LocalFileTree from '../sensitive-detection/components/local-file-tree'
 import SensitiveDetectionSummary from '../sensitive-detection/components/sensitive-detection-summary'
 import { useLocalFilePageState } from '../sensitive-detection/hooks/use-local-file-page-state'
-import OfflineFileHeader from './components/offline-file-header'
+import FileHistoryModal from './components/file-history-modal'
+import OfflineFileHeader, { OfflineFileHeaderActions } from './components/offline-file-header'
 
 type IOfflineDetectionProps = {
   datasetId: string
 }
 
 const TASK_POLL_INTERVAL = 2000
+
+// 检测预览页能渲染的扩展名（与后端 LOCAL_FILE_ALLOWED_EXTENSIONS 对齐）。
+const DETECTION_PREVIEW_EXTS = new Set(['doc', 'docx', 'pdf', 'txt', 'csv', 'xls', 'xlsx', 'html', 'htm'])
 
 const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
   const { t } = useTranslation()
@@ -69,10 +76,9 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
     setSelectedPaths,
     expandedFolders,
     toggleFolderExpanded,
-    resetInvalidLocalState,
     isDetecting: localIsDetectingFlag,
     setIsDetecting: setLocalIsDetecting,
-  } = useLocalFilePageState('', `offline-detection-state-${datasetId}`)
+  } = useLocalFilePageState('', `offline-detection-library-state-${datasetId}`)
 
   const [fileStage, setFileStage] = useState<LocalFilePerStage>({})
 
@@ -80,9 +86,21 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
   // 已检测 rows in the file list.  Refetched when a task finishes so rows
   // turn green right after detection completes.
   const [detectedPaths, setDetectedPaths] = useState<Set<string>>(() => new Set())
+  // 每个文件的检测起止时间（kind=3 任务明细的 started_at / completed_at）。
+  const [detectionTimes, setDetectionTimes] = useState<Map<string, LocalFileDetectionTime>>(() => new Map())
+  // 每个文件的历史检测次数，供状态列显示「已检测 X 次」。
+  const [detectedFileCounts, setDetectedFileCounts] = useState<Map<string, number>>(() => new Map())
   const refreshDetectedPaths = useCallback(() => {
     listDetectedFilePaths(datasetId)
-      .then(res => setDetectedPaths(new Set(res.paths || [])))
+      .then((res) => {
+        const items = res.items || []
+        setDetectedPaths(new Set(res.paths || []))
+        setDetectionTimes(new Map(items.map(item => [
+          item.path,
+          { startedAt: item.started_at, completedAt: item.completed_at },
+        ])))
+        setDetectedFileCounts(new Map(items.map(item => [item.path, item.detection_count])))
+      })
       .catch(() => {})
   }, [datasetId])
 
@@ -95,6 +113,7 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
   const [taskFiles, setTaskFiles] = useState<DetectionTaskFile[]>([])
   const [_taskList, setTaskList] = useState<DetectionTask[]>([])
   const [showCreateTaskDialog, setShowCreateTaskDialog] = useState(false)
+  const [openHistoryPath, setOpenHistoryPath] = useState<string | null>(null)
   const [newTaskName, setNewTaskName] = useState('')
   const [newTaskDesc, setNewTaskDesc] = useState('')
   const [createTaskLoading, {
@@ -288,53 +307,126 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
     setFileStage(prev => ({ ...prev, [path]: stage }))
   }, [])
 
-  // Right panel: files at currentPath
-  const {
-    data: localRes,
-    isFetching: isLocalFetching,
-    error: localBrowseQueryError,
-  } = useQuery({
-    queryKey: ['localBrowse', datasetId, currentPath, localCurrPage, localLimit],
-    queryFn: () => browseLocalDirectory(datasetId, {
-      path: currentPath,
-      page: localCurrPage,
-      limit: localLimit,
-    }),
-    retry: false,
-    placeholderData: keepPreviousData,
-  })
-
-  // Tree root: drive folders from the same root-level browse call
-  const { data: rootBrowseRes } = useQuery({
-    queryKey: ['localBrowseRoot', datasetId],
-    queryFn: () => browseLocalDirectory(datasetId, { path: '', page: 1, limit: 200 }),
-    retry: false,
+  // Left panel: the same document-library folder tree 文档管理 uses.
+  const { data: treeRes, isFetching: isTreeFetching, refetch: refetchTree } = useQuery({
+    queryKey: ['fileManagerTree', datasetId],
+    queryFn: () => fetchFolderTree(datasetId),
     staleTime: 30_000,
   })
+  const tree = treeRes?.tree ?? []
 
-  const rootFolders = rootBrowseRes?.folders ?? []
+  // Right panel: files directly under the selected folder. The tree/folder
+  // UI is folder-scoped exactly like 文档管理 (no "all files" root view).
+  const { data: filesRes, isFetching: isFilesFetching } = useQuery({
+    queryKey: ['offlineDetectionFiles', datasetId, currentPath],
+    queryFn: () => fetchFiles(datasetId, currentPath),
+    enabled: !!currentPath,
+    placeholderData: keepPreviousData,
+    staleTime: 0,
+  })
 
-  const localBrowseError = useMemo<string | null>(() => {
-    if (!localBrowseQueryError)
-      return null
-    const err = localBrowseQueryError as unknown as { message?: string }
-    return err?.message || t('sensitiveDetection.localFile.notInWhitelist', { ns: 'datasetDocuments' })
-  }, [localBrowseQueryError, t])
+  // Map document-library rows onto the existing local-file row model so the
+  // table columns / styles / interactions stay untouched. `absolute_path`
+  // carries the stable identifier the backend understands.
+  const allFiles: LocalFileInfo[] = useMemo(() => (filesRes?.files ?? []).map(f => ({
+    name: f.original_name,
+    absolute_path: `filemanager://${f.id}/${f.original_name}`,
+    extension: f.ext,
+    size: f.size_bytes,
+    mtime: (() => {
+      const ts = f.updated_at || f.created_at
+      return ts ? Math.floor(new Date(ts).getTime() / 1000) : 0
+    })(),
+    upload_time: f.created_at ? Math.floor(new Date(f.created_at).getTime() / 1000) : null,
+    char_count: null,
+    document_id: null,
+  })), [filesRes])
 
-  // The directory remembered in localStorage was renamed/moved on disk and
-  // browse-local 404s (baseFetch rethrows non-2xx as a raw Response object).
-  // Reset to the drive-root view and clear stale selections so the page
-  // recovers instead of staying stuck on the error.
-  useEffect(() => {
-    const err = localBrowseQueryError as unknown
-    if (!(err instanceof Response) || err.status !== 404)
-      return
-    resetInvalidLocalState()
-    toast.error(t('sensitiveDetection.localFile.pathMovedOrDeleted', { ns: 'datasetDocuments' }))
-  }, [localBrowseQueryError, resetInvalidLocalState, t])
+  // 工具条（参考文档管理页）：关键词搜索 + 排序下拉 + 列头排序。
+  // 数据源已是当前文件夹的全量文档（前端分页），因此过滤/排序都在前端完成。
+  const [keyword, setKeyword] = useState('')
+  const debouncedKeyword = useDebounce(keyword, { wait: 500 })
+  const [sortBy, setSortBy] = useState<LocalFileSortField>('upload_time')
+  const [sortDir, setSortDir] = useState<LocalFileSortDir>('desc')
 
-  const localFiles: LocalFileInfo[] = useMemo(() => localRes?.files.data ?? [], [localRes])
-  const localTotal = localRes?.files.total ?? 0
+  const sortItems = useMemo(() => [
+    { value: 'name', name: t('fileManager.fileName', { ns: 'datasetDocuments' }) as string },
+    { value: 'size', name: t('fileManager.fileSize', { ns: 'datasetDocuments' }) as string },
+    { value: 'upload_time', name: t('fileManager.uploadTime', { ns: 'datasetDocuments' }) as string },
+  ], [t])
+
+  const handleKeywordChange = useCallback((value: string) => {
+    setKeyword(value)
+    handleLocalPageChange(0)
+  }, [handleLocalPageChange])
+
+  // Sort 组件输出 '-field'（降序）或 'field'（升序）。
+  const handleSortSelect = useCallback((value: string) => {
+    if (value.startsWith('-')) {
+      setSortBy(value.slice(1) as LocalFileSortField)
+      setSortDir('desc')
+    }
+    else {
+      setSortBy(value as LocalFileSortField)
+      setSortDir('asc')
+    }
+    handleLocalPageChange(0)
+  }, [handleLocalPageChange])
+
+  // 点击列头：同列切换升降序，换列时按默认降序（与文档管理页一致）。
+  const handleColumnSort = useCallback((field: LocalFileSortField) => {
+    if (sortBy === field) {
+      setSortDir(prev => (prev === 'desc' ? 'asc' : 'desc'))
+    }
+    else {
+      setSortBy(field)
+      setSortDir('desc')
+    }
+    handleLocalPageChange(0)
+  }, [sortBy, handleLocalPageChange])
+
+  // 点击状态列「已检测 X 次」超链接 → 打开历史检测记录弹窗。
+  const handleOpenFileHistory = useCallback((path: string) => {
+    setOpenHistoryPath(path)
+  }, [])
+
+  const filteredFiles = useMemo(() => {
+    const kw = debouncedKeyword.trim().toLowerCase()
+    if (!kw)
+      return allFiles
+    return allFiles.filter(f => f.name.toLowerCase().includes(kw))
+  }, [allFiles, debouncedKeyword])
+
+  const sortedFiles = useMemo(() => {
+    const direction = sortDir === 'desc' ? -1 : 1
+    const sorted = [...filteredFiles]
+    sorted.sort((a, b) => {
+      let diff = 0
+      switch (sortBy) {
+        case 'name':
+          diff = a.name.localeCompare(b.name)
+          break
+        case 'size':
+          diff = a.size - b.size
+          break
+        case 'mtime':
+          diff = a.mtime - b.mtime
+          break
+        case 'upload_time':
+          diff = (a.upload_time ?? 0) - (b.upload_time ?? 0)
+          break
+      }
+      return diff * direction
+    })
+    return sorted
+  }, [filteredFiles, sortBy, sortDir])
+
+  const localTotal = sortedFiles.length
+  // Client-side pagination keeps the original 10/25/50 page-size control.
+  const localFiles = useMemo(
+    () => sortedFiles.slice(localCurrPage * localLimit, (localCurrPage + 1) * localLimit),
+    [sortedFiles, localCurrPage, localLimit],
+  )
 
   const selectedFileDetails = useMemo(() => {
     if (selectedPaths.length === 0)
@@ -365,7 +457,18 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
   }, [datasetId, router])
 
   // 已检测文件 → 打开检测预览窗口（单栏原文 + 敏感标注 + 实体侧边栏）。
+  // 文档库左栏会列出检测不支持的格式（图片/音视频等）：这类文件没有检测
+  // 结果，改走文档管理现成的通用预览，避免用文档渲染器打开二进制文件。
   const handleFilePreview = useCallback((path: string) => {
+    const libraryMatch = /^filemanager:\/\/([^/]+)\/(.+)$/.exec(path)
+    if (libraryMatch) {
+      const [, fileId, name] = libraryMatch
+      const ext = name.split('.').pop()?.toLowerCase() ?? ''
+      if (!DETECTION_PREVIEW_EXTS.has(ext)) {
+        router.push(`/datasets/${datasetId}/fileManager/preview?fileId=${encodeURIComponent(fileId)}&name=${encodeURIComponent(name)}`)
+        return
+      }
+    }
     router.push(`/datasets/${datasetId}/offlineDetection/preview?path=${encodeURIComponent(path)}`)
   }, [datasetId, router])
 
@@ -376,7 +479,7 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
       toast.error(t('sensitiveDetection.selectDocuments', { ns: 'datasetDocuments' }))
       return
     }
-    setNewTaskName(`文档禁传检测（批量任务） ${new Date().toLocaleString()}`)
+    setNewTaskName(`文档敏感检测（批量任务） ${new Date().toLocaleString()}`)
     setNewTaskDesc('')
     setCreateTaskLoadingFalse()
     setShowCreateTaskDialog(true)
@@ -486,7 +589,7 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
     if (!currentTask) {
       try {
         const task = await createDetectionTask(datasetId, {
-          name: `文档禁传检测（批量任务） ${new Date().toLocaleString()}`,
+          name: `文档敏感检测（批量任务） ${new Date().toLocaleString()}`,
           file_paths: selectedPaths,
           kind: TASK_KIND_OFFLINE_BATCH,
         })
@@ -534,53 +637,37 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
 
   // -------------------------- Render --------------------------------------
   const renderLocalContent = () => {
-    if (isLocalFetching && !localRes)
+    if (isTreeFetching && tree.length === 0)
       return <Loading type="app" />
 
-    if (localBrowseError) {
-      return (
-        <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
-          {localBrowseError}
-        </div>
-      )
-    }
-
-    const isEmptyFolder = !!currentPath && localFiles.length === 0 && localTotal === 0
+    const isEmptyFolder = !!currentPath && !isFilesFetching && localTotal === 0
 
     return (
       <div
         ref={containerRef}
         className={`flex h-full min-h-0 grow gap-1 rounded-xl bg-background-default-subtle ${isDraggingRef.current ? 'cursor-col-resize select-none' : ''}`}
       >
-        {/* Left panel: directory tree */}
+        {/* Left panel: 文档库目录树（只读，和文档管理的左栏一致） */}
         <div
           className="flex h-full shrink-0 flex-col overflow-hidden rounded-xl border border-divider-intense bg-components-panel-bg"
           style={{ width: `${leftWidth}px` }}
         >
-          {localRes?.parent_path && (
-            <button
-              type="button"
-              onClick={() => setCurrentPath(localRes.parent_path!)}
-              disabled={localIsDetectingFlag}
-              className="mt-2 mb-1 ml-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-text-tertiary hover:bg-state-base-hover hover:text-text-primary disabled:opacity-50"
-            >
-              ↑
-              {' '}
-              {localRes.parent_path}
-            </button>
-          )}
-          <div className="min-h-0 flex-1 overflow-auto py-1">
-            <LocalFileTree
-              datasetId={datasetId}
-              rootFolders={rootFolders}
-              selectedPath={currentPath}
-              expandedFolders={expandedFolders}
-              onFolderSelect={(p) => {
-                setCurrentPath(p)
-              }}
-              onToggleExpand={toggleFolderExpanded}
-            />
-          </div>
+          <FolderTree
+            datasetId={datasetId}
+            tree={tree}
+            selectedFolderId={currentPath || null}
+            expandedIds={expandedFolders}
+            onToggleExpand={toggleFolderExpanded}
+            onSelect={(id) => {
+              setCurrentPath(id ?? '')
+              // 切换文件夹时清空查询关键词（与文档管理页一致）
+              setKeyword('')
+            }}
+            onRefresh={() => {
+              refetchTree()
+            }}
+            readOnly
+          />
         </div>
 
         {/* Resizable divider */}
@@ -599,33 +686,49 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
         {/* Right panel: file list */}
         <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-divider-intense bg-components-panel-bg">
           <div className="flex h-full min-h-0 flex-col px-3 py-3">
-            {isEmptyFolder
+            {!currentPath
               ? (
                   <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
-                    {t('sensitiveDetection.localFile.emptyFolder', { ns: 'datasetDocuments' })}
+                    {t('fileManager.selectFolderHint', { ns: 'datasetDocuments' })}
                   </div>
                 )
-              : (
-                  <LocalFileList
-                    files={localFiles}
-                    selectedPaths={selectedPaths}
-                    onSelectedPathsChange={handleSelectedPathsChange}
-                    pagination={{
-                      total: localTotal,
-                      current: localCurrPage,
-                      limit: localLimit,
-                      onChange: handleLocalPageChange,
-                      onLimitChange: handleLocalLimitChange,
-                    }}
-                    fileStage={fileStage}
-                    isDetecting={localIsDetectingFlag}
-                    onNavigateDocument={handleDocumentClick}
-                    // 文档禁传检测（批量任务）：已检测行置绿 +「已检测」，
-                    // 点击文件名打开检测预览窗口
-                    detectedPaths={detectedPaths}
-                    onFilePreview={handleFilePreview}
-                  />
-                )}
+              : isFilesFetching && !filesRes
+                ? <Loading type="app" />
+                : isEmptyFolder
+                  ? (
+                      <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
+                        {t('sensitiveDetection.localFile.emptyFolder', { ns: 'datasetDocuments' })}
+                      </div>
+                    )
+                  : (
+                      <LocalFileList
+                        files={localFiles}
+                        selectedPaths={selectedPaths}
+                        onSelectedPathsChange={handleSelectedPathsChange}
+                        pagination={{
+                          total: localTotal,
+                          current: localCurrPage,
+                          limit: localLimit,
+                          onChange: handleLocalPageChange,
+                          onLimitChange: handleLocalLimitChange,
+                        }}
+                        fileStage={fileStage}
+                        isDetecting={localIsDetectingFlag}
+                        onNavigateDocument={handleDocumentClick}
+                        // 文档禁传检测（批量任务）：已检测行置绿 +「已检测」，
+                        // 点击文件名打开检测预览窗口
+                        detectedPaths={detectedPaths}
+                        onFilePreview={handleFilePreview}
+                        sortBy={sortBy}
+                        sortDir={sortDir}
+                        onSortChange={handleColumnSort}
+                        showCharCount={false}
+                        showDetectionColumns
+                        detectionTimes={detectionTimes}
+                        detectedFileCounts={detectedFileCounts}
+                        onOpenFileHistory={handleOpenFileHistory}
+                      />
+                    )}
           </div>
         </div>
       </div>
@@ -634,15 +737,7 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
 
   return (
     <div className="flex h-full flex-col">
-      <OfflineFileHeader
-        onCreateTask={handleOpenCreateTask}
-        isDetecting={localIsDetectingFlag}
-        hasTask={!!currentTask && (currentTask.status === 'pending' || currentTask.status === 'running')}
-        selectedCount={selectedPaths.length}
-        embeddingAvailable={embeddingAvailable}
-        showSidebar={showSidebar}
-        onToggleSidebar={() => setShowSidebar(!showSidebar)}
-      />
+      <OfflineFileHeader />
       {summaryRes && !isSummaryFetching && summaryRes.entity_type_distribution !== undefined && (
         <ErrorBoundary
           customTitle="摘要渲染错误"
@@ -651,7 +746,47 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
           <SensitiveDetectionSummary summary={summaryRes} />
         </ErrorBoundary>
       )}
-      <div className="flex h-0 grow flex-row px-6 pt-4">
+      {/* 操作行：左侧查询框 + 排序框，右侧建立任务/侧边栏按钮（与文档管理页一致） */}
+      <div className="flex items-center justify-between px-6 pt-3 pb-1">
+        <div className="flex items-center gap-2">
+          <div className="relative w-[200px]">
+            <span className="absolute top-1/2 left-2 i-ri-search-line size-4 -translate-y-1/2 text-components-input-text-placeholder" />
+            <Input
+              className={cn('pl-[26px]', keyword && 'pr-[26px]')}
+              value={keyword}
+              onChange={e => handleKeywordChange(e.target.value)}
+              placeholder={t('operation.search', { ns: 'common' })}
+            />
+            {!!keyword && (
+              <button
+                type="button"
+                aria-label={t('operation.clear', { ns: 'common' })}
+                className="group absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer border-none bg-transparent p-px"
+                onClick={() => handleKeywordChange('')}
+              >
+                <span className="i-ri-close-circle-fill size-3.5 cursor-pointer text-text-quaternary group-hover:text-text-tertiary" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <div className="h-3.5 w-px bg-divider-regular"></div>
+          <Sort
+            order={sortDir === 'desc' ? '-' : ''}
+            value={sortBy}
+            items={sortItems}
+            onSelect={handleSortSelect}
+          />
+        </div>
+        <OfflineFileHeaderActions
+          onCreateTask={handleOpenCreateTask}
+          isDetecting={localIsDetectingFlag}
+          hasTask={!!currentTask && (currentTask.status === 'pending' || currentTask.status === 'running')}
+          selectedCount={selectedPaths.length}
+          embeddingAvailable={embeddingAvailable}
+          showSidebar={showSidebar}
+          onToggleSidebar={() => setShowSidebar(!showSidebar)}
+        />
+      </div>
+      <div className="flex h-0 grow flex-row px-6 pt-2">
         <div className="flex min-h-0 min-w-0 grow flex-col pr-3 pb-3">
           {renderLocalContent()}
         </div>
@@ -751,6 +886,12 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
           </div>
         </DialogContent>
       </Dialog>
+      {/* 文件历史检测记录弹窗 */}
+      <FileHistoryModal
+        datasetId={datasetId}
+        path={openHistoryPath}
+        onClose={() => setOpenHistoryPath(null)}
+      />
     </div>
   )
 }

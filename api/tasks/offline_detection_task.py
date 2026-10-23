@@ -44,6 +44,9 @@ disk.
 """
 
 import logging
+import os
+import tempfile
+from contextlib import contextmanager
 
 from celery import shared_task
 from celery.exceptions import Retry
@@ -56,6 +59,40 @@ from models.dataset import Dataset
 from models.detection_task import DetectionTask, DetectionTaskFile, TaskFileStatus, TaskKind, TaskStatus
 
 logger = logging.getLogger(__name__)
+
+# 文档库文件标识：``filemanager://<file_id>/<original_name>``（与创建任务
+# 接口保持一致）。这类文件在 storage 里只有 key，没有可直接交给 masker 的
+# 本地路径，因此检测前先物化到临时文件、检测结束立即清理。
+LIBRARY_FILE_PREFIX = "filemanager://"
+
+
+@contextmanager
+def _resolve_mask_input_path(task_file: DetectionTaskFile, *, owner_id: str):
+    """Yield a local path the maskers can open.
+
+    本地绝对路径原样返回；文档库标识则按 storage_key 下载到临时文件。
+    """
+    if not task_file.file_path.startswith(LIBRARY_FILE_PREFIX):
+        yield task_file.file_path
+        return
+
+    file_id = task_file.file_path[len(LIBRARY_FILE_PREFIX):].split("/", 1)[0].strip()
+    from extensions.ext_storage import storage
+    from services.file_manager_service import FileManagerService
+
+    row = FileManagerService.get_file(
+        tenant_id=task_file.tenant_id,
+        dataset_id=task_file.dataset_id,
+        owner_id=owner_id,
+        file_id=file_id,
+    )
+    if row is None:
+        raise FileNotFoundError(f"文档库文件不存在或无权访问：{task_file.file_name}")
+
+    with tempfile.TemporaryDirectory(prefix="offline_detection_") as tmp_dir:
+        local_path = os.path.join(tmp_dir, row.original_name)
+        storage.download(row.storage_key, local_path)
+        yield local_path
 
 
 def _mark_task_failed_globally(task_id: str, exc: Exception) -> None:
@@ -245,6 +282,7 @@ def _run_offline_detection_task_impl(self, task_id: str):
         db.session.commit()
         return
     account.set_tenant_id(tenant_id)
+    task_owner_id = task.created_by
 
     # Detection-engine availability + taxonomy snapshot, loaded once per
     # worker invocation (same底层函数 as the doc-masking pipeline uses).
@@ -400,15 +438,16 @@ def _run_offline_detection_task_impl(self, task_id: str):
         try:
             mask_file = _masker_for(task_file.file_name)
             # Detection-only: the returned masked object is discarded and
-            # never saved — no file is produced anywhere on disk.
-            _masked_obj, stats = mask_file(
-                file_path=task_file.file_path,
-                tenant_id=tenant_id,
-                mode=mode,
-                scope_ctx=scope_ctx,
-                progress_cb=report_detection_progress,
-                should_stop_cb=should_stop,
-            )
+            # never saved. 文档库文件会先落到临时目录，退出 with 时自动删除。
+            with _resolve_mask_input_path(task_file, owner_id=task_owner_id or "") as mask_input_path:
+                _masked_obj, stats = mask_file(
+                    file_path=mask_input_path,
+                    tenant_id=tenant_id,
+                    mode=mode,
+                    scope_ctx=scope_ctx,
+                    progress_cb=report_detection_progress,
+                    should_stop_cb=should_stop,
+                )
             db.session.execute(
                 DetectionTaskFile.__table__.update()
                 .where(DetectionTaskFile.id == task_file.id)

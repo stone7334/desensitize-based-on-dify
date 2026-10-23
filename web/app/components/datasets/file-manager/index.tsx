@@ -2,10 +2,14 @@
 import type { FC } from 'react'
 import type { UserUploadFile } from '@/service/knowledge/file-manager'
 import { Button } from '@langgenius/dify-ui/button'
+import { cn } from '@langgenius/dify-ui/cn'
+import { Input } from '@langgenius/dify-ui/input'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useDebounce } from 'ahooks'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Loading from '@/app/components/base/loading'
+import Sort from '@/app/components/base/sort'
 import { useRouter } from '@/next/navigation'
 import {
   fetchFiles,
@@ -153,6 +157,21 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
   const [sortBy, setSortBy] = useState<string>('created_at')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
 
+  // Header toolbar: keyword search (debounced like 上传检测文档清单) + sort dropdown.
+  const [keyword, setKeyword] = useState('')
+  const debouncedKeyword = useDebounce(keyword, { wait: 500 })
+
+  const sortItems = useMemo(() => [
+    { value: 'original_name', name: t('fileManager.fileName', { ns: 'datasetDocuments' }) as string },
+    { value: 'size_bytes', name: t('fileManager.fileSize', { ns: 'datasetDocuments' }) as string },
+    { value: 'created_at', name: t('fileManager.uploadTime', { ns: 'datasetDocuments' }) as string },
+  ], [t])
+
+  const handleKeywordChange = useCallback((value: string) => {
+    setKeyword(value)
+    setPage(1)
+  }, [])
+
   // Queries
   const {
     data: treeRes,
@@ -253,6 +272,25 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
     setPage(1)
   }, [sortBy])
 
+  // Sort dropdown (base <Sort>) emits '-field' for desc and 'field' for asc.
+  const handleSortSelect = useCallback((value: string) => {
+    if (value.startsWith('-')) {
+      setSortBy(value.slice(1))
+      setSortDir('desc')
+    }
+    else {
+      setSortBy(value)
+      setSortDir('asc')
+    }
+    setPage(1)
+  }, [])
+
+  // Folder switch also clears the header search keyword.
+  const handleSelectFolder = useCallback((id: string | null) => {
+    setSelectedFolderId(id)
+    setKeyword('')
+  }, [])
+
   const handleRefresh = useCallback(() => {
     refetchTree()
     refetchFiles()
@@ -352,7 +390,39 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
         </div>
 
         {/* Action row */}
-        <div className="flex items-center justify-end pt-3 pb-1">
+        <div className="flex items-center justify-between pt-3 pb-1">
+          {/* Left: keyword search + sort dropdown (mirrors 上传检测文档清单) */}
+          <div className="flex items-center gap-2">
+            {/* Search-input composition replicates the deprecated base Input's
+                left-icon / clear-icon layout on the dify-ui Input primitive. */}
+            <div className="relative w-[200px]">
+              <span className="absolute top-1/2 left-2 i-ri-search-line size-4 -translate-y-1/2 text-components-input-text-placeholder" />
+              <Input
+                className={cn('pl-[26px]', keyword && 'pr-[26px]')}
+                value={keyword}
+                onChange={e => handleKeywordChange(e.target.value)}
+                placeholder={t('operation.search', { ns: 'common' })}
+              />
+              {!!keyword && (
+                <button
+                  type="button"
+                  aria-label={t('operation.clear', { ns: 'common' })}
+                  className="group absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer border-none bg-transparent p-px"
+                  onClick={() => handleKeywordChange('')}
+                >
+                  <span className="i-ri-close-circle-fill size-3.5 cursor-pointer text-text-quaternary group-hover:text-text-tertiary" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            <div className="h-3.5 w-px bg-divider-regular"></div>
+            <Sort
+              order={sortDir === 'desc' ? '-' : ''}
+              value={sortBy}
+              items={sortItems}
+              onSelect={handleSortSelect}
+            />
+          </div>
+
           <div className="flex h-8! items-center justify-center gap-2">
             <Button
               variant="secondary"
@@ -397,7 +467,7 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
                 selectedFolderId={selectedFolderId}
                 expandedIds={expandedIds}
                 onToggleExpand={toggleExpand}
-                onSelect={setSelectedFolderId}
+                onSelect={handleSelectFolder}
                 onRefresh={handleRefresh}
               />
               <QuotaBar quota={quota} loading={isQuotaFetching} />
@@ -417,7 +487,7 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
             </div>
 
             {/* Right panel: file list */}
-            <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-divider-intense bg-components-panel-bg">
+            <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-divider-intense bg-components-panel-bg">
               {!selectedFolderId
                 ? (
                     <div className="flex h-full items-center justify-center text-sm text-text-tertiary">
@@ -439,6 +509,7 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
                       sortBy={sortBy}
                       sortDir={sortDir}
                       onSortChange={handleSortChange}
+                      keyword={debouncedKeyword}
                     />
                   )}
             </div>
