@@ -46,6 +46,7 @@ from .dataset import (
     TidbAuthBinding,
     Whitelist,
 )
+from .delete_audit import DeleteAuditLog, DeleteAuditResult
 from .detection_task import DetectionTask, DetectionTaskFile, TaskFileStatus, TaskStatus
 from .enums import (
     AppTriggerStatus,
@@ -193,6 +194,8 @@ __all__ = [
     "DatasetRetrieverResource",
     "DatasourceOauthParamConfig",
     "DatasourceProvider",
+    "DeleteAuditLog",
+    "DeleteAuditResult",
     "DetectionTask",
     "DetectionTaskFile",
     "DifySetup",

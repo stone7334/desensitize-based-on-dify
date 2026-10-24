@@ -42,7 +42,7 @@ type ContextMenuState = {
   y: number
   folderId: string | null
   folderName: string
-  isSystem: boolean
+  kind: string
 } | null
 
 const FolderTreeRow: FC<{
@@ -52,7 +52,7 @@ const FolderTreeRow: FC<{
   expandedIds: Set<string>
   onToggleExpand: (id: string) => void
   onSelect: (id: string | null) => void
-  onContextMenu?: (e: React.MouseEvent, id: string | null, name: string, isSystem: boolean) => void
+  onContextMenu?: (e: React.MouseEvent, id: string | null, name: string, kind: string) => void
 }> = memo(({
   node,
   level,
@@ -78,7 +78,7 @@ const FolderTreeRow: FC<{
         title={node.name}
         onClick={() => onSelect(node.id)}
         onContextMenu={onContextMenu
-          ? e => onContextMenu(e, node.id, node.name, node.is_system)
+          ? e => onContextMenu(e, node.id, node.name, node.kind)
           : undefined}
       >
         <div
@@ -107,7 +107,17 @@ const FolderTreeRow: FC<{
             ? <span className="i-ri-folder-open-line size-4" />
             : <span className="i-ri-folder-line size-4" />}
         </div>
-        <span className="truncate">{node.name}</span>
+        {/* 系统库分级样式：01 用户库黑色粗体；02/03 系统库浅灰粗体 */}
+        <span
+          className={cn(
+            'truncate',
+            node.kind === 'system' && 'font-bold text-text-primary',
+            (node.kind === 'system_quick' || node.kind === 'system_masked')
+            && 'font-bold text-text-quaternary',
+          )}
+        >
+          {node.name}
+        </span>
         {node.file_count > 0 && (
           <span className="ml-auto text-xs text-text-tertiary">{node.file_count}</span>
         )}
@@ -159,10 +169,10 @@ const FolderTree: FC<FolderTreeProps> = ({
     return () => document.removeEventListener('click', handleClick)
   }, [])
 
-  const handleContextMenu = useCallback((e: React.MouseEvent, id: string | null, name: string, isSystem: boolean) => {
+  const handleContextMenu = useCallback((e: React.MouseEvent, id: string | null, name: string, kind: string) => {
     e.preventDefault()
     e.stopPropagation()
-    setContextMenu({ x: e.clientX, y: e.clientY, folderId: id, folderName: name, isSystem })
+    setContextMenu({ x: e.clientX, y: e.clientY, folderId: id, folderName: name, kind })
   }, [])
 
   const handleCreate = useCallback(async () => {
@@ -265,29 +275,35 @@ const FolderTree: FC<FolderTreeProps> = ({
           className="fixed z-50 min-w-[140px] rounded-lg border border-divider-subtle bg-components-panel-bg py-1 shadow-lg"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
-          {contextMenu.folderId && contextMenu.isSystem && (
+          {/* 01 敏感文档（用户库，kind=system）：提示 + 允许新建子文件夹；
+              02/03 系统库（system_quick/system_masked）：仅提示，禁建子目录 */}
+          {contextMenu.folderId && contextMenu.kind !== 'user' && (
             <>
               <div className="px-3 py-1.5 text-sm text-text-tertiary">
                 <span className="mr-2 i-ri-shield-check-line size-4" />
                 {t('fileManager.systemFolderHint', { ns: 'datasetDocuments' })}
               </div>
-              <div className="my-1 h-px bg-divider-subtle" />
-              <button
-                type="button"
-                className="flex w-full items-center px-3 py-1.5 text-left text-sm text-text-secondary hover:bg-state-base-hover"
-                onClick={() => {
-                  setCreateParentId(contextMenu.folderId!)
-                  setNewFolderName('')
-                  setShowCreateDialog(true)
-                  setContextMenu(null)
-                }}
-              >
-                <span className="mr-2 i-ri-add-line size-4" />
-                {t('fileManager.createSubfolder', { ns: 'datasetDocuments' })}
-              </button>
+              {contextMenu.kind === 'system' && (
+                <>
+                  <div className="my-1 h-px bg-divider-subtle" />
+                  <button
+                    type="button"
+                    className="flex w-full items-center px-3 py-1.5 text-left text-sm text-text-secondary hover:bg-state-base-hover"
+                    onClick={() => {
+                      setCreateParentId(contextMenu.folderId!)
+                      setNewFolderName('')
+                      setShowCreateDialog(true)
+                      setContextMenu(null)
+                    }}
+                  >
+                    <span className="mr-2 i-ri-add-line size-4" />
+                    {t('fileManager.createSubfolder', { ns: 'datasetDocuments' })}
+                  </button>
+                </>
+              )}
             </>
           )}
-          {contextMenu.folderId && !contextMenu.isSystem && (
+          {contextMenu.folderId && contextMenu.kind === 'user' && (
             <>
               <button
                 type="button"

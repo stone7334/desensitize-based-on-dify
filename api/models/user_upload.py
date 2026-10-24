@@ -91,9 +91,12 @@ class UserUploadFolder(TypeBase):
     dataset_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
     owner_id: Mapped[str] = mapped_column(StringUUID, nullable=False)
     name: Mapped[str] = mapped_column(sa.String(255), nullable=False)
-    # 'user' = user-created folder (default); 'system' = built-in top-level
-    # folder such as the seeded 敏感文档库.  System folders cannot be
-    # deleted or renamed through the file-manager API.
+    # Folder ``kind`` discriminators (see services/file_manager_service.py):
+    # 'user' = user-created folder (default); 'system' = 01 敏感文档（用户库）
+    # (upload target, allows sub-folders); 'system_quick' / 'system_masked' =
+    # 02 速检文档（系统库） / 03 脱敏后文档（系统库） — pipeline-synced only,
+    # no manual uploads and no sub-folders.  All three system kinds cannot
+    # be deleted or renamed through the file-manager API.
     kind: Mapped[str] = mapped_column(
         sa.String(20),
         nullable=False,

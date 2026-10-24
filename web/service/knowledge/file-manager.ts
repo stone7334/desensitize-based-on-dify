@@ -21,11 +21,18 @@ export type FolderNode = {
   id: string
   parent_id: string | null
   name: string
+  kind: string
   is_system: boolean
   file_count: number
   total_bytes: number
   children: FolderNode[]
 }
+
+// kinds of the restricted system libraries (02 速检文档（系统库） /
+// 03 脱敏后文档（系统库）): files are synced in by the pipeline, so manual
+// uploads and sub-folder creation are rejected server-side. The 01
+// 敏感文档（用户库） (kind 'system') stays a normal upload target.
+export const RESTRICTED_SYSTEM_FOLDER_KINDS: readonly string[] = ['system_quick', 'system_masked']
 
 export type UserUploadFile = {
   id: string
@@ -36,6 +43,10 @@ export type UserUploadFile = {
   file_hash: string | null
   created_at: string | null
   updated_at: string | null
+  // 来源标记：'user'（默认）= 真实上传行；'dataset' = 02 速检文档（系统库）
+  // 虚拟行（数据集文档投影）；'masked' = 03 脱敏后文档（系统库）虚拟行
+  // （doc_masking_task_files 输出）。虚拟行只读：不显示勾选框与删除按钮。
+  source?: string
   // Masked outputs live in doc_masking_task_files (storage-only), so the
   // list marks a source row instead of listing them as uploads.
   masked?: boolean
@@ -422,4 +433,81 @@ export function deleteUploadSessionRecord(
   sessionId: string,
 ): Promise<void> {
   return del(`/datasets/${datasetId}/file-manager/uploads/${sessionId}`)
+}
+
+// ---------------------------------------------------------------------------
+// Delete audit logs (数据审计 page)
+// ---------------------------------------------------------------------------
+
+export type DeleteAuditResult = 'success' | 'partial' | 'failed' | 'rejected'
+
+export type DeleteAuditLog = {
+  id: string
+  batch_id: string | null
+  tenant_id: string
+  dataset_id: string
+  operator_id: string
+  operator_name: string
+  operator_ip: string | null
+  user_agent: string | null
+  menu_code: string
+  menu_name: string
+  page_route: string | null
+  system_method: string
+  delete_mode: string
+  operation_type: string
+  api_method: string | null
+  api_path: string | null
+  table_name: string
+  file_id: string | null
+  file_name: string
+  file_ext: string | null
+  file_size_bytes: number | null
+  file_hash: string | null
+  folder_id: string | null
+  folder_path: string | null
+  storage_key: string | null
+  deleted_rows: number
+  storage_deleted: number
+  affected_tables: { table: string, rows?: number, objects?: number }[] | null
+  related_leftover: Record<string, number> | null
+  result: DeleteAuditResult
+  error_message: string | null
+  request_id: string | null
+  reason: string | null
+  deleted_at: string | null
+}
+
+export type DeleteAuditLogListResponse = {
+  data: DeleteAuditLog[]
+  total: number
+  page: number
+  limit: number
+}
+
+export function fetchDeleteAuditLogs(
+  datasetId: string,
+  filter?: {
+    keyword?: string
+    result?: string
+    sort?: string
+    page?: number
+    limit?: number
+  },
+): Promise<DeleteAuditLogListResponse> {
+  const params = new URLSearchParams()
+  if (filter?.keyword)
+    params.set('keyword', filter.keyword)
+  if (filter?.result)
+    params.set('result', filter.result)
+  if (filter?.sort)
+    params.set('sort', filter.sort)
+  if (filter?.page !== undefined)
+    params.set('page', String(filter.page))
+  if (filter?.limit !== undefined)
+    params.set('limit', String(filter.limit))
+  const qs = params.toString()
+  return get<DeleteAuditLogListResponse>(
+    `/datasets/${datasetId}/file-manager/delete-audits${qs ? `?${qs}` : ''}`,
+  )
 }

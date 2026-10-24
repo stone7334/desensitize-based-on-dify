@@ -164,6 +164,9 @@ class UploadSessionService:
         size_bytes = len(content)
         enforce_extension_allowed(ext)
         enforce_size_limit(ext=ext, size_bytes=size_bytes)
+        FileManagerService.ensure_folder_allows_upload(
+            tenant_id=tenant_id, dataset_id=dataset_id, owner_id=owner_id, folder_id=folder_id
+        )
         FileManagerService.ensure_quota(
             tenant_id=tenant_id,
             dataset_id=dataset_id,
@@ -239,6 +242,9 @@ class UploadSessionService:
         try:
             enforce_extension_allowed(ext)
             enforce_size_limit(ext=ext, size_bytes=size_bytes)
+            FileManagerService.ensure_folder_allows_upload(
+                tenant_id=tenant_id, dataset_id=dataset_id, owner_id=owner_id, folder_id=folder_id
+            )
             FileManagerService.ensure_quota(
                 tenant_id=tenant_id,
                 dataset_id=dataset_id,

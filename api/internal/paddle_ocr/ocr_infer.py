@@ -992,21 +992,41 @@ def detect_image_sensitive_entities_via_ocr(
     # the entity IS inside that row.
     out: list[dict] = []
     aligned = 0
+    # How many times each distinct entity text has already been consumed,
+    # so duplicate occurrences map to distinct OCR rows in document order
+    # instead of always re-anchoring on the first matching row.
+    consumed_per_text: dict[str, int] = {}
     for ent in entities:
         ent_text = ent.get("entity_text", "")
         start = ent.get("start", 0)
         end = ent.get("end", 0)
 
-        # Find the OCR row containing this entity (substring match first,
-        # raw-offset fallback).
+        # Find the OCR row containing this entity.  When the same entity text
+        # appears in several rows (e.g. a repeated name in a screenshot) the
+        # first-match loop below used to pin every occurrence to the first
+        # row, giving them all identical bboxes and leaving later ones
+        # unmasked.  Disambiguate by offset first, then consume matching rows
+        # in document order.
+        candidates = [
+            line for line in page.lines
+            if _find_entity_in_row(ent_text, line.text) is not None
+        ]
         containing_line: OcrLine | None = None
-        for line in page.lines:
-            if _find_entity_in_row(ent_text, line.text) is not None:
-                containing_line = line
-                break
+        if len(candidates) == 1:
+            containing_line = candidates[0]
+        elif len(candidates) > 1:
+            for line in candidates:
+                if line.char_start <= start < line.char_end and end <= line.char_end:
+                    containing_line = line
+                    break
+            if containing_line is None:
+                idx = consumed_per_text.get(ent_text, 0)
+                if idx < len(candidates):
+                    containing_line = candidates[idx]
+                consumed_per_text[ent_text] = idx + 1
 
         if containing_line is None:
-            # Fallback: raw-offset subtraction
+            # Fallback: raw-offset subtraction over every row.
             for line in page.lines:
                 if line.char_start <= start < line.char_end and end <= line.char_end:
                     containing_line = line

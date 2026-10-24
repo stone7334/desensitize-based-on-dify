@@ -434,6 +434,10 @@ def _apply_face_mask_xlsx(image, face_mask_enabled: bool) -> None:
     except Exception:
         logger.warning("face mask: failed to read xlsx image bytes, skipped", exc_info=True)
         return
+    # openpyxl's Image._data() closes image.ref for png/jpeg/gif, so wb.save()
+    # would later crash with "I/O operation on closed file" on any path that
+    # does not replace the ref. Restore it immediately with a fresh BytesIO.
+    image.ref = io.BytesIO(img_bytes)
     new_bytes = process_image_for_faces(img_bytes)
     if new_bytes is None:
         return

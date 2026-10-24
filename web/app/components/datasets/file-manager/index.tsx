@@ -16,6 +16,7 @@ import {
   fetchFolderTree,
   fetchQuota,
   fetchSummary,
+  RESTRICTED_SYSTEM_FOLDER_KINDS,
 } from '@/service/knowledge/file-manager'
 import FileList from './file-list'
 import FolderTree from './folder-tree'
@@ -259,6 +260,25 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
     return null
   }, [tree, selectedFolderId])
 
+  // kind of the selected folder — gates the upload button: the restricted
+  // system libraries (02 速检 / 03 脱敏) are pipeline-synced, manual uploads
+  // are rejected server-side, so hide the entry up front.
+  const selectedFolderKind = useMemo(() => {
+    if (!selectedFolderId)
+      return null
+    const stack = [...tree]
+    while (stack.length > 0) {
+      const node = stack.pop()
+      if (node?.id === selectedFolderId)
+        return node.kind
+      if (node)
+        stack.push(...node.children)
+    }
+    return null
+  }, [tree, selectedFolderId])
+  const uploadDisabled = !selectedFolderId
+    || (selectedFolderKind != null && RESTRICTED_SYSTEM_FOLDER_KINDS.includes(selectedFolderKind))
+
   // File list state — keyed remount on folder switch resets selection & page
 
   const handleSortChange = useCallback((field: string) => {
@@ -435,7 +455,7 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
               onUploadFiles={handleUploadFiles}
               onUploadFolder={handleUploadFolder}
               onUploadFolderTree={handleUploadFolderTree}
-              disabled={!selectedFolderId}
+              disabled={uploadDisabled}
             />
             <button
               type="button"

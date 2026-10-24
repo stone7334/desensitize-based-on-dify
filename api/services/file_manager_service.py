@@ -33,11 +33,13 @@ Both are deleted by the owning service — folders/files by
 """
 
 import logging
+import os
 import re
 import shutil
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +48,9 @@ from sqlalchemy.orm import Session
 
 from extensions.ext_database import db
 from models.code_dictionary import CodeDictionary
+from models.dataset import Document
+from models.doc_masking_task import DocMaskingTaskFile, DocMaskingTaskFileStatus
+from models.model import UploadFile
 from models.user_upload import UserUploadFile, UserUploadFolder
 
 logger = logging.getLogger(__name__)
@@ -56,11 +61,37 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 # Folder ``kind`` values stored on ``user_upload_folders.kind``.
-FOLDER_KIND_USER = "user"       # user-created folder (default)
-FOLDER_KIND_SYSTEM = "system"   # built-in top-level folder, non-deletable
+FOLDER_KIND_USER = "user"             # user-created folder (default)
+FOLDER_KIND_SYSTEM = "system"         # 01 敏感文档（用户库） — upload target, allows sub-folders
+FOLDER_KIND_SYSTEM_QUICK = "system_quick"    # 02 速检文档（系统库） — system-synced only
+FOLDER_KIND_SYSTEM_MASKED = "system_masked"  # 03 脱敏后文档（系统库） — system-synced only
 
-# Name of the seeded top-level folder created lazily per (user, dataset).
-SYSTEM_FOLDER_NAME = "敏感文档库"
+# The two restricted system libraries (速检/脱敏): files are synced in by the
+# pipeline, so neither manual uploads nor sub-folder creation is allowed.
+# The kind=system library (01) stays a normal upload target.
+RESTRICTED_SYSTEM_KINDS = frozenset({FOLDER_KIND_SYSTEM_QUICK, FOLDER_KIND_SYSTEM_MASKED})
+
+# Seeded top-level folders created lazily per (user, dataset), keyed by kind.
+SYSTEM_FOLDER_NAMES: dict[str, str] = {
+    FOLDER_KIND_SYSTEM: "01 敏感文档（用户库）",
+    FOLDER_KIND_SYSTEM_QUICK: "02 速检文档（系统库）",
+    FOLDER_KIND_SYSTEM_MASKED: "03 脱敏后文档（系统库）",
+}
+
+# Virtual file-id prefixes used by the two system libraries.  Files shown in
+# 02/03 are NOT ``user_upload_files`` rows — they are read-time projections
+# of dataset documents (02) and doc-masking outputs (03).  The prefixes keep
+# their ids unambiguous against real user_upload_files UUIDs so the
+# download/preview routes can resolve the underlying storage object.
+DATASET_DOC_ID_PREFIX = "ds-"   # 02 速检文档（系统库）→ documents + upload_files
+MASKED_FILE_ID_PREFIX = "msk-"  # 03 脱敏后文档（系统库）→ doc_masking_task_files
+
+# ``source`` markers serialized on file rows.  The frontend hides the
+# selection checkbox and delete action for anything other than 'user'
+# (system-library content is read-only: delete it where it originates).
+FILE_SOURCE_USER = "user"
+FILE_SOURCE_DATASET = "dataset"
+FILE_SOURCE_MASKED = "masked"
 
 
 # ---------------------------------------------------------------------------
@@ -351,10 +382,33 @@ class FolderNode:
     id: str
     parent_id: str | None
     name: str
+    kind: str
     is_system: bool
     file_count: int
     total_bytes: int
     children: list["FolderNode"]
+
+
+@dataclass(frozen=True)
+class LibraryFileRow:
+    """Virtual file row displayed inside a system library (02/03).
+
+    Attribute names mirror :class:`UserUploadFile` so the controller's
+    serializer handles both interchangeably; ``source`` distinguishes the
+    virtual rows ('dataset' / 'masked') from real uploads ('user').  The
+    bytes of these rows count into the per-user quota even though no
+    ``user_upload_files`` row exists for them.
+    """
+
+    id: str
+    folder_id: str | None
+    original_name: str
+    ext: str
+    size_bytes: int
+    file_hash: str | None
+    created_at: datetime | None
+    updated_at: datetime | None
+    source: str
 
 
 class FileManagerService:
@@ -366,38 +420,45 @@ class FileManagerService:
 
     @staticmethod
     def _ensure_system_folder(*, tenant_id: str, dataset_id: str, owner_id: str) -> None:
-        """Idempotently seed one system top-level folder per (user, dataset).
+        """Idempotently seed the three system top-level folders per (user, dataset).
 
         Called by :meth:`list_folder_tree` before building the tree so every
-        logged-in user sees their own 敏感文档库 without a one-off migration
-        that would need to scan all existing users.
+        logged-in user sees their own 01/02/03 libraries without a one-off
+        migration that would need to scan all existing users.  Each kind is
+        checked (and inserted) independently, so pre-existing ``kind=system``
+        rows — including legacy rows renamed by the ops SQL script — satisfy
+        the 01 check and only missing kinds get created.
+
+        Race note: a concurrent request may insert the same kind in the mean
+        time.  IntegrityError on commit is fine — the next tree read will see
+        the row; we keep the insert as-is and let the SELECT above win on the
+        retry path.
         """
         with Session(db.engine, expire_on_commit=False) as session:
-            existing = session.scalar(
-                select(UserUploadFolder).where(
-                    UserUploadFolder.tenant_id == tenant_id,
-                    UserUploadFolder.dataset_id == dataset_id,
-                    UserUploadFolder.owner_id == owner_id,
-                    UserUploadFolder.kind == FOLDER_KIND_SYSTEM,
-                    UserUploadFolder.parent_id.is_(None),
+            existing_kinds = set(
+                session.scalars(
+                    select(UserUploadFolder.kind).where(
+                        UserUploadFolder.tenant_id == tenant_id,
+                        UserUploadFolder.dataset_id == dataset_id,
+                        UserUploadFolder.owner_id == owner_id,
+                        UserUploadFolder.kind != FOLDER_KIND_USER,
+                        UserUploadFolder.parent_id.is_(None),
+                    )
                 )
             )
-            if existing is not None:
-                return
-            # Race: another concurrent request may have inserted in the mean
-            # time.  PostIntegrityError is fine — the next tree read will see
-            # it.  We keep the insert as-is and let the SELECT above win on
-            # the retry path.
-            session.add(
-                UserUploadFolder(
-                    tenant_id=tenant_id,
-                    dataset_id=dataset_id,
-                    owner_id=owner_id,
-                    name=SYSTEM_FOLDER_NAME,
-                    kind=FOLDER_KIND_SYSTEM,
-                    parent_id=None,
+            for kind, name in SYSTEM_FOLDER_NAMES.items():
+                if kind in existing_kinds:
+                    continue
+                session.add(
+                    UserUploadFolder(
+                        tenant_id=tenant_id,
+                        dataset_id=dataset_id,
+                        owner_id=owner_id,
+                        name=name,
+                        kind=kind,
+                        parent_id=None,
+                    )
                 )
-            )
             try:
                 session.commit()
             except Exception:
@@ -410,9 +471,11 @@ class FileManagerService:
         Each node carries a recursive ``file_count`` and ``total_bytes``
         so the UI can show per-folder usage without a second query.  The
         root-level folders (``parent_id IS NULL``) are the top-level
-        children of the returned list.  The built-in 敏感文档库 folder
-        (``kind=system``) is lazily created on first access so the tree
-        always has at least one system-rooted subtree.
+        children of the returned list.  The three built-in system
+        libraries (``kind`` = system / system_quick / system_masked,
+        names 01/02/03) are lazily created on first access so the tree
+        always has the system-rooted subtrees.  ``name`` ordering puts
+        the numbered 01/02/03 libraries first.
         """
         FileManagerService._ensure_system_folder(
             tenant_id=tenant_id, dataset_id=dataset_id, owner_id=owner_id
@@ -447,15 +510,40 @@ class FileManagerService:
                 row.folder_id: (int(row.cnt), int(row.bytes)) for row in stats_rows
             }
 
+        # The 02/03 system libraries list read-time virtual content (dataset
+        # documents / masking outputs — see list_files), so their tree
+        # aggregates must count that content too, otherwise the tree would
+        # show "0 files" next to a populated list.
+        quick_rows = FileManagerService._list_dataset_document_files(
+            tenant_id=tenant_id, dataset_id=dataset_id
+        )
+        masked_rows = FileManagerService._list_masked_output_files(
+            tenant_id=tenant_id, dataset_id=dataset_id
+        )
+        virtual_stats: dict[str, tuple[int, int]] = {
+            FOLDER_KIND_SYSTEM_QUICK: (
+                len(quick_rows),
+                sum(row.size_bytes for row in quick_rows),
+            ),
+            FOLDER_KIND_SYSTEM_MASKED: (
+                len(masked_rows),
+                sum(row.size_bytes for row in masked_rows),
+            ),
+        }
+
         nodes: dict[str, FolderNode] = {}
         children_map: dict[str | None, list[FolderNode]] = {}
         for row in folder_rows:
             file_count, total_bytes = stats_by_folder.get(row.id, (0, 0))
+            virtual_count, virtual_bytes = virtual_stats.get(row.kind, (0, 0))
+            file_count += virtual_count
+            total_bytes += virtual_bytes
             node = FolderNode(
                 id=row.id,
                 parent_id=row.parent_id,
                 name=row.name,
-                is_system=row.kind == FOLDER_KIND_SYSTEM,
+                kind=row.kind,
+                is_system=row.kind != FOLDER_KIND_USER,
                 file_count=file_count,
                 total_bytes=total_bytes,
                 children=[],
@@ -469,6 +557,7 @@ class FileManagerService:
                 id=node.id,
                 parent_id=node.parent_id,
                 name=node.name,
+                kind=node.kind,
                 is_system=node.is_system,
                 file_count=node.file_count,
                 total_bytes=node.total_bytes,
@@ -512,7 +601,8 @@ class FileManagerService:
         parent_id: str | None,
         name: str,
     ) -> UserUploadFolder:
-        """Create a folder; raises ``ValueError`` on duplicate sibling name."""
+        """Create a folder; raises ``ValueError`` on duplicate sibling name
+        or when the parent is a restricted system library (02/03)."""
         cleaned = _validate_folder_name(name)
 
         if parent_id is not None:
@@ -526,6 +616,8 @@ class FileManagerService:
             )
             if parent is None:
                 raise ValueError("父文件夹不存在")
+            if parent.kind in RESTRICTED_SYSTEM_KINDS:
+                raise ValueError("该目录为系统库，不允许创建子目录")
 
         # PostgreSQL treats NULLs as distinct under UNIQUE, so the
         # duplicate-sibling check must happen in application code.
@@ -576,7 +668,8 @@ class FileManagerService:
         if folder is None:
             raise ValueError("文件夹不存在")
 
-        if folder.kind == FOLDER_KIND_SYSTEM:
+        # All three system libraries (kind != user) are rename-locked.
+        if folder.kind != FOLDER_KIND_USER:
             raise ValueError("系统内置目录不可重命名")
 
         sibling_query = select(UserUploadFolder).where(
@@ -612,7 +705,8 @@ class FileManagerService:
         if folder is None:
             raise ValueError("文件夹不存在")
 
-        if folder.kind == FOLDER_KIND_SYSTEM:
+        # All three system libraries (kind != user) are delete-locked.
+        if folder.kind != FOLDER_KIND_USER:
             raise ValueError("系统内置目录不可删除")
 
         child_count = db.session.scalar(
@@ -644,6 +738,8 @@ class FileManagerService:
         Used by the directory-upload flow to mirror the local sub-folder tree
         server-side.  Segments that already exist are reused; missing ones are
         created.  All segments must pass :func:`_validate_folder_name`.
+        Raises ``ValueError`` when ``parent_id`` points at a restricted
+        system library (02/03) — those never receive user-created children.
         """
         if not path_parts:
             raise ValueError("path_parts 不能为空")
@@ -651,6 +747,20 @@ class FileManagerService:
         # partial folders behind.
         for segment in path_parts:
             _validate_folder_name(segment)
+
+        if parent_id is not None:
+            parent = db.session.scalar(
+                select(UserUploadFolder).where(
+                    UserUploadFolder.id == parent_id,
+                    UserUploadFolder.tenant_id == tenant_id,
+                    UserUploadFolder.dataset_id == dataset_id,
+                    UserUploadFolder.owner_id == owner_id,
+                )
+            )
+            if parent is None:
+                raise ValueError("父文件夹不存在")
+            if parent.kind in RESTRICTED_SYSTEM_KINDS:
+                raise ValueError("该目录为系统库，不允许创建子目录")
 
         current_parent = parent_id
         with Session(db.engine, expire_on_commit=False) as session:
@@ -711,6 +821,40 @@ class FileManagerService:
             return deepest
 
     # ------------------------------------------------------------------
+    # Upload-target guard
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def ensure_folder_allows_upload(
+        *,
+        tenant_id: str,
+        dataset_id: str,
+        owner_id: str,
+        folder_id: str | None,
+    ) -> None:
+        """Reject manual uploads into the restricted system libraries (02/03).
+
+        ``folder_id=None`` (root) and the 01 用户库 accept uploads; the 速检 /
+        脱敏 libraries are populated only by the pipeline.  Raises
+        ``ValueError`` when the folder is missing or restricted so both the
+        direct-upload and chunked-init paths can share the same gate.
+        """
+        if folder_id is None:
+            return
+        folder = db.session.scalar(
+            select(UserUploadFolder).where(
+                UserUploadFolder.id == folder_id,
+                UserUploadFolder.tenant_id == tenant_id,
+                UserUploadFolder.dataset_id == dataset_id,
+                UserUploadFolder.owner_id == owner_id,
+            )
+        )
+        if folder is None:
+            raise ValueError("目标文件夹不存在")
+        if folder.kind in RESTRICTED_SYSTEM_KINDS:
+            raise ValueError("该目录为系统库，文件由系统同步，不允许手动上传")
+
+    # ------------------------------------------------------------------
     # File operations
     # ------------------------------------------------------------------
 
@@ -718,6 +862,117 @@ class FileManagerService:
     # default (newest first) so a malformed query string can't trigger
     # arbitrary ORDER BY clauses.
     _ALLOWED_SORT_BY = frozenset({"original_name", "size_bytes", "created_at", "updated_at"})
+
+    # ------------------------------------------------------------------
+    # System-library virtual content (02 速检 / 03 脱敏)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _list_dataset_document_files(*, tenant_id: str, dataset_id: str) -> list[LibraryFileRow]:
+        """02 速检文档（系统库）content: every un-archived dataset document.
+
+        文档速检（/documents 页）uploads live in the core ``documents`` +
+        ``upload_files`` tables — a different storage system from
+        ``user_upload_files``.  Rather than copying rows, the library lists
+        them read-time, so uploads/deletes on 文档速检 reflect immediately
+        and historical documents need no backfill.  Documents without an
+        ``upload_file_id`` (imported / external sources) are skipped —
+        there is no raw file to stream for them.
+        """
+        docs = db.session.scalars(
+            select(Document).where(
+                Document.tenant_id == tenant_id,
+                Document.dataset_id == dataset_id,
+                Document.archived == False,
+            )
+        ).all()
+        upload_file_ids: list[str] = []
+        upload_file_id_by_doc: dict[str, str] = {}
+        for doc in docs:
+            upload_file_id = (doc.data_source_info_dict or {}).get("upload_file_id")
+            if upload_file_id:
+                upload_file_ids.append(upload_file_id)
+                upload_file_id_by_doc[doc.id] = upload_file_id
+        if not upload_file_ids:
+            return []
+        size_ext_by_id: dict[str, tuple[int, str]] = {
+            u.id: (int(u.size or 0), (u.extension or "").lower())
+            for u in db.session.scalars(
+                select(UploadFile).where(
+                    UploadFile.tenant_id == tenant_id,
+                    UploadFile.id.in_(upload_file_ids),
+                )
+            ).all()
+        }
+        rows: list[LibraryFileRow] = []
+        for doc in docs:
+            upload_file_id = upload_file_id_by_doc.get(doc.id)
+            if not upload_file_id:
+                continue
+            size, ext = size_ext_by_id.get(upload_file_id, (0, ""))
+            if not ext:
+                ext = os.path.splitext(doc.name or "")[1].lstrip(".").lower()
+            rows.append(LibraryFileRow(
+                id=f"{DATASET_DOC_ID_PREFIX}{doc.id}",
+                folder_id=None,
+                original_name=doc.name,
+                ext=ext,
+                size_bytes=size,
+                file_hash=None,
+                created_at=doc.created_at,
+                updated_at=None,
+                source=FILE_SOURCE_DATASET,
+            ))
+        return rows
+
+    @staticmethod
+    def _list_masked_output_files(*, tenant_id: str, dataset_id: str) -> list[LibraryFileRow]:
+        """03 脱敏后文档（系统库）content: every completed masking output.
+
+        Masked copies are storage-only artifacts tracked in
+        ``doc_masking_task_files``.  For MASKED rows the worker already
+        stores the OUTPUT byte size in ``file_size`` and the storage key in
+        ``output_path`` (see ``tasks/doc_masking_task.py``), so both this
+        listing and the quota can use them directly.
+        """
+        task_files = db.session.scalars(
+            select(DocMaskingTaskFile).where(
+                DocMaskingTaskFile.tenant_id == tenant_id,
+                DocMaskingTaskFile.dataset_id == dataset_id,
+                DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+                DocMaskingTaskFile.output_path.is_not(None),
+            )
+        ).all()
+        rows: list[LibraryFileRow] = []
+        for tf in task_files:
+            name = tf.output_file_name or tf.file_name
+            rows.append(LibraryFileRow(
+                id=f"{MASKED_FILE_ID_PREFIX}{tf.id}",
+                folder_id=None,
+                original_name=name,
+                ext=os.path.splitext(name)[1].lstrip(".").lower(),
+                size_bytes=int(tf.file_size or 0),
+                file_hash=None,
+                created_at=tf.masked_at or tf.created_at,
+                updated_at=None,
+                source=FILE_SOURCE_MASKED,
+            ))
+        return rows
+
+    @staticmethod
+    def _system_library_rows_for_kind(
+        *, kind: str, tenant_id: str, dataset_id: str
+    ) -> list[LibraryFileRow]:
+        """Return the virtual content of the 02 / 03 system library (if any)."""
+        if kind == FOLDER_KIND_SYSTEM_QUICK:
+            return FileManagerService._list_dataset_document_files(
+                tenant_id=tenant_id, dataset_id=dataset_id
+            )
+        if kind == FOLDER_KIND_SYSTEM_MASKED:
+            return FileManagerService._list_masked_output_files(
+                tenant_id=tenant_id, dataset_id=dataset_id
+            )
+        return []
 
     @staticmethod
     def list_files(
@@ -728,13 +983,30 @@ class FileManagerService:
         folder_id: str | None,
         sort_by: str = "created_at",
         sort_dir: str = "desc",
-    ) -> list[UserUploadFile]:
+    ) -> list[UserUploadFile | LibraryFileRow]:
         """Return files directly under ``folder_id`` (NULL = root).
 
         ``sort_by`` must be one of :attr:`_ALLOWED_SORT_BY`; unknown values
         fall back to ``created_at``.  ``sort_dir`` is ``asc`` or ``desc``
         (default ``desc``).
+
+        When ``folder_id`` points at one of the restricted system libraries
+        the result additionally includes their virtual content: 02 merges
+        the dataset's un-archived documents, 03 merges completed doc-masking
+        outputs.  Virtual rows are merged with the (currently empty) real
+        rows and sorted together in Python.
         """
+        folder = None
+        if folder_id is not None:
+            folder = db.session.scalar(
+                select(UserUploadFolder).where(
+                    UserUploadFolder.id == folder_id,
+                    UserUploadFolder.tenant_id == tenant_id,
+                    UserUploadFolder.dataset_id == dataset_id,
+                    UserUploadFolder.owner_id == owner_id,
+                )
+            )
+
         query = select(UserUploadFile).where(
             UserUploadFile.tenant_id == tenant_id,
             UserUploadFile.dataset_id == dataset_id,
@@ -751,7 +1023,28 @@ class FileManagerService:
             query = query.order_by(column.asc())
         else:
             query = query.order_by(column.desc())
-        return list(db.session.scalars(query).all())
+        real_files = list(db.session.scalars(query).all())
+
+        virtual_files: list[LibraryFileRow] = []
+        if folder is not None:
+            virtual_files = FileManagerService._system_library_rows_for_kind(
+                kind=folder.kind, tenant_id=tenant_id, dataset_id=dataset_id
+            )
+        if not virtual_files:
+            return real_files
+
+        reverse = sort_dir != "asc"
+
+        def _sort_key(row: UserUploadFile | LibraryFileRow):
+            if column_name == "original_name":
+                return (row.original_name or "").lower()
+            if column_name == "size_bytes":
+                return int(row.size_bytes or 0)
+            value = row.updated_at if column_name == "updated_at" else row.created_at
+            # None-safe: rows missing the timestamp sort first on asc.
+            return (value is not None, value or datetime.min)
+
+        return sorted([*real_files, *virtual_files], key=_sort_key, reverse=reverse)
 
     @staticmethod
     def get_file(
@@ -817,6 +1110,18 @@ class FileManagerService:
             )
         ) or 0
         used_bytes = int(used)
+
+        # 02/03 系统库内容（数据集文档 / 脱敏输出）同样占用存储，计入用户
+        # 配额——它们没有 user_upload_files 行，这里按读取时投影的字节补算。
+        system_rows = (
+            FileManagerService._list_dataset_document_files(
+                tenant_id=tenant_id, dataset_id=dataset_id
+            )
+            + FileManagerService._list_masked_output_files(
+                tenant_id=tenant_id, dataset_id=dataset_id
+            )
+        )
+        used_bytes += sum(row.size_bytes for row in system_rows)
 
         limits = get_upload_limits()
         total_bytes = limits["USER_QUOTA"] * 1024 * 1024

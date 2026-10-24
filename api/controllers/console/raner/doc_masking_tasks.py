@@ -37,6 +37,7 @@ from core.rag.extractor.doc_converter import (
 )
 from extensions.ext_database import db
 from internal.txt_mask.text_encoding import read_text_file
+from libs.datetime_utils import beijing_now
 from libs.login import current_account_with_tenant, login_required
 from models.account import TenantAccountJoin, TenantAccountRole
 from models.dataset import Dataset
@@ -734,6 +735,7 @@ class DocMaskingTaskRunApi(Resource):
                 current_stage=stage_seed,
                 completed_files=completed_count,
                 failed_files=failed_count,
+                started_at=beijing_now(),
                 completed_at=None,
             )
         )

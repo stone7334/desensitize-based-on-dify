@@ -172,6 +172,7 @@
   "dataSource.website.title": "Website",
   "dataSource.website.with": "With",
   "datasetMenus.dashboard": "Overview",
+  "datasetMenus.dataAudit": "Data Audit",
   "datasetMenus.dataRelationViewer": "Data Relation Viewer",
   "datasetMenus.detectionTaskManagement": "Detection Tasks",
   "datasetMenus.docMasking": "Document Sensitive Information Masking (Batch)",

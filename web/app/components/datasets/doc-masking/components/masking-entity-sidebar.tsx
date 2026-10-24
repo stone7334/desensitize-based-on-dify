@@ -49,6 +49,11 @@ export type UnifiedEntity = {
    */
   image_bbox?: number[] | number[][] | null
   /**
+   * OCR-only: one axis-aligned [x1,y1,x2,y2] (0–1000) box per character of
+   * ``entity_text``. Used for precise pulse positioning on xlsx images.
+   */
+  image_char_bboxes?: number[][] | null
+  /**
    * Video frame entities (方案A): the picture's start time on the timeline in
    * ms.  When present the location renders as a time chip instead of an
    * image ordinal, and the compare view seeks the players to that picture.

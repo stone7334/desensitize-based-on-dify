@@ -833,11 +833,11 @@ def _run_doc_masking_task_impl(self, task_id: str):
             db.session.commit()
             return
         except Exception as e:
-            # Any terminal detection failure (model unavailable, timeout,
-            # save/DB error): persist the message on the file row, fail the
-            # whole task and stop.  Remaining files stay PENDING and are
-            # picked up when the task is re-run; we never skip a failed file
-            # to produce a zero-entity "fake success" masked copy.
+            # A single file failed detection or saving.  Mark this file
+            # FAILED and keep processing the remaining files — one bad
+            # file must not block the whole batch.  The task's final
+            # status is decided after the loop: any failed file makes the
+            # task FAILED, but every other file still gets masked.
             logger.exception("Failed to mask file: %s", task_file.file_name)
             # Clean up any orphan masked copy.  Two cases:
             #   1. 本地路径 — os.remove(output_path) 即可。
@@ -860,6 +860,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 logger.exception(
                     "Failed to clean up orphan masked output for %s", task_file.file_name
                 )
+            total_failed += 1
             db.session.execute(
                 DocMaskingTaskFile.__table__.update()
                 .where(DocMaskingTaskFile.id == task_file.id)
@@ -874,14 +875,12 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 DocMaskingTask.__table__.update()
                 .where(DocMaskingTask.id == task_id)
                 .values(
-                    status=DocMaskingTaskStatus.FAILED,
-                    completed_files=total_updated,
-                    failed_files=total_failed + 1,
-                    completed_at=beijing_now(),
+                    failed_files=total_failed,
                 )
             )
             db.session.commit()
-            return
+            # Do not return — the while loop continues to the next PENDING
+            # file.  The task stays RUNNING until all files are processed.
 
         db.session.execute(
             DocMaskingTask.__table__.update()

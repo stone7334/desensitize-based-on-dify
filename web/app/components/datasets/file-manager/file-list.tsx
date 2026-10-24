@@ -114,6 +114,13 @@ type DeleteTarget
     | { kind: 'batch' }
     | null
 
+/**
+ * 02/03 系统库的虚拟行（source 'dataset' / 'masked'）：只读展示，不可勾选、
+ * 不可删除（删除请到文件来源处操作：文档速检页 / 脱敏任务）。预览与下载
+ * 由后端按 id 前缀（ds-/msk-）解析原始存储对象。
+ */
+const isSystemRow = (file: UserUploadFile): boolean => !!file.source && file.source !== 'user'
+
 // eslint-disable-next-line unused-imports/no-unused-vars -- 预留的排序字段类型，暂未使用
 type SortField = 'original_name' | 'size_bytes' | 'created_at' | null
 type SortOrder = 'asc' | 'desc'
@@ -171,7 +178,10 @@ const FileList: FC<FileListProps> = memo(({
     return filteredFiles.slice(start, start + pageSize)
   }, [filteredFiles, safePage, pageSize])
 
-  const allIds = useMemo(() => pagedFiles.map(f => f.id), [pagedFiles])
+  const allIds = useMemo(
+    () => pagedFiles.filter(f => !isSystemRow(f)).map(f => f.id),
+    [pagedFiles],
+  )
   const allSelected = allIds.length > 0 && allIds.every(id => selectedIds.includes(id))
 
   const handleSelectAll = useCallback((checked: boolean) => {
@@ -328,6 +338,7 @@ const FileList: FC<FileListProps> = memo(({
             {pagedFiles.map((file) => {
               const fileType = EXT_TO_FILE_TYPE[file.ext.toLowerCase()] || FileAppearanceTypeEnum.document
               const selected = selectedIds.includes(file.id)
+              const isSystem = isSystemRow(file)
               return (
                 <tr
                   key={file.id}
@@ -338,11 +349,15 @@ const FileList: FC<FileListProps> = memo(({
                 >
                   <td className="pl-3">
                     <div className="flex items-center" onClick={e => e.stopPropagation()}>
-                      <Checkbox
-                        className="shrink-0"
-                        checked={selected}
-                        onCheckedChange={checked => handleSelectOne(file.id, checked as boolean)}
-                      />
+                      {isSystem
+                        ? null
+                        : (
+                            <Checkbox
+                              className="shrink-0"
+                              checked={selected}
+                              onCheckedChange={checked => handleSelectOne(file.id, checked as boolean)}
+                            />
+                          )}
                     </div>
                   </td>
                   <td>
@@ -382,14 +397,18 @@ const FileList: FC<FileListProps> = memo(({
                       >
                         <span className="i-ri-download-line size-4" />
                       </a>
-                      <button
-                        type="button"
-                        className="flex size-7 items-center justify-center rounded-md text-text-tertiary hover:bg-state-base-hover hover:text-text-destructive"
-                        title={t('fileManager.delete', { ns: 'datasetDocuments' })}
-                        onClick={() => setDeleteTarget({ kind: 'single', file })}
-                      >
-                        <span className="i-ri-delete-bin-line size-4" />
-                      </button>
+                      {isSystemRow(file)
+                        ? null
+                        : (
+                            <button
+                              type="button"
+                              className="flex size-7 items-center justify-center rounded-md text-text-tertiary hover:bg-state-base-hover hover:text-text-destructive"
+                              title={t('fileManager.delete', { ns: 'datasetDocuments' })}
+                              onClick={() => setDeleteTarget({ kind: 'single', file })}
+                            >
+                              <span className="i-ri-delete-bin-line size-4" />
+                            </button>
+                          )}
                     </div>
                   </td>
                 </tr>

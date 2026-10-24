@@ -299,6 +299,12 @@ export type MaskedImageEntity = {
   image_part: string
   /** Flat [x1,y1,x2,y2] (Qwen2-VL) or four-point polygon [[x,y] × 4] (PP-OCR), 0–1000. */
   image_bbox?: number[] | number[][] | null
+  /**
+   * OCR-only: one axis-aligned [x1,y1,x2,y2] (0–1000) box per character of
+   * ``entity_text``. Absent for Qwen2-VL detections and for OCR rows whose
+   * word output couldn't be aligned with the recognised text.
+   */
+  image_char_bboxes?: number[][] | null
   image_url?: string | null
   /**
    * Video frames only (方案A 画面文字报告): the stable picture's time range on

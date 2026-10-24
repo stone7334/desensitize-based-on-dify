@@ -11,6 +11,8 @@ import {
   RiEqualizer2Line,
   RiFileChartFill,
   RiFileChartLine,
+  RiFileHistoryFill,
+  RiFileHistoryLine,
   RiFileShield2Fill,
   RiFileShield2Line,
   RiFileTextFill,
@@ -162,6 +164,13 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
         href: `/datasets/${datasetId}/modelComparison`,
         icon: RiScales3Line,
         selectedIcon: RiScales3Fill,
+        disabled: false,
+      },
+      {
+        name: t('datasetMenus.dataAudit', { ns: 'common' }),
+        href: `/datasets/${datasetId}/dataAudit`,
+        icon: RiFileHistoryLine,
+        selectedIcon: RiFileHistoryFill,
         disabled: false,
       },
       {

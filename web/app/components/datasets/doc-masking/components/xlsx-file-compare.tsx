@@ -101,14 +101,26 @@ function normalizeOpenpyxlDrawings(buffer: ArrayBuffer): Uint8Array {
 // openpyxl's ``_images`` order, which matches the importer's drawing order.
 // ---------------------------------------------------------------------------
 
-type XlsxImageAnchor = { row: number, col: number }
+type XlsxImageAnchor = {
+  row: number
+  col: number
+  toRow: number
+  toCol: number
+  rowOffset: number
+  colOffset: number
+  toRowOffset: number
+  toColOffset: number
+}
 type XlsxImageAnchorMap = Map<number, XlsxImageAnchor[]>
 
 type ImportedDrawingResource = { name?: string, data?: string }
 type ImportedDrawing = {
   subUnitId?: string
   drawingType?: number
-  sheetTransform?: { from?: { row?: number, column?: number } }
+  sheetTransform?: {
+    from?: { row?: number, column?: number, rowOffset?: number, columnOffset?: number }
+    to?: { row?: number, column?: number, rowOffset?: number, columnOffset?: number }
+  }
 }
 type ImportedWorkbookWithResources = {
   resources?: ImportedDrawingResource[]
@@ -117,24 +129,63 @@ type ImportedWorkbookWithResources = {
 function extractImageAnchors(
   workbookData: ImportedWorkbookWithResources,
   workbook: XlsxWorkbookLike,
+  /**
+   * Pre-reshape raw `SHEET_DRAWING_PLUGIN` data (flat
+   * ``{drawings, drawingsOrder}`` shape).  ``reshapeSheetDrawingResource``
+   * mutates ``resource.data`` in place into the subUnits map shape BEFORE we
+   * get here, so we must read anchors from a snapshot captured before that
+   * call — otherwise ``parsed.drawings`` is undefined and the map is empty,
+   * which breaks sidebar → image jump (no pulse / no connecting line).
+   */
+  drawingRawData?: string,
 ): XlsxImageAnchorMap {
   const map: XlsxImageAnchorMap = new Map()
-  for (const resource of workbookData.resources ?? []) {
+  const resources = workbookData.resources ?? []
+  const dataStrings: string[] = []
+  if (drawingRawData)
+    dataStrings.push(drawingRawData)
+  for (const resource of resources) {
     if (resource.name !== 'SHEET_DRAWING_PLUGIN' || !resource.data)
       continue
+    dataStrings.push(resource.data)
+  }
+  for (const raw of dataStrings) {
     let parsed: {
       drawings?: Record<string, ImportedDrawing>
       drawingsOrder?: string[]
+      subUnits?: Record<string, { data?: Record<string, ImportedDrawing>, order?: string[] }>
     }
     try {
-      parsed = JSON.parse(resource.data)
+      parsed = JSON.parse(raw)
     }
     catch {
       continue
     }
-    for (const drawingId of parsed.drawingsOrder ?? []) {
-      const drawing = parsed.drawings?.[drawingId]
+    // Pre-reshape flat shape (univer-file-import output).
+    let drawings: Record<string, ImportedDrawing> | undefined = parsed.drawings
+    let order: string[] | undefined = parsed.drawingsOrder
+    if (!drawings && parsed.subUnits) {
+      // Already-reshaped subUnits map: flatten all buckets in order.
+      const flat: Record<string, ImportedDrawing> = {}
+      const flatOrder: string[] = []
+      for (const bucket of Object.values(parsed.subUnits)) {
+        for (const drawingId of bucket.order ?? []) {
+          const d = bucket.data?.[drawingId]
+          if (d) {
+            flat[drawingId] = d
+            flatOrder.push(drawingId)
+          }
+        }
+      }
+      drawings = flat
+      order = flatOrder
+    }
+    if (!drawings)
+      continue
+    for (const drawingId of order ?? Object.keys(drawings)) {
+      const drawing = drawings[drawingId]
       const from = drawing?.sheetTransform?.from
+      const to = drawing?.sheetTransform?.to
       if (drawing?.drawingType !== 1 || !drawing.subUnitId
         || typeof from?.row !== 'number' || typeof from.column !== 'number') {
         continue
@@ -143,7 +194,18 @@ function extractImageAnchors(
       if (sheetIndex < 0)
         continue
       const list = map.get(sheetIndex) ?? []
-      list.push({ row: from.row, col: from.column })
+      const toRow = typeof to?.row === 'number' ? to.row : from.row
+      const toCol = typeof to?.column === 'number' ? to.column : from.column
+      list.push({
+        row: from.row,
+        col: from.column,
+        toRow,
+        toCol,
+        rowOffset: typeof from.rowOffset === 'number' ? from.rowOffset : 0,
+        colOffset: typeof from.columnOffset === 'number' ? from.columnOffset : 0,
+        toRowOffset: typeof to?.rowOffset === 'number' ? to.rowOffset : 0,
+        toColOffset: typeof to?.columnOffset === 'number' ? to.columnOffset : 0,
+      })
       map.set(sheetIndex, list)
     }
   }
@@ -162,8 +224,17 @@ export type XlsxPreviewHandle = {
    */
   activateSheet: (index: number, scroll?: XlsxScrollTuple | null) => void
   jumpTo: (loc: XlsxCellLocation) => void
-  /** Activate / scroll / pulse at a floating picture's anchor cell. */
-  jumpToImage: (sheetIndex: number, imageIndex: number) => XlsxCellLocation | null
+  /**
+   * Activate / scroll / pulse at the cell that overlaps the picture's
+   * detected-text bbox. When ``bbox`` is absent the picture's top-left anchor
+   * cell is used (legacy fallback).
+   */
+  jumpToImage: (
+    sheetIndex: number,
+    imageIndex: number,
+    bbox?: number[] | number[][] | null,
+    charBboxes?: number[][] | null,
+  ) => XlsxCellLocation | null
   getEntityRect: (loc: XlsxCellLocation) => DOMRect | null
   /** Current scroll tuple of the active sheet (null if not ready). */
   getScrollTuple: () => XlsxScrollTuple | null
@@ -341,6 +412,12 @@ const XlsxUniverPreview = ({
         fixFloatingImageAnchors(images ?? [], workbookData, bytes, sharedEntries)
         const language = i18n.language
         const isZh = language?.toLowerCase().startsWith('zh')
+        // 快照 SHEET_DRAWING_PLUGIN 的 flat 数据 —— reshapeSheetDrawingResource
+        // 会就地改写 resource.data 为 subUnits map 形状，导致之后
+        // extractImageAnchors 读不到 drawings/ drawingsOrder 而返回空表，
+        // 侧边栏点击图片实体时就拿不到锚点、没有脉冲和连线。
+        const drawingResource = workbookData.resources?.find(r => r.name === 'SHEET_DRAWING_PLUGIN')
+        const drawingRawData = drawingResource?.data
         // 把 univer-file-import 的 SHEET_DRAWING_PLUGIN resource 从 flat
         // { drawings, drawingsOrder } 形状重写成 drawing preset 的 onLoad
         // 期望的 subUnits map 形状,否则 preset 加载时 initializeNotification
@@ -381,6 +458,7 @@ const XlsxUniverPreview = ({
         imageAnchorsRef.current = extractImageAnchors(
           workbookData as ImportedWorkbookWithResources,
           workbook,
+          drawingRawData,
         )
 
         // Report user-driven (and programmatic) sheet tab changes so the
@@ -482,18 +560,49 @@ const XlsxUniverPreview = ({
       const sheet = workbook?.getActiveSheet()
       if (!workbook || !api || !sheet)
         return
+      const targetSheetId = sheet.getSheetId()
       // Arm echo suppression scoped to the sheet the command targets.
-      externalScrollRef.current = { sheetId: sheet.getSheetId(), scroll }
+      externalScrollRef.current = { sheetId: targetSheetId, scroll }
       lastScrollRef.current = scroll
-      void api.executeCommand(SET_SCROLL_COMMAND_ID, {
-        unitId: workbook.getId(),
-        sheetId: sheet.getSheetId(),
-        sheetViewStartRow: scroll.sheetViewStartRow,
-        sheetViewStartColumn: scroll.sheetViewStartColumn,
-        offsetX: scroll.offsetX,
-        offsetY: scroll.offsetY,
-        duration,
-      })
+      // Sheet-level services (e.g. SheetScrollManagerService) are only
+      // registered after the sheet's skeleton is built. Guard against the
+      // timing window where the panel reports "ready" but the active sheet's
+      // skeleton hasn't finished wiring its redi services.
+      const execute = () => {
+        const wb = workbookRef.current
+        const active = wb?.getActiveSheet()
+        if (active?.getSheetId() !== targetSheetId)
+          return
+        void api.executeCommand(SET_SCROLL_COMMAND_ID, {
+          unitId: wb!.getId(),
+          sheetId: targetSheetId,
+          sheetViewStartRow: scroll.sheetViewStartRow,
+          sheetViewStartColumn: scroll.sheetViewStartColumn,
+          offsetX: scroll.offsetX,
+          offsetY: scroll.offsetY,
+          duration,
+        }).catch(() => {
+          // Swallow redi DI / command errors so a late-failing scroll sync
+          // never surfaces as an unhandled rejection.
+        })
+      }
+      if (sheet.getSkeleton()) {
+        execute()
+      }
+      else {
+        let frames = 0
+        const tryApply = () => {
+          frames++
+          const wb = workbookRef.current
+          const active = wb?.getActiveSheet()
+          const ready = active?.getSheetId() === targetSheetId && !!active?.getSkeleton()
+          if (ready || frames > SKELETON_WAIT_MAX_FRAMES)
+            execute()
+          else
+            requestAnimationFrame(tryApply)
+        }
+        requestAnimationFrame(tryApply)
+      }
     }
     return {
       getActiveSheetIndex: () => {
@@ -544,16 +653,114 @@ const XlsxUniverPreview = ({
           pulseXlsxCell(host, workbook, loc)
         }
       },
-      jumpToImage: (sheetIndex, imageIndex) => {
+      jumpToImage: (sheetIndex, imageIndex, bbox, charBboxes) => {
         const host = hostRef.current
         const workbook = workbookRef.current
         const anchor = imageAnchorsRef.current.get(sheetIndex)?.[imageIndex]
         if (!host || !workbook || !anchor)
           return null
+        // Resolve the target point (normalised 0–1000 within the picture).
+        // Prefer per-character boxes (OCR): their centre lands exactly on the
+        // detected text rather than the middle of the whole OCR row, which
+        // matters when the row sits off-centre inside a wide picture. Fall
+        // back to the whole-row bbox (Qwen2-VL flat box or OCR row polygon).
+        let cx = -1
+        let cy = -1
+        if (Array.isArray(charBboxes) && charBboxes.length > 0) {
+          let sx = 0
+          let sy = 0
+          let n = 0
+          for (const cb of charBboxes) {
+            if (Array.isArray(cb) && cb.length === 4 && typeof cb[0] === 'number') {
+              sx += (cb[0] + cb[2]) / 2
+              sy += (cb[1] + cb[3]) / 2
+              n++
+            }
+          }
+          if (n > 0) {
+            cx = sx / n
+            cy = sy / n
+          }
+        }
+        if (cx < 0 && bbox) {
+          if (Array.isArray(bbox) && bbox.length === 4 && typeof bbox[0] === 'number') {
+            // Flat [x1, y1, x2, y2] (Qwen2-VL).
+            cx = (bbox[0] + bbox[2]) / 2
+            cy = (bbox[1] + bbox[3]) / 2
+          }
+          else if (Array.isArray(bbox) && bbox.length > 0 && Array.isArray(bbox[0])) {
+            // Four-point polygon [[x, y] × 4] (PP-OCR row) — centroid.
+            let sx = 0
+            let sy = 0
+            let n = 0
+            for (const p of bbox) {
+              if (Array.isArray(p) && typeof p[0] === 'number' && typeof p[1] === 'number') {
+                sx += p[0]
+                sy += p[1]
+                n++
+              }
+            }
+            if (n > 0) {
+              cx = sx / n
+              cy = sy / n
+            }
+          }
+        }
+        let row = anchor.row
+        let col = anchor.col
+        if (cx >= 0 && cy >= 0) {
+          const sheet = workbook.getSheets()[sheetIndex]
+          // Activate the target sheet first so getCellRect() works (it throws
+          // for inactive sheets). pulseXlsxCell would activate it anyway, but
+          // we need it ready for the pixel mapping below.
+          if (sheet && workbook.getActiveSheet()?.getSheetId() !== sheet.getSheetId())
+            workbook.setActiveSheet(sheet)
+          let mapped = false
+          if (sheet) {
+            try {
+              const fromRect = sheet.getRange(anchor.row, anchor.col).getCellRect()
+              const toRect = sheet.getRange(anchor.toRow, anchor.toCol).getCellRect()
+              const imgLeft = fromRect.x + anchor.colOffset
+              const imgTop = fromRect.y + anchor.rowOffset
+              const imgRight = toRect.x + anchor.toColOffset
+              const imgBottom = toRect.y + anchor.toRowOffset
+              const imgW = imgRight - imgLeft
+              const imgH = imgBottom - imgTop
+              if (imgW > 0 && imgH > 0) {
+                const bx = imgLeft + (cx / 1000) * imgW
+                const by = imgTop + (cy / 1000) * imgH
+                for (let c = anchor.col; c <= anchor.toCol; c++) {
+                  const r = sheet.getRange(anchor.row, c).getCellRect()
+                  if (bx >= r.x && bx < r.x + r.width) {
+                    col = c
+                    break
+                  }
+                }
+                for (let r2 = anchor.row; r2 <= anchor.toRow; r2++) {
+                  const r = sheet.getRange(r2, anchor.col).getCellRect()
+                  if (by >= r.y && by < r.y + r.height) {
+                    row = r2
+                    break
+                  }
+                }
+                mapped = true
+              }
+            }
+            catch {
+              // getCellRect unavailable — fall through to index interpolation.
+            }
+          }
+          if (!mapped) {
+            const spanCol = anchor.toCol - anchor.col
+            const spanRow = anchor.toRow - anchor.row
+            col = anchor.col + Math.round((cx / 1000) * spanCol)
+            row = anchor.row + Math.round((cy / 1000) * spanRow)
+          }
+        }
         const loc: XlsxCellLocation = {
           sheet_index: sheetIndex,
-          row: anchor.row,
-          col: anchor.col,
+          row,
+          col,
         }
         armJumpSuppress()
         pulseXlsxCell(host, workbook, loc)
@@ -833,6 +1040,7 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({
           kind: 'image' as const,
           image_index: e.image_index,
           image_bbox: e.image_bbox,
+          image_char_bboxes: e.image_char_bboxes,
           sheetIndex: e.sheet_index,
         }
       })
@@ -945,12 +1153,14 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({
       // show the pulse / connecting line just like text entities.
       const sheetIndex = ent.sheetIndex
       const imageIndex = ent.image_index
+      const bbox = ent.image_bbox
+      const charBboxes = ent.image_char_bboxes
       let anchor: XlsxCellLocation | null | undefined
-      anchor = leftHandleRef.current?.jumpToImage(sheetIndex, imageIndex)
+      anchor = leftHandleRef.current?.jumpToImage(sheetIndex, imageIndex, bbox, charBboxes)
       if (anchor)
-        rightHandleRef.current?.jumpToImage(sheetIndex, imageIndex)
+        rightHandleRef.current?.jumpToImage(sheetIndex, imageIndex, bbox, charBboxes)
       else
-        anchor = rightHandleRef.current?.jumpToImage(sheetIndex, imageIndex)
+        anchor = rightHandleRef.current?.jumpToImage(sheetIndex, imageIndex, bbox, charBboxes)
       if (anchor) {
         setJumpTarget({ uid: ent.key, ...anchor })
         setJumpNonce(n => n + 1)

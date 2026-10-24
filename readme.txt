@@ -87,13 +87,8 @@ Remove-Item -Recurse -Force .next\dev\cache
 Remove-Item -Recurse -Force .next\cache
 Remove-Item -Recurse -Force node_modules\.cache
 
-
-
 ----------   敏感信息检索功能  ----------------------
 知识库上传文件的时候可以去掉邮件地址和url，实际代表已经可以检索敏感信息，有这个功能了
-
-
-
 
 
 -------------------  数据表中的正则表达式 sensitive_regex_rules  ---------------------------------
@@ -108,3 +103,6 @@ IP地址：(?<![0-9.])(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\
 
 ------------------git 项目备份命令-----------------
 git clone --mirror "D:\DEV\dify114\dify" "D:\DEV_HIS\dify114_bak\20261018"
+
+------------------git 追加文件到上一次的提交中-----------------
+git commit --amend --no-edit

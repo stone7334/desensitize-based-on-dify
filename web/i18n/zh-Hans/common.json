@@ -172,6 +172,7 @@
   "dataSource.website.title": "网站",
   "dataSource.website.with": "使用",
   "datasetMenus.dashboard": "概览首页",
+  "datasetMenus.dataAudit": "数据审计",
   "datasetMenus.dataRelationViewer": "数据关系视图",
   "datasetMenus.detectionTaskManagement": "检测任务管理",
   "datasetMenus.docMasking": "文档敏感信息脱敏（批次）",

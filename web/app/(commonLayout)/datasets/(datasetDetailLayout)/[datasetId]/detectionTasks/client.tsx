@@ -234,6 +234,8 @@ const renderRangeDate = ({ value, handleClickTrigger, isOpen }: TriggerProps) =>
 const TASK_LIST_WIDTH_KEY = 'detection-tasks-list-width'
 const TASK_LIST_VIEW_KEY = 'detection-tasks-list-view'
 type TaskListView = 'rows' | 'cards'
+const FILE_LIST_VIEW_KEY = 'detection-task-files-view'
+type FileListView = 'rows' | 'cards'
 const DEFAULT_TASK_LIST_WIDTH = 420
 const MIN_TASK_LIST_WIDTH = 200
 const MAX_TASK_LIST_RATIO = 0.7
@@ -450,6 +452,23 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     setTaskListView(view)
     try {
       localStorage.setItem(TASK_LIST_VIEW_KEY, view)
+    }
+    catch {}
+  }, [])
+
+  // 右侧任务文件展示形态：表格/卡片，默认表格并记忆用户选择
+  const [fileListView, setFileListView] = useState<FileListView>(() => {
+    try {
+      return localStorage.getItem(FILE_LIST_VIEW_KEY) === 'cards' ? 'cards' : 'rows'
+    }
+    catch {
+      return 'rows'
+    }
+  })
+  const handleFileListViewChange = useCallback((view: FileListView) => {
+    setFileListView(view)
+    try {
+      localStorage.setItem(FILE_LIST_VIEW_KEY, view)
     }
     catch {}
   }, [])
@@ -1046,7 +1065,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     }
   }
 
-  const fileStatusIcon = (status: string, kind?: number) => {
+  const fileStatusIcon = (status: string, kind?: number, labelClassName: string = 'text-xs') => {
     // 徽标：图标 + 中文，样式与左侧任务列表状态列一致
     const badgeMap: Record<string, { icon: string, text: string, label: string }> = {
       detected: {
@@ -1106,9 +1125,41 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         title={badge.label}
       >
         <span className={`${badge.icon} size-4`} />
-        <span className={`ml-2 text-xs ${badge.text}`}>{badge.label}</span>
+        <span className={`ml-2 ${labelClassName} ${badge.text}`}>{badge.label}</span>
       </span>
     )
+  }
+
+  // 任务文件行/卡片共用的派生数据：起止时间、耗时、速率文案
+  const getFileDisplayMeta = (file: DetectionTaskFile) => {
+    const startedAt = file.started_at ? new Date(file.started_at) : null
+    const completedAt = file.completed_at ? new Date(file.completed_at) : null
+    const elapsedSec = startedAt && completedAt
+      ? Math.max(0, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000))
+      : startedAt && (file.status as string) === 'running'
+        ? Math.max(0, Math.round((Date.now() - startedAt.getTime()) / 1000))
+        : null
+    // 文件级速度：完成时 = total_tokens / max(elapsed,1)；RaNER 模式 = N/A；进行中 = 进行中；否则 -
+    // 文档禁传检测（kind=3）与脱敏一样不采集 token/延迟
+    let fileRateText: string = '—'
+    const fIsRaner = String(taskDetail?.mode) === '1'
+    if (taskDetail?.kind === TASK_KIND_MASKING || taskDetail?.kind === TASK_KIND_OFFLINE_BATCH) {
+      fileRateText = '—'
+    }
+    else if (fIsRaner) {
+      fileRateText = t('detectionTasks.rate.na.raner', { ns: 'dataset' })
+    }
+    else if (file.total_tokens && file.total_tokens > 0 && startedAt && completedAt) {
+      const fE = Math.max(1, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000))
+      fileRateText = Math.round(file.total_tokens / fE).toLocaleString()
+    }
+    else if ((file.status as string) === 'running') {
+      fileRateText = t('detectionTasks.rate.running', { ns: 'dataset' })
+    }
+    else if (!file.total_tokens) {
+      fileRateText = '—'
+    }
+    return { startedAt, completedAt, elapsedSec, fileRateText }
   }
 
   const taskKindOptions = [
@@ -1370,7 +1421,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                               )}
                             >
                               <div className="flex min-w-0 items-center gap-1.5">
-                                <span className="w-4 shrink-0 text-center text-[10px] text-text-quaternary tabular-nums">{index + 1}</span>
+                                <span className="w-4 shrink-0 text-center text-[10px] font-bold text-text-primary tabular-nums">{index + 1}</span>
                                 <div className="flex shrink-0" onClick={e => e.stopPropagation()}>
                                   <Checkbox
                                     className="size-3.5"
@@ -1414,20 +1465,30 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                               {isRunning && task.current_file_name && (
                                 <div className="flex flex-col gap-1.5 rounded-lg bg-util-colors-blue-brand-blue-brand-50 px-2.5 py-1.5">
                                   <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
-                                    <span className="i-ri-loader-2-line size-3 shrink-0 animate-spin text-text-accent" aria-hidden="true" />
+                                    <span className="shrink-0 text-[10px] whitespace-nowrap text-text-tertiary">
+                                      {task.kind === TASK_KIND_MASKING
+                                        ? t('docMasking.statusRunning', { ns: 'datasetDocuments' })
+                                        : t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' })}
+                                      :
+                                    </span>
                                     <span className="min-w-0 flex-1 truncate text-text-secondary" title={task.current_file_name}>
                                       {task.current_file_name}
                                     </span>
-                                    <span className="shrink-0 font-semibold text-text-accent tabular-nums">
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="shrink-0 text-[10px] whitespace-nowrap text-text-tertiary">
+                                      {t('detectionTasks.card.totalFileProgress', { ns: 'dataset' })}
+                                    </span>
+                                    <span className="shrink-0 text-[11px] font-semibold text-text-accent tabular-nums">
                                       {percent}
                                       %
                                     </span>
-                                  </div>
-                                  <div className="h-[3px] overflow-hidden rounded-full bg-util-colors-blue-brand-blue-brand-100">
-                                    <div
-                                      className="h-full rounded-full bg-util-colors-blue-brand-blue-brand-500 transition-[width] duration-300"
-                                      style={{ width: `${percent}%` }}
-                                    />
+                                    <div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-util-colors-blue-brand-blue-brand-100">
+                                      <div
+                                        className="h-full rounded-full bg-util-colors-blue-brand-blue-brand-500 transition-[width] duration-300"
+                                        style={{ width: `${percent}%` }}
+                                      />
+                                    </div>
                                   </div>
                                 </div>
                               )}
@@ -1910,11 +1971,41 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                     onMouseEnter={() => setFileListHover(true)}
                     onMouseLeave={() => setFileListHover(false)}
                   >
-                    <div className="mb-3 text-sm font-medium text-text-primary">
-                      {t('detectionTasks.fileList.title.withCount', {
-                        ns: 'dataset',
-                        count: filePagination?.total ?? taskFiles.length,
-                      })}
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <div className="text-sm font-medium text-text-primary">
+                        {t('detectionTasks.fileList.title.withCount', {
+                          ns: 'dataset',
+                          count: filePagination?.total ?? taskFiles.length,
+                        })}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-0.5 rounded-md bg-components-input-bg-normal p-0.5">
+                        <button
+                          type="button"
+                          aria-label={t('detectionTasks.view.rows', { ns: 'dataset' })}
+                          aria-pressed={fileListView === 'rows'}
+                          title={t('detectionTasks.view.rows', { ns: 'dataset' })}
+                          className={cn(
+                            'flex size-6 cursor-pointer items-center justify-center rounded-[5px] text-text-tertiary transition-colors hover:text-text-secondary',
+                            fileListView === 'rows' && 'bg-components-panel-bg text-text-accent shadow-xs',
+                          )}
+                          onClick={() => handleFileListViewChange('rows')}
+                        >
+                          <span className="i-ri-list-unordered size-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t('detectionTasks.view.cards', { ns: 'dataset' })}
+                          aria-pressed={fileListView === 'cards'}
+                          title={t('detectionTasks.view.cards', { ns: 'dataset' })}
+                          className={cn(
+                            'flex size-6 cursor-pointer items-center justify-center rounded-[5px] text-text-tertiary transition-colors hover:text-text-secondary',
+                            fileListView === 'cards' && 'bg-components-panel-bg text-text-accent shadow-xs',
+                          )}
+                          onClick={() => handleFileListViewChange('cards')}
+                        >
+                          <span className="i-ri-layout-grid-line size-4" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                     {taskFiles.length === 0
                       ? (
@@ -1922,179 +2013,36 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                             {t('sensitiveDetection.noFiles', { ns: 'datasetDocuments' })}
                           </div>
                         )
-                      : (
-                          <table className="w-full max-w-full min-w-[1392px] border-collapse border-0 text-sm">
-                            <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
-                              <tr>
-                                <td className="w-10">#</td>
-                                <td>
-                                  {t('sensitiveDetection.columnFileName', { ns: 'datasetDocuments' })}
-                                </td>
-                                <td className="w-24">
-                                  {t('sensitiveDetection.columnFileSize', { ns: 'datasetDocuments' })}
-                                </td>
-                                <td className="w-20">
-                                  {t('sensitiveDetection.columnCharCount', { ns: 'datasetDocuments' })}
-                                </td>
-                                <td className="w-24">
-                                  {t('sensitiveDetection.columnStatus', { ns: 'datasetDocuments' })}
-                                </td>
-                                <td className="w-24">
-                                  {t('detectionTasks.fileList.col.tokens', { ns: 'dataset' })}
-                                </td>
-                                <td className="w-24">
-                                  {t('detectionTasks.fileList.col.startedAt', { ns: 'dataset' })}
-                                </td>
-                                <td className="w-24">
-                                  {t('detectionTasks.fileList.col.completedAt', { ns: 'dataset' })}
-                                </td>
-                                <td className="w-20">
-                                  {t('detectionTasks.fileList.col.durationSec', { ns: 'dataset' })}
-                                </td>
-                                <td className="w-24">
-                                  {t('detectionTasks.fileList.col.rate', { ns: 'dataset' })}
-                                </td>
-                                <td className="w-24" title={t('detectionTasks.fileList.col.generationRateHint', { ns: 'dataset' })}>
-                                  {t('detectionTasks.fileList.col.generationRate', { ns: 'dataset' })}
-                                </td>
-                                <td className="w-28">
-                                  {t('sensitiveDetection.columnError', { ns: 'datasetDocuments' })}
-                                </td>
-                                {/* 历史进度列：仅脱敏任务（kind=4）显示，检测任务不渲染该列 */}
-                                {taskDetail?.kind === TASK_KIND_MASKING && (
-                                  <td className="w-24">
-                                    {t('detectionTasks.fileList.col.progressHistory', { ns: 'dataset' })}
-                                  </td>
-                                )}
-                                <td className="w-16">
-                                  {t('list.table.header.action', { ns: 'datasetDocuments' })}
-                                </td>
-                              </tr>
-                            </thead>
-                            <tbody className="text-text-secondary">
+                      : fileListView === 'cards'
+                        ? (
+                            <div className="grid grid-cols-1 gap-2.5">
                               {taskFiles.map((file, index) => {
-                                const startedAt = file.started_at ? new Date(file.started_at) : null
-                                const completedAt = file.completed_at ? new Date(file.completed_at) : null
-                                const elapsedSec = startedAt && completedAt
-                                  ? Math.max(0, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000))
-                                  : startedAt && file.status === 'running'
-                                    ? Math.max(0, Math.round((Date.now() - startedAt.getTime()) / 1000))
-                                    : null
-                                // 文件级速度：完成时 = total_tokens / max(elapsed,1)；RaNER 模式 = N/A；进行中 = 进行中；否则 -
-                                // 文档禁传检测（kind=3）与脱敏一样不采集 token/延迟
-                                let fileRateText: string = '—'
-                                const fIsRaner = String(taskDetail?.mode) === '1'
-                                if (taskDetail?.kind === TASK_KIND_MASKING || taskDetail?.kind === TASK_KIND_OFFLINE_BATCH) {
-                                  fileRateText = '—'
-                                }
-                                else if (fIsRaner) {
-                                  fileRateText = t('detectionTasks.rate.na.raner', { ns: 'dataset' })
-                                }
-                                else if (file.total_tokens && file.total_tokens > 0 && startedAt && completedAt) {
-                                  const fE = Math.max(1, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000))
-                                  fileRateText = Math.round(file.total_tokens / fE).toLocaleString()
-                                }
-                                else if (file.status === 'running') {
-                                  fileRateText = t('detectionTasks.rate.running', { ns: 'dataset' })
-                                }
-                                else if (!file.total_tokens) {
-                                  fileRateText = '—'
-                                }
+                                const { startedAt, completedAt, elapsedSec, fileRateText } = getFileDisplayMeta(file)
+                                const startTimeText = startedAt ? dayjs(startedAt).format('MM/DD HH:mm') : '—'
+                                const endTimeText = completedAt
+                                  ? dayjs(completedAt).format('MM/DD HH:mm')
+                                  : (file.status as string) === 'running'
+                                      ? t('detectionTasks.rate.running', { ns: 'dataset' })
+                                      : '—'
+                                const durationText = elapsedSec == null
+                                  ? '—'
+                                  : elapsedSec < 60
+                                    ? `${elapsedSec}s`
+                                    : `${Math.floor(elapsedSec / 60)}m${elapsedSec % 60 ? `${elapsedSec % 60}s` : ''}`
+                                const sizeText = file.file_size != null ? `${(file.file_size / 1024).toFixed(1)} KB` : '—'
+                                const charCountText = file.char_count != null && file.char_count > 0 ? file.char_count.toLocaleString() : '—'
+                                const tokensText = file.total_tokens > 0 ? file.total_tokens.toLocaleString() : '—'
+                                const generationRateText = file.generation_rate != null ? `${file.generation_rate}` : '—'
                                 return (
-                                  <tr
+                                  <div
                                     key={file.id}
-                                    className="h-7 border-b border-divider-subtle hover:bg-background-default-hover"
+                                    className="group relative flex flex-col gap-1.5 rounded-xl bg-components-input-bg-normal px-2 py-2 shadow-xs transition-shadow hover:shadow-sm"
                                   >
-                                    <td className="text-left align-middle text-xs text-text-tertiary">
-                                      <div className="flex items-center" onClick={e => e.stopPropagation()}>
-                                        <span className="mr-2 shrink-0">{index + 1}</span>
-                                      </div>
-                                    </td>
-                                    <td>
-                                      <div className="mr-6 flex max-w-[460px] items-center">
-                                        <span
-                                          className="grow cursor-pointer truncate text-sm text-text-primary"
-                                          title={file.file_name}
-                                          onClick={(e) => {
-                                            e.stopPropagation()
-                                            if (file.document_id)
-                                              handleViewDocument(file.document_id)
-                                          }}
-                                        >
-                                          {file.file_name}
-                                        </span>
-                                      </div>
-                                    </td>
-                                    <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
-                                      {file.file_size != null
-                                        ? `${(file.file_size / 1024).toFixed(1)} KB`
-                                        : '-'}
-                                    </td>
-                                    <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
-                                      {file.char_count != null && file.char_count > 0
-                                        ? file.char_count
-                                        : '-'}
-                                    </td>
-                                    <td className="w-24 px-3 py-1.5 text-left">
-                                      <div className="flex items-center">
-                                        {fileStatusIcon(file.status, taskDetail?.kind)}
-                                      </div>
-                                    </td>
-                                    <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
-                                      {file.total_tokens > 0
-                                        ? file.total_tokens.toLocaleString()
-                                        : '-'}
-                                    </td>
-                                    <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
-                                      {startedAt
-                                        ? startedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
-                                        : '-'}
-                                    </td>
-                                    <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
-                                      {completedAt
-                                        ? completedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
-                                        : file.status === 'running'
-                                          ? t('detectionTasks.rate.running', { ns: 'dataset' })
-                                          : '-'}
-                                    </td>
-                                    <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
-                                      {elapsedSec != null
-                                        ? elapsedSec.toLocaleString()
-                                        : '-'}
-                                    </td>
-                                    <td className="w-24 px-3 py-1.5 text-xs text-text-secondary">
-                                      {fileRateText}
-                                    </td>
-                                    <td className="w-24 px-3 py-1.5 text-xs text-text-secondary" title={t('detectionTasks.fileList.col.generationRateHint', { ns: 'dataset' })}>
-                                      {file.generation_rate != null
-                                        ? `${file.generation_rate} tok/s`
-                                        : '-'}
-                                    </td>
-                                    <td className="w-28 truncate px-3 py-1.5 text-xs text-text-destructive" title={file.error_message ?? ''}>
-                                      {file.error_message || '-'}
-                                    </td>
-                                    {/* 历史进度：有持久化轨迹时显示"查看"按钮，点击弹出只读文本 */}
-                                    {taskDetail?.kind === TASK_KIND_MASKING && (
-                                      <td className="w-24 px-3 py-1.5 text-xs">
-                                        {file.progress_history && file.progress_history.length > 0
-                                          ? (
-                                              <button
-                                                type="button"
-                                                className="cursor-pointer text-xs text-text-accent hover:underline"
-                                                onClick={(e) => {
-                                                  e.stopPropagation()
-                                                  setProgressHistoryFile(file)
-                                                }}
-                                              >
-                                                {t('detectionTasks.progressHistory.view', { ns: 'dataset' })}
-                                              </button>
-                                            )
-                                          : <span className="text-text-tertiary">-</span>}
-                                      </td>
-                                    )}
-                                    <td>
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <span className="w-4 shrink-0 text-center text-xs font-bold text-text-primary tabular-nums">{index + 1}</span>
+                                      <span className="ml-auto shrink-0">{fileStatusIcon(file.status, taskDetail?.kind, 'text-sm')}</span>
                                       {file.document_id && (
-                                        <div className="flex items-center" onClick={e => e.stopPropagation()}>
+                                        <div className="flex shrink-0" onClick={e => e.stopPropagation()}>
                                           <button
                                             type="button"
                                             aria-label={t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
@@ -2105,13 +2053,252 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                           </button>
                                         </div>
                                       )}
-                                    </td>
-                                  </tr>
+                                    </div>
+                                    <h3
+                                      className={cn('truncate text-sm leading-5 font-normal text-text-primary', file.document_id && 'cursor-pointer hover:text-text-accent')}
+                                      title={file.file_name}
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        if (file.document_id)
+                                          handleViewDocument(file.document_id)
+                                      }}
+                                    >
+                                      <span className="font-normal text-text-tertiary">
+                                        {t('detectionTasks.fileList.col.fileName', { ns: 'dataset' })}
+                                        ：
+                                      </span>
+                                      {file.file_name}
+                                    </h3>
+                                    <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-sm whitespace-nowrap text-text-tertiary">
+                                      <span className="shrink-0">
+                                        {t('detectionTasks.fileList.card.timeRange', { ns: 'dataset' })}
+                                        ：
+                                      </span>
+                                      <span className="shrink-0 tabular-nums">
+                                        {startTimeText}
+                                        {' ~ '}
+                                        {endTimeText}
+                                      </span>
+                                      {/* 检测进度历史：仅脱敏任务（kind=4）且有持久化轨迹时显示"查看"按钮 */}
+                                      {taskDetail?.kind === TASK_KIND_MASKING && file.progress_history && file.progress_history.length > 0 && (
+                                        <span className="shrink-0">
+                                          {'    '}
+                                          {t('detectionTasks.fileList.card.progressHistory', { ns: 'dataset' })}
+                                          ：
+                                          <button
+                                            type="button"
+                                            className="cursor-pointer text-sm text-text-accent hover:underline"
+                                            onClick={(e) => {
+                                              e.stopPropagation()
+                                              setProgressHistoryFile(file)
+                                            }}
+                                          >
+                                            {t('detectionTasks.progressHistory.view', { ns: 'dataset' })}
+                                          </button>
+                                        </span>
+                                      )}
+                                    </div>
+                                    {file.error_message && (
+                                      <div className="flex items-center gap-1.5 rounded-md bg-util-colors-red-red-50 px-2.5 py-1.5 text-sm text-util-colors-red-red-700">
+                                        <span className="i-ri-close-circle-line size-3 shrink-0" aria-hidden="true" />
+                                        <span className="truncate" title={file.error_message}>{file.error_message}</span>
+                                      </div>
+                                    )}
+                                    <div className="mt-auto grid grid-cols-6 gap-1 border-t border-dashed border-divider-subtle pt-1.5">
+                                      <div className="flex min-w-0 flex-col">
+                                        <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.fileList.col.fileSize', { ns: 'dataset' })}</span>
+                                        <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{sizeText}</span>
+                                      </div>
+                                      <div className="flex min-w-0 flex-col">
+                                        <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.fileList.col.charCount', { ns: 'dataset' })}</span>
+                                        <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{charCountText}</span>
+                                      </div>
+                                      <div className="flex min-w-0 flex-col">
+                                        <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.card.tokens', { ns: 'dataset' })}</span>
+                                        <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{tokensText}</span>
+                                      </div>
+                                      <div className="flex min-w-0 flex-col">
+                                        <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.card.duration', { ns: 'dataset' })}</span>
+                                        <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{durationText}</span>
+                                      </div>
+                                      <div className="flex min-w-0 flex-col">
+                                        <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.card.rate', { ns: 'dataset' })}</span>
+                                        <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{fileRateText}</span>
+                                      </div>
+                                      <div className="flex min-w-0 flex-col" title={t('detectionTasks.fileList.col.generationRateHint', { ns: 'dataset' })}>
+                                        <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.fileList.card.generationRate', { ns: 'dataset' })}</span>
+                                        <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{generationRateText}</span>
+                                      </div>
+                                    </div>
+                                  </div>
                                 )
                               })}
-                            </tbody>
-                          </table>
-                        )}
+                            </div>
+                          )
+                        : (
+                            <table className="w-full max-w-full min-w-[1392px] border-collapse border-0 text-sm">
+                              <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
+                                <tr>
+                                  <td className="w-10">#</td>
+                                  <td>
+                                    {t('sensitiveDetection.columnFileName', { ns: 'datasetDocuments' })}
+                                  </td>
+                                  <td className="w-24">
+                                    {t('sensitiveDetection.columnFileSize', { ns: 'datasetDocuments' })}
+                                  </td>
+                                  <td className="w-20">
+                                    {t('sensitiveDetection.columnCharCount', { ns: 'datasetDocuments' })}
+                                  </td>
+                                  <td className="w-24">
+                                    {t('sensitiveDetection.columnStatus', { ns: 'datasetDocuments' })}
+                                  </td>
+                                  <td className="w-24">
+                                    {t('detectionTasks.fileList.col.tokens', { ns: 'dataset' })}
+                                  </td>
+                                  <td className="w-24">
+                                    {t('detectionTasks.fileList.col.startedAt', { ns: 'dataset' })}
+                                  </td>
+                                  <td className="w-24">
+                                    {t('detectionTasks.fileList.col.completedAt', { ns: 'dataset' })}
+                                  </td>
+                                  <td className="w-20">
+                                    {t('detectionTasks.fileList.col.durationSec', { ns: 'dataset' })}
+                                  </td>
+                                  <td className="w-24">
+                                    {t('detectionTasks.fileList.col.rate', { ns: 'dataset' })}
+                                  </td>
+                                  <td className="w-24" title={t('detectionTasks.fileList.col.generationRateHint', { ns: 'dataset' })}>
+                                    {t('detectionTasks.fileList.col.generationRate', { ns: 'dataset' })}
+                                  </td>
+                                  <td className="w-28">
+                                    {t('sensitiveDetection.columnError', { ns: 'datasetDocuments' })}
+                                  </td>
+                                  {/* 历史进度列：仅脱敏任务（kind=4）显示，检测任务不渲染该列 */}
+                                  {taskDetail?.kind === TASK_KIND_MASKING && (
+                                    <td className="w-24">
+                                      {t('detectionTasks.fileList.col.progressHistory', { ns: 'dataset' })}
+                                    </td>
+                                  )}
+                                  <td className="w-16">
+                                    {t('list.table.header.action', { ns: 'datasetDocuments' })}
+                                  </td>
+                                </tr>
+                              </thead>
+                              <tbody className="text-text-secondary">
+                                {taskFiles.map((file, index) => {
+                                  const { startedAt, completedAt, elapsedSec, fileRateText } = getFileDisplayMeta(file)
+                                  return (
+                                    <tr
+                                      key={file.id}
+                                      className="h-7 border-b border-divider-subtle hover:bg-background-default-hover"
+                                    >
+                                      <td className="text-left align-middle text-xs text-text-tertiary">
+                                        <div className="flex items-center" onClick={e => e.stopPropagation()}>
+                                          <span className="mr-2 shrink-0">{index + 1}</span>
+                                        </div>
+                                      </td>
+                                      <td>
+                                        <div className="mr-6 flex max-w-[460px] items-center">
+                                          <span
+                                            className="grow cursor-pointer truncate text-sm text-text-primary"
+                                            title={file.file_name}
+                                            onClick={(e) => {
+                                              e.stopPropagation()
+                                              if (file.document_id)
+                                                handleViewDocument(file.document_id)
+                                            }}
+                                          >
+                                            {file.file_name}
+                                          </span>
+                                        </div>
+                                      </td>
+                                      <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
+                                        {file.file_size != null
+                                          ? `${(file.file_size / 1024).toFixed(1)} KB`
+                                          : '-'}
+                                      </td>
+                                      <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
+                                        {file.char_count != null && file.char_count > 0
+                                          ? file.char_count
+                                          : '-'}
+                                      </td>
+                                      <td className="w-24 px-3 py-1.5 text-left">
+                                        <div className="flex items-center">
+                                          {fileStatusIcon(file.status, taskDetail?.kind)}
+                                        </div>
+                                      </td>
+                                      <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
+                                        {file.total_tokens > 0
+                                          ? file.total_tokens.toLocaleString()
+                                          : '-'}
+                                      </td>
+                                      <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
+                                        {startedAt
+                                          ? startedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                                          : '-'}
+                                      </td>
+                                      <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
+                                        {completedAt
+                                          ? completedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                                          : file.status === 'running'
+                                            ? t('detectionTasks.rate.running', { ns: 'dataset' })
+                                            : '-'}
+                                      </td>
+                                      <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
+                                        {elapsedSec != null
+                                          ? elapsedSec.toLocaleString()
+                                          : '-'}
+                                      </td>
+                                      <td className="w-24 px-3 py-1.5 text-xs text-text-secondary">
+                                        {fileRateText}
+                                      </td>
+                                      <td className="w-24 px-3 py-1.5 text-xs text-text-secondary" title={t('detectionTasks.fileList.col.generationRateHint', { ns: 'dataset' })}>
+                                        {file.generation_rate != null
+                                          ? `${file.generation_rate} tok/s`
+                                          : '-'}
+                                      </td>
+                                      <td className="w-28 truncate px-3 py-1.5 text-xs text-text-destructive" title={file.error_message ?? ''}>
+                                        {file.error_message || '-'}
+                                      </td>
+                                      {/* 历史进度：有持久化轨迹时显示"查看"按钮，点击弹出只读文本 */}
+                                      {taskDetail?.kind === TASK_KIND_MASKING && (
+                                        <td className="w-24 px-3 py-1.5 text-xs">
+                                          {file.progress_history && file.progress_history.length > 0
+                                            ? (
+                                                <button
+                                                  type="button"
+                                                  className="cursor-pointer text-xs text-text-accent hover:underline"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation()
+                                                    setProgressHistoryFile(file)
+                                                  }}
+                                                >
+                                                  {t('detectionTasks.progressHistory.view', { ns: 'dataset' })}
+                                                </button>
+                                              )
+                                            : <span className="text-text-tertiary">-</span>}
+                                        </td>
+                                      )}
+                                      <td>
+                                        {file.document_id && (
+                                          <div className="flex items-center" onClick={e => e.stopPropagation()}>
+                                            <button
+                                              type="button"
+                                              aria-label={t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
+                                              className="h-6 w-6 cursor-pointer rounded-md border-none p-1 hover:bg-state-base-hover"
+                                              onClick={() => handleViewDocument(file.document_id!)}
+                                            >
+                                              <span className="i-ri-more-fill inline-block size-4 align-middle text-components-button-secondary-text" />
+                                            </button>
+                                          </div>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            </table>
+                          )}
                   </div>
                   {filePagination && filePagination.total > 0 && (
                     <div className="shrink-0 border-t border-divider-subtle px-6 py-2">

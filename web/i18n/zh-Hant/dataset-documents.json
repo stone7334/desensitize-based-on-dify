@@ -138,7 +138,7 @@
   "docMasking.createTaskTitle": "建立脫敏任務",
   "docMasking.createTaskWarning": "脫敏會生成新的副本文件，不會修改原文件。",
   "docMasking.currentFile": "當前文件",
-  "docMasking.defaultTaskName": "批量文檔本地脫敏任務",
+  "docMasking.defaultTaskName": "文檔敏感信息脫敏",
   "docMasking.emptyFolder": "該文件夾為空",
   "docMasking.entityCountBadge": "實體 {{count}}",
   "docMasking.entityCountUnit": "條",

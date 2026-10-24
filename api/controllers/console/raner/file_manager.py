@@ -43,13 +43,19 @@ from controllers.console.wraps import account_initialization_required, setup_req
 from extensions.ext_database import db
 from extensions.ext_storage import storage
 from libs.login import current_account_with_tenant, login_required
+from models.dataset import Document
 from models.doc_masking_task import DocMaskingTaskFile, DocMaskingTaskFileStatus
+from models.model import UploadFile
 from models.user_upload import UserUploadFile, UserUploadSession
 from services.dataset_service import DatasetService
+from services.delete_audit_service import DeleteAuditService
 from services.file_manager_service import (
+    DATASET_DOC_ID_PREFIX,
+    MASKED_FILE_ID_PREFIX,
     PROCESSABLE_EXTENSION_GROUPS,
     FileManagerService,
     FolderNode,
+    LibraryFileRow,
     get_allowed_extensions,
     get_enabled_extensions,
     get_gate_status,
@@ -143,6 +149,7 @@ def _serialize_folder(node: FolderNode) -> dict:
         "id": node.id,
         "parent_id": node.parent_id,
         "name": node.name,
+        "kind": node.kind,
         "is_system": node.is_system,
         "file_count": node.file_count,
         "total_bytes": node.total_bytes,
@@ -150,7 +157,7 @@ def _serialize_folder(node: FolderNode) -> dict:
     }
 
 
-def _serialize_file(f: UserUploadFile, masked_at: datetime | None = None) -> dict:
+def _serialize_file(f: UserUploadFile | LibraryFileRow, masked_at: datetime | None = None) -> dict:
     return {
         "id": f.id,
         "folder_id": f.folder_id,
@@ -160,9 +167,55 @@ def _serialize_file(f: UserUploadFile, masked_at: datetime | None = None) -> dic
         "file_hash": f.file_hash,
         "created_at": f.created_at.isoformat() if f.created_at else None,
         "updated_at": f.updated_at.isoformat() if f.updated_at else None,
+        # 'user' = real upload; 'dataset'/'masked' = 02/03 system-library
+        # virtual rows (read-only in the UI: no checkbox, no delete).
+        "source": getattr(f, "source", "user") or "user",
         "masked": masked_at is not None,
         "masked_at": masked_at.isoformat() if masked_at else None,
     }
+
+
+def _delete_storage_objects(storage_keys: list[str]) -> dict[str, bool]:
+    """Best-effort storage cleanup; returns ``{key: success}`` for audit."""
+    results: dict[str, bool] = {}
+    for key in storage_keys:
+        try:
+            storage.delete(key)
+            results[key] = True
+        except Exception:
+            results[key] = False
+            logger.exception("failed to delete storage object %s", key)
+    return results
+
+
+def _record_delete_audit(
+    current_user,
+    current_tenant_id: str,
+    dataset_id: str,
+    *,
+    snapshots: list[dict],
+    storage_results: dict[str, bool],
+    operation_type: str,
+) -> None:
+    """Write delete-audit rows; never affects the deletion response."""
+    forwarded_for = request.headers.get("X-Forwarded-For", "")
+    operator_ip = forwarded_for.split(",")[0].strip() if forwarded_for else request.remote_addr
+    DeleteAuditService.record_file_deletions(
+        tenant_id=current_tenant_id,
+        dataset_id=dataset_id,
+        operator_id=current_user.id,
+        operator_name=current_user.name,
+        snapshots=snapshots,
+        storage_results=storage_results,
+        operation_type=operation_type,
+        operator_ip=operator_ip,
+        user_agent=(request.headers.get("User-Agent") or "")[:512] or None,
+        menu_code=request.headers.get("X-Menu-Code"),
+        page_route=request.headers.get("X-Page-Route"),
+        api_method=request.method,
+        api_path=request.path,
+        request_id=request.headers.get("X-Request-Id"),
+    )
 
 
 def _masked_at_for_files(files: list[UserUploadFile], tenant_id: str) -> dict[str, datetime]:
@@ -274,6 +327,100 @@ def _guess_mime_type(ext: str) -> str:
     if lowered == "pptx":
         return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
     return "application/octet-stream"
+
+
+def _uuid_part_or_none(raw: str) -> str | None:
+    """Validate a ``ds-``/``msk-`` id payload as a UUID; return it normalized."""
+    try:
+        return str(UUID(raw))
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def _load_library_file_payload(
+    *,
+    tenant_id: str,
+    dataset_id: str,
+    owner_id: str,
+    file_id: str,
+) -> tuple[bytes, str, str]:
+    """Resolve a real or virtual library file to ``(bytes, name, ext)``.
+
+    Plain UUID → ``user_upload_files`` row (owner-scoped).  ``ds-<uuid>`` →
+    the dataset document's underlying upload file; ``msk-<uuid>`` → a
+    doc-masking output object (both tenant+dataset scoped — dataset
+    permission was already checked by ``_get_dataset_or_404``).  Raises
+    NotFound when the row or its storage object is missing.
+    """
+    if file_id.startswith(DATASET_DOC_ID_PREFIX):
+        doc_id = _uuid_part_or_none(file_id[len(DATASET_DOC_ID_PREFIX):])
+        doc = (
+            db.session.scalar(
+                select(Document).where(
+                    Document.id == doc_id,
+                    Document.tenant_id == tenant_id,
+                    Document.dataset_id == dataset_id,
+                )
+            )
+            if doc_id
+            else None
+        )
+        if doc is None:
+            raise NotFound("File not found.")
+        upload_file_id = (doc.data_source_info_dict or {}).get("upload_file_id")
+        upload_file = (
+            db.session.scalar(
+                select(UploadFile).where(
+                    UploadFile.id == upload_file_id,
+                    UploadFile.tenant_id == tenant_id,
+                )
+            )
+            if upload_file_id
+            else None
+        )
+        if upload_file is None:
+            raise NotFound("File content missing from storage.")
+        ext = (upload_file.extension or "").lower() or os.path.splitext(doc.name or "")[1].lstrip(".").lower()
+        try:
+            return storage.load(upload_file.key), doc.name, ext
+        except FileNotFoundError:
+            raise NotFound("File content missing from storage.")
+
+    if file_id.startswith(MASKED_FILE_ID_PREFIX):
+        task_file_id = _uuid_part_or_none(file_id[len(MASKED_FILE_ID_PREFIX):])
+        task_file = (
+            db.session.scalar(
+                select(DocMaskingTaskFile).where(
+                    DocMaskingTaskFile.id == task_file_id,
+                    DocMaskingTaskFile.tenant_id == tenant_id,
+                    DocMaskingTaskFile.dataset_id == dataset_id,
+                    DocMaskingTaskFile.output_path.is_not(None),
+                )
+            )
+            if task_file_id
+            else None
+        )
+        if task_file is None:
+            raise NotFound("File not found.")
+        name = task_file.output_file_name or task_file.file_name
+        ext = os.path.splitext(name)[1].lstrip(".").lower()
+        try:
+            return storage.load(task_file.output_path), name, ext
+        except FileNotFoundError:
+            raise NotFound("File content missing from storage.")
+
+    file_row = FileManagerService.get_file(
+        tenant_id=tenant_id,
+        dataset_id=dataset_id,
+        owner_id=owner_id,
+        file_id=file_id,
+    )
+    if file_row is None:
+        raise NotFound("File not found.")
+    try:
+        return storage.load(file_row.storage_key), file_row.original_name, file_row.ext
+    except FileNotFoundError:
+        raise NotFound("File content missing from storage.")
 
 
 # ---------------------------------------------------------------------------
@@ -508,36 +655,36 @@ class FileManagerFileListApi(Resource):
         }, 201
 
 
-@console_ns.route("/datasets/<uuid:dataset_id>/file-manager/files/<uuid:file_id>/download")
+@console_ns.route("/datasets/<uuid:dataset_id>/file-manager/files/<file_id>/download")
 class FileManagerFileDownloadApi(Resource):
-    """Stream a file back to the client (Content-Disposition: attachment)."""
+    """Stream a file back to the client (Content-Disposition: attachment).
+
+    ``file_id`` accepts a real user_upload_files UUID plus the virtual
+    system-library ids: ``ds-<document uuid>`` (02 速检文档) and
+    ``msk-<task-file uuid>`` (03 脱敏后文档) — see
+    :func:`_load_library_file_payload`.
+    """
 
     @console_ns.doc("file_manager_download_file")
     @setup_required
     @login_required
     @account_initialization_required
-    def get(self, dataset_id: UUID, file_id: UUID):
+    def get(self, dataset_id: UUID, file_id: str):
         current_user, current_tenant_id = current_account_with_tenant()
         dataset_id_str = _get_dataset_or_404(dataset_id, current_user)
-        file_row = FileManagerService.get_file(
+        data, original_name, ext = _load_library_file_payload(
             tenant_id=current_tenant_id,
             dataset_id=dataset_id_str,
             owner_id=current_user.id,
-            file_id=str(file_id),
+            file_id=file_id,
         )
-        if file_row is None:
-            raise NotFound("File not found.")
-        try:
-            data = storage.load(file_row.storage_key)
-        except FileNotFoundError:
-            raise NotFound("File content missing from storage.")
 
         from urllib.parse import quote
 
-        encoded_name = quote(file_row.original_name)
+        encoded_name = quote(original_name)
         return Response(
             data,
-            mimetype=_guess_mime_type(file_row.ext),
+            mimetype=_guess_mime_type(ext),
             headers={
                 "Content-Disposition": (
                     f"attachment; filename*=UTF-8''{encoded_name}"
@@ -547,37 +694,32 @@ class FileManagerFileDownloadApi(Resource):
         )
 
 
-@console_ns.route("/datasets/<uuid:dataset_id>/file-manager/files/<uuid:file_id>/preview")
+@console_ns.route("/datasets/<uuid:dataset_id>/file-manager/files/<file_id>/preview")
 class FileManagerFilePreviewApi(Resource):
     """Inline-preview endpoint (Content-Disposition: inline).
 
     Currently returns the full body — Range support can be added later
-    if media scrubbing becomes a hotspot.
+    if media scrubbing becomes a hotspot.  ``file_id`` accepts real and
+    virtual system-library ids (see :func:`_load_library_file_payload`).
     """
 
     @console_ns.doc("file_manager_preview_file")
     @setup_required
     @login_required
     @account_initialization_required
-    def get(self, dataset_id: UUID, file_id: UUID):
+    def get(self, dataset_id: UUID, file_id: str):
         current_user, current_tenant_id = current_account_with_tenant()
         dataset_id_str = _get_dataset_or_404(dataset_id, current_user)
-        file_row = FileManagerService.get_file(
+        data, _original_name, ext = _load_library_file_payload(
             tenant_id=current_tenant_id,
             dataset_id=dataset_id_str,
             owner_id=current_user.id,
-            file_id=str(file_id),
+            file_id=file_id,
         )
-        if file_row is None:
-            raise NotFound("File not found.")
-        try:
-            data = storage.load(file_row.storage_key)
-        except FileNotFoundError:
-            raise NotFound("File content missing from storage.")
 
         return Response(
             data,
-            mimetype=_guess_mime_type(file_row.ext),
+            mimetype=_guess_mime_type(ext),
             headers={
                 "Content-Disposition": "inline",
                 "Content-Length": str(len(data)),
@@ -598,6 +740,12 @@ class FileManagerFileApi(Resource):
     def delete(self, dataset_id: UUID, file_id: UUID):
         current_user, current_tenant_id = current_account_with_tenant()
         dataset_id_str = _get_dataset_or_404(dataset_id, current_user)
+        snapshots = DeleteAuditService.snapshot_files(
+            tenant_id=current_tenant_id,
+            dataset_id=dataset_id_str,
+            owner_id=current_user.id,
+            file_ids=[str(file_id)],
+        )
         deleted, storage_keys = FileManagerService.delete_files(
             tenant_id=current_tenant_id,
             dataset_id=dataset_id_str,
@@ -606,11 +754,15 @@ class FileManagerFileApi(Resource):
         )
         if deleted == 0:
             raise NotFound("File not found.")
-        for key in storage_keys:
-            try:
-                storage.delete(key)
-            except Exception:
-                logger.exception("failed to delete storage object %s", key)
+        storage_results = _delete_storage_objects(storage_keys)
+        _record_delete_audit(
+            current_user,
+            current_tenant_id,
+            dataset_id_str,
+            snapshots=snapshots,
+            storage_results=storage_results,
+            operation_type="single",
+        )
         return {"result": "ok", "deleted": deleted}, 200
 
 
@@ -627,18 +779,56 @@ class FileManagerFileBatchDeleteApi(Resource):
         current_user, current_tenant_id = current_account_with_tenant()
         dataset_id_str = _get_dataset_or_404(dataset_id, current_user)
         payload = DeleteFilesRequest.model_validate(request.get_json(force=True) or {})
+        snapshots = DeleteAuditService.snapshot_files(
+            tenant_id=current_tenant_id,
+            dataset_id=dataset_id_str,
+            owner_id=current_user.id,
+            file_ids=payload.file_ids,
+        )
         deleted, storage_keys = FileManagerService.delete_files(
             tenant_id=current_tenant_id,
             dataset_id=dataset_id_str,
             owner_id=current_user.id,
             file_ids=payload.file_ids,
         )
-        for key in storage_keys:
-            try:
-                storage.delete(key)
-            except Exception:
-                logger.exception("failed to delete storage object %s", key)
+        storage_results = _delete_storage_objects(storage_keys)
+        _record_delete_audit(
+            current_user,
+            current_tenant_id,
+            dataset_id_str,
+            snapshots=snapshots,
+            storage_results=storage_results,
+            operation_type="batch",
+        )
         return {"result": "ok", "deleted": deleted}
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/file-manager/delete-audits")
+class FileManagerDeleteAuditListApi(Resource):
+    """Paginated delete-audit log query for the 数据审计 page."""
+
+    @console_ns.doc("file_manager_list_delete_audits")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID):
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = _get_dataset_or_404(dataset_id, current_user)
+        args = request.args
+        try:
+            page = int(args.get("page", 1))
+            limit = int(args.get("limit", 10))
+        except (TypeError, ValueError):
+            raise Forbidden("Invalid page/limit.")
+        return DeleteAuditService.list_audit_logs(
+            tenant_id=current_tenant_id,
+            dataset_id=dataset_id_str,
+            page=page,
+            limit=limit,
+            keyword=(args.get("keyword") or "").strip() or None,
+            result=(args.get("result") or "").strip() or None,
+            sort=args.get("sort") or "-deleted_at",
+        )
 
 
 # ---------------------------------------------------------------------------
