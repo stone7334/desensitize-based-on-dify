@@ -36,6 +36,10 @@ export type UserUploadFile = {
   file_hash: string | null
   created_at: string | null
   updated_at: string | null
+  // Masked outputs live in doc_masking_task_files (storage-only), so the
+  // list marks a source row instead of listing them as uploads.
+  masked?: boolean
+  masked_at?: string | null
 }
 
 export type UploadSessionStatus

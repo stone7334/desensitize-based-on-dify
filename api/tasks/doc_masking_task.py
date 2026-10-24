@@ -41,6 +41,7 @@ from core.rag.extractor.doc_converter import convert_docx_to_doc, convert_xlsx_t
 from extensions.ext_database import db
 from extensions.ext_storage import storage
 from internal.masking_common import MaskingInterruptedError
+from internal.txt_mask.text_encoding import encode_text
 from libs.datetime_utils import beijing_now
 from models.dataset import Dataset
 from models.doc_masking_task import (
@@ -90,25 +91,29 @@ def _resolve_mask_io_paths(
     task_file: DocMaskingTaskFile,
     owner_id: str,
 ):
-    """Yield ``(input_local_path, output_local_path, file_id_or_None)``.
+    """Yield ``(_raw_bytes, file_ext, file_name, file_id_or_None)``.
 
-    For document-library files (``filemanager://…``) the input is
-    downloaded from storage into a temp dir and the output path is set
-    inside the same temp dir so the masker's ``save()`` writes to a disk
-    that will be uploaded back to storage.  The caller is responsible for
-    uploading and cleaning up.
+    All inputs are read **in-memory** via ``storage.load_once``
+    (document-library rows) or ``Path.read_bytes`` (local absolute paths).
+    The caller decides whether a given masker needs a disk path for
+    its downstream tools (``libreoffice``, ``ffmpeg``) — if it does,
+    the caller writes ``_raw_bytes`` into a temp file itself; otherwise
+    the bytes are passed straight to the masker.
 
-    For local absolute paths, the paths are returned as-is with ``None``
-    as the third element — the caller keeps its original on-disk save
-    path and skips any storage round-trip (back-compat with pre-storage
-    tasks).
+    Output handling is similarly the caller's responsibility:
+    ``file_id`` (fourth element) distinguishes document-library mode
+    (output must be uploaded back to storage) from local mode
+    (output stays on disk next to the source).
     """
     file_path = task_file.file_path
+    file_name = task_file.file_name
+    file_ext = os.path.splitext(file_name)[1].lower().lstrip(".")
+
     file_id = _parse_library_file_ref(file_path)
     if not file_id:
-        # 本地路径 — 原样返回，让原有逻辑继续工作。
-        # output_path 的计算由 caller（worker 主体）负责。
-        yield file_path, None, None
+        # 本地路径 — 读 bytes 进内存；file_id=None 告知 caller 走本地输出。
+        _raw_bytes = pathlib.Path(file_path).read_bytes()
+        yield _raw_bytes, file_ext, file_name, None
         return
 
     tenant_id = task_file.tenant_id
@@ -122,23 +127,140 @@ def _resolve_mask_io_paths(
     if row is None:
         raise FileNotFoundError(f"File manager row not found for {file_path}")
 
-    ext = (row.ext or "").lower().lstrip(".") or os.path.splitext(row.original_name)[1].lstrip(".").lower()
+    try:
+        _raw_bytes = storage.load_once(row.storage_key)
+    except Exception as exc:
+        raise FileNotFoundError(
+            f"Failed to read storage object {row.storage_key}: {exc}"
+        ) from exc
 
-    with tempfile.TemporaryDirectory(prefix=f"dify_mask_library_{file_id}_") as tmp_dir:
-        # input — 从 storage 下载。
-        input_local = os.path.join(tmp_dir, f"input.{ext}")
-        storage.download(row.storage_key, input_local)
+    yield _raw_bytes, file_ext, file_name, file_id
+    # 没有临时目录需要清理——零磁盘 I/O。
 
-        # output — 手动算，绕开 build_path（它基于 dirname(input)，
-        # 对 filemanager:// 会算出垃圾路径）。命名沿用本地模式：
-        # 源文件名去后缀 + "_masked_{timestamp}.{ext}"。
-        base = os.path.splitext(row.original_name)[0]
-        ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S_%f")
-        output_name = f"{base}_masked_{ts}.{ext}"
-        output_local = os.path.join(tmp_dir, output_name)
 
-        yield input_local, output_local, file_id
-        # tmp_dir 自动删除；如果 caller 已经把 output 上传了，本地副本就丢了——这正是我们想要的。
+def _masked_obj_to_bytes(masked_obj, source_name_lower: str) -> bytes:
+    """Best-effort: convert a masker's output object into raw bytes.
+
+    Returns ``bytes`` on success; raises ``NotImplementedError`` when the
+    object **must** be written through its ``.save(str)`` API (e.g.
+    AudioMaskedOutput/VideoMaskedOutput which need ffmpeg to produce the
+    final artifact, or HtmlMaskedOutput which writes a sibling resource
+    directory).  The caller catches this and falls back to a disk save.
+    """
+    import io as _io
+
+    # OOXML — all three (docx/xlsx/pptx) accept BytesIO
+    for _attr in ("save",):
+        pass  # every masker has .save(); we dispatch by duck-typing below
+
+    # 1) python-docx Document / openpyxl Workbook / python-pptx Presentation
+    #    All three expose .save(path_or_stream).
+    # 2) PdfMaskedOutput  → self._pdf.save(BytesIO)
+    # 3) ImageMaskedOutput → self._bytes directly就是bytes
+    # 4) TxtMaskedOutput → encode_text(self._text, self._codec)
+    # 5) audio / video / html Output → save 只接 str，抛 NotImplementedError
+    #    由调用方捕获后走磁盘 fallback。
+    try:
+        # 优先 duck-typing：有 ._bytes 就是 ImageMaskedOutput
+        if hasattr(masked_obj, "_bytes") and isinstance(masked_obj._bytes, bytes):
+            return masked_obj._bytes
+        # 有 ._pdf 就是 PdfMaskedOutput
+        if hasattr(masked_obj, "_pdf") and hasattr(masked_obj._pdf, "save"):
+            buf = _io.BytesIO()
+            masked_obj._pdf.save(buf)
+            return buf.getvalue()
+        # 有 ._text + ._codec 就是 TxtMaskedOutput
+        if hasattr(masked_obj, "_text") and hasattr(masked_obj, "_codec"):
+            return encode_text(masked_obj._text, masked_obj._codec)
+        # 其他（Document / Workbook / Presentation / 某些 Output 子类）
+        # 都有 .save(path_or_stream)
+        buf = _io.BytesIO()
+        masked_obj.save(buf)
+        return buf.getvalue()
+    except Exception as exc:
+        # 可能是真正的 bytes 不支持（audio/video/html 的 Output.save
+        # 只接 str），也可能是文件本身损坏导致 save(BytesIO) 崩。
+        # 无论哪种情况都留 warning 方便排查，再走磁盘 fallback。
+        logger.warning(
+            "_masked_obj_to_bytes fell back to disk for %s: %s: %s",
+            type(masked_obj).__name__,
+            type(exc).__name__,
+            exc,
+        )
+        raise NotImplementedError(
+            f"{type(masked_obj).__name__} does not support bytes-level save"
+        ) from exc
+
+    raise NotImplementedError(f"Unknown masked output type: {type(masked_obj).__name__}")
+
+
+def _upload_output_to_storage(masked_obj, source_name_lower: str, storage_key: str, file_ext: str) -> int:
+    """Persist a masked object as a storage object and return its byte size.
+
+    Prefers ``storage.save(key, bytes)`` (zero disk I/O).  Falls back to
+    a disk round-trip when the masker's output object only exposes a
+    ``save(str)`` method (audio/video/html + legacy .doc/.xls sources).
+    """
+    # ---- 优先 bytes 上传 ---------------------------------------------------
+    try:
+        raw = _masked_obj_to_bytes(masked_obj, source_name_lower)
+        storage.save(storage_key, raw)
+        return len(raw)
+    except NotImplementedError:
+        pass
+
+    # ---- 兜底：磁盘 save → storage.save(path) -----------------------------
+    # 只有三种情况会走到这里：
+    #   a) source 是 .doc — masker 返回 python-docx Document，必须先
+    #      save 成 .docx → convert_docx_to_doc → storage.save(.doc path)
+    #   b) source 是 .xls — 同理 Workbook → .xlsx → convert_xlsx_to_xls
+    #   c) audio / video / html — Output.save 只接路径
+    with tempfile.TemporaryDirectory(prefix="dify_mask_upload_") as tmp_dir:
+        tmp_path = os.path.join(tmp_dir, f"masked.{file_ext or 'tmp'}")
+
+        if source_name_lower.endswith(".doc"):
+            # a) docx (from masker) → convert_docx_to_doc → .doc
+            tmp_docx = os.path.join(tmp_dir, "masked.docx")
+            masked_obj.save(tmp_docx)
+            convert_docx_to_doc(tmp_docx, output_dir=tmp_dir)
+            shutil.move(os.path.join(tmp_dir, "masked.doc"), tmp_path)
+        elif source_name_lower.endswith(".xls"):
+            # b) xlsx (from masker) → convert_xlsx_to_xls → .xls
+            tmp_xlsx = os.path.join(tmp_dir, "masked.xlsx")
+            masked_obj.save(tmp_xlsx)
+            convert_xlsx_to_xls(tmp_xlsx, output_dir=tmp_dir)
+            shutil.move(os.path.join(tmp_dir, "masked.xls"), tmp_path)
+        else:
+            # c) audio / video / html 的 Output.save(str)
+            masked_obj.save(tmp_path)
+
+        storage.save(storage_key, pathlib.Path(tmp_path).read_bytes())
+        return os.path.getsize(tmp_path)
+
+
+def _save_masked_obj_to_disk(masked_obj, source_name_lower: str, output_path: str) -> None:
+    """Persist a masked object as a local disk file (legacy/local-path mode).
+
+    Same fallbacks as ``_upload_output_to_storage`` for the three cases
+    that need a disk round-trip, but the final destination is
+    ``output_path`` instead of a storage key.
+    """
+    if source_name_lower.endswith(".doc"):
+        with tempfile.TemporaryDirectory(prefix="dify_mask_doc_out_") as tmp_dir:
+            tmp_docx = os.path.join(tmp_dir, "masked.docx")
+            masked_obj.save(tmp_docx)
+            convert_docx_to_doc(tmp_docx, output_dir=tmp_dir)
+            shutil.move(os.path.join(tmp_dir, "masked.doc"), output_path)
+    elif source_name_lower.endswith(".xls"):
+        with tempfile.TemporaryDirectory(prefix="dify_mask_xls_out_") as tmp_dir:
+            tmp_xlsx = os.path.join(tmp_dir, "masked.xlsx")
+            masked_obj.save(tmp_xlsx)
+            convert_xlsx_to_xls(tmp_xlsx, output_dir=tmp_dir)
+            shutil.move(os.path.join(tmp_dir, "masked.xls"), output_path)
+    else:
+        # 正常情况：.docx / .xlsx / .pptx / PDF / image / TXT / audio / video / html
+        # 的 Output.save 都接受 str，直接调用。
+        masked_obj.save(output_path)
 
 
 class _ProgressHistoryEntry(TypedDict):
@@ -596,30 +718,24 @@ def _run_doc_masking_task_impl(self, task_id: str):
         try:
             build_path, mask_file = _masker_for(task_file.file_name)
 
-            # 路径解析：本地路径 vs 文档库标识。
+            # 所有 inputs 统一通过 ``load_once`` / ``Path.read_bytes`` 读
+            # 进内存——零磁盘 I/O，跨平台（Windows 文件锁不触发，Docker
+            # 容器可写层不膨胀）。masker 内部根据 ``file_ext`` 自行决定
+            # 是否需要临时落盘（libreoffice / ffmpeg）。
             with _resolve_mask_io_paths(task_file, owner_id=account.id) as (
-                input_local,
-                output_local_prebuild,
+                _raw_bytes,
+                file_ext,
+                file_name,
                 file_id,
             ):
                 is_library = file_id is not None
-                mask_input_path = input_local
-                if is_library:
-                    # 文档库模式 — output_local_prebuild 已经由 contextmanager 算好了。
-                    output_path = output_local_prebuild
-                else:
-                    # 本地模式 — 保持原来的 build_path(task_file.file_path) 行为。
-                    output_path = build_path(task_file.file_path)
-
-                # mask_file 原来用 task_file.file_path 打开本地文件。
-                # 对文档库，input 已下载到临时目录；对本地，直接用原路径。
-                file_ext = os.path.splitext(task_file.file_name)[1].lower().lstrip(".")
                 common_kwargs = {
-                    "file_path": mask_input_path,
+                    "file_path": _raw_bytes,
                     "tenant_id": tenant_id,
                     "mode": mode,
                     "scope_ctx": scope_ctx,
                     "should_stop_cb": should_stop,
+                    "file_ext": file_ext,
                 }
                 if file_ext in AUDIO_EXTS or file_ext in VIDEO_EXTS:
                     masked_obj, stats = mask_file(
@@ -634,42 +750,36 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     )
                 mask_returned = True
 
-                # masked_obj is OOXML in memory. Legacy .doc/.xls sources
-                # get converted back to binary on save — same as before, but
-                # now we judge by task_file.file_name (source filename)
-                # rather than task_file.file_path (which is a library://
-                # identifier for document-library rows).
+                # ---- 输出端 -------------------------------------------------
+                # 按来源扩展名分流：.doc/.xls 要走完整的 .docx→.doc / .xlsx→.xls
+                # 反向转换，必须落盘；audio/video/html 的 Output.save 只接 str，
+                # 也必须落盘；其他（docx/xlsx/pptx/pdf/image/txt）可以直接
+                # bytes 化再上传 storage（零磁盘）。
                 source_name_lower = task_file.file_name.lower()
-                if source_name_lower.endswith(".doc"):
-                    with tempfile.TemporaryDirectory(prefix="dify_mask_doc_out_") as tmp_dir:
-                        tmp_docx = os.path.join(tmp_dir, "masked.docx")
-                        masked_obj.save(tmp_docx)
-                        convert_docx_to_doc(tmp_docx, output_dir=tmp_dir)
-                        shutil.move(os.path.join(tmp_dir, "masked.doc"), output_path)
-                elif source_name_lower.endswith(".xls"):
-                    with tempfile.TemporaryDirectory(prefix="dify_mask_xls_out_") as tmp_dir:
-                        tmp_xlsx = os.path.join(tmp_dir, "masked.xlsx")
-                        masked_obj.save(tmp_xlsx)
-                        convert_xlsx_to_xls(tmp_xlsx, output_dir=tmp_dir)
-                        shutil.move(os.path.join(tmp_dir, "masked.xls"), output_path)
-                else:
-                    masked_obj.save(output_path)
-
-                # 保存后统一处理 output：上传 storage（文档库模式）+
-                # 更新 DB。
-                output_name = os.path.basename(output_path)
+                # is_library 模式 output 目标是 storage（bytes 或 path 上传）；
+                # 本地模式保持 build_path 磁盘文件不变。
                 if is_library and file_id is not None:
-                    # 上传到 storage，DB 存 storage_key 替代本地路径。
+                    base = os.path.splitext(file_name)[0]
+                    ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S_%f")
+                    output_name = f"{base}_masked_{ts}.{file_ext}"
                     output_storage_key = _build_masked_storage_key(
                         tenant_id=tenant_id,
                         task_id=task_id,
                         file_id=file_id,
                         output_name=output_name,
                     )
-                    storage.save(output_storage_key, pathlib.Path(output_path))
+                    # 文档库模式：优先 bytes 上传，只有 .doc/.xls/audio/video/html
+                    # 这些必须磁盘的才走 storage.save(pathlib.Path)。
+                    db_file_size = _upload_output_to_storage(
+                        masked_obj, source_name_lower, output_storage_key, file_ext,
+                    )
                     db_output_path = output_storage_key
                 else:
+                    # 本地模式：保持原来的 build_path + save 磁盘文件不变。
+                    output_path = build_path(task_file.file_path)
+                    _save_masked_obj_to_disk(masked_obj, source_name_lower, output_path)
                     db_output_path = output_path
+                    db_file_size = os.path.getsize(output_path)
 
                 db.session.execute(
                     DocMaskingTaskFile.__table__.update()
@@ -677,8 +787,8 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     .values(
                         status=DocMaskingTaskFileStatus.MASKED,
                         output_path=db_output_path,
-                        output_file_name=output_name,
-                        file_size=os.path.getsize(output_path),
+                        output_file_name=output_name if is_library else os.path.basename(output_path),
+                        file_size=db_file_size,
                         text_entities_count=stats["text_entities_count"],
                         image_entities_count=stats["image_entities_count"],
                         images_masked_count=stats["images_masked_count"],

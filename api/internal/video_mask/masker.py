@@ -1,4 +1,4 @@
-"""Video masking (视频脱敏) for the doc-masking pipeline — 方案A（报告模式）.
+﻿"""Video masking (视频脱敏) for the doc-masking pipeline — 方案A（报告模式）.
 
 A video is the speech family's next sibling after audio: the sound carries
 speech, the picture carries text. This masker delivers both halves in one
@@ -51,6 +51,7 @@ Bounds of 方案A (must be stated to the user on delivery):
 """
 
 import hashlib
+import io
 import logging
 import os
 import shutil
@@ -1489,57 +1490,43 @@ class VideoMaskedOutput:
 
 
 def mask_video_file(
-    file_path: str,
+    file_path: str | bytes | io.IOBase,
     tenant_id: str,
     mode: str,
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
     stage_cb: Callable[[str, int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
+    file_ext: str | None = None,
 ) -> tuple[VideoMaskedOutput, dict]:
     """Mask one video: audio track silenced + 画面文字 report, never in place.
 
-    Returns ``(VideoMaskedOutput, stats)`` where ``stats`` uses the same keys
-    as every other masker (``text_entities_count`` / ``image_entities_count`` /
-    ``images_masked_count`` / ``text_entities`` / ``image_entities`` /
-    ``transcript_segments``) so the worker's single persistence block applies
-    unchanged. ``image_entities`` here are the **frame** entities (with their
-    ``frame_start_ms`` / ``frame_end_ms``) and ``images_masked_count`` stays
-    0 — 方案A reports画面文字 without burning pixels.
-
-    Progress is reported as nine stages via ``stage_cb`` (when provided),
-    in exactly the order the UI draws its bars — 音轨分支 (5 bars, the audio
-    chain's own sub-stages renamed with a ``v_`` prefix) → 画面分支 (3 bars)
-    → 混流输出 (1 bar):
-
-      * ``v_decode`` / ``v_vad`` / ``v_asr`` / ``v_adetect`` / ``v_mask`` —
-        the audio-track branch, delegated verbatim to
-        ``internal.audio_mask.masker.mask_audio_file``. Its internal
-        ``decode`` / ``vad`` / ``asr`` / ``detect`` / ``mask`` stages are
-        passed through (``detect`` becomes ``v_adetect`` because ``v_detect``
-        is taken by the picture branch). ``v_asr`` counts VAD segments; the
-        others are 0/1 or batch counters.
-      * ``v_frame`` — keyframe sampling + de-duplication, counter = 0/1 then
-        1/1 (ffmpeg samples all frames in one call, so no finer grain).
-      * ``v_ocr`` — 画面文字 PP-OCR detection, counter = stable pictures
-        processed / total.
-      * ``v_detect`` — batched MemPrivacy detection over the joined OCR text,
-        counter = batches processed / total.
-      * ``v_paint`` — optional decode → paint → re-encode for frame masking,
-        counter = frames processed / total.
-      * ``v_remux`` — ffmpeg stream copy of the silenced track back onto the
-        (possibly re-encoded) video, counter = 0/1 then 1/1.
-
-    When ``stage_cb`` is absent the legacy ``progress_cb`` is used as a
-    single continuous counter (audio segments + OCR pictures), preserving
-    backward compatibility for any caller that does not know about stages.
-
-    Raises :class:`MaskingInterruptedError` on stop requests and
-    :class:`MaskingDetectionError` / ``ValueError`` for ffmpeg and model
-    problems (the same contract as ``mask_audio_file``, whose checks the
-    audio half re-runs).
+    Accepts a disk path, raw ``bytes``, or any ``IO[bytes]``.  When bytes
+    are passed the caller must additionally supply ``file_ext``.  The
+    ffmpeg stage still materialises the bytes into a temp file because
+    every ffmpeg invocation only opens disk paths.
     """
-    source_ext = os.path.splitext(file_path)[1].lower().lstrip(".")
+    import io as _io
+
+    # ---- 归一化输入 ------------------------------------------------------
+    _tmp_prep_dir: str | None = None
+    if isinstance(file_path, bytes):
+        _bytes = file_path
+    elif isinstance(file_path, _io.IOBase):
+        _bytes = file_path.read()
+    else:
+        _bytes = None
+
+    if file_ext is None and isinstance(file_path, str):
+        file_ext = os.path.splitext(file_path)[1].lower().lstrip(".")
+
+    # ffmpeg 必须磁盘路径 — bytes 输入先临时落盘
+    if _bytes is not None:
+        _tmp_prep_dir = tempfile.mkdtemp(prefix="dify_mask_video_prep_")
+        file_path = os.path.join(_tmp_prep_dir, f"input.{file_ext or 'mp4'}")
+        pathlib.Path(file_path).write_bytes(_bytes)
+
+    source_ext = file_ext or os.path.splitext(file_path)[1].lower().lstrip(".")
     if source_ext not in VIDEO_EXTENSIONS:
         raise ValueError(f"不支持的视频格式：{source_ext}")
 
@@ -1644,7 +1631,7 @@ def mask_video_file(
 
         logger.info(
             "Masked video %s (audio_segments=%d, text_entities=%d, pictures=%d, frame_entities=%d)",
-            file_path,
+            file_path if isinstance(file_path, str) else "bytes-input",
             len(audio_stats.get("transcript_segments") or []),
             audio_stats.get("text_entities_count", 0),
             frame_total,

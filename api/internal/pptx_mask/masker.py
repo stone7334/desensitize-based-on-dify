@@ -1,4 +1,4 @@
-"""Core pptx masking logic (批量文档脱敏 — PowerPoint).
+﻿"""Core pptx masking logic (批量文档脱敏 — PowerPoint).
 
 Rewrites a ``.pptx`` file into a masked copy stored NEXT TO the original
 file on local disk — the original file is never modified.  The masked copy
@@ -64,6 +64,7 @@ failure propagates (image failures wrapped in
 marks the file FAILED instead of silently producing an unmasked copy.
 """
 
+import io
 import logging
 import os
 import pathlib
@@ -1396,7 +1397,7 @@ def build_masked_output_path(file_path: str) -> str:
 
 
 def mask_pptx_file(
-    file_path: str,
+    file_path: str | bytes | io.IOBase,
     tenant_id: str,
     mode: str,
     scope_ctx=None,
@@ -1407,17 +1408,24 @@ def mask_pptx_file(
     saves ``prs.save(output_path)`` after DB bookkeeping, keeping file write
     and DB commit in the same transactional boundary.
 
-    Only ``.pptx`` (OOXML) is supported; legacy binary ``.ppt`` is rejected
-    at the controller whitelist.  Never modifies ``file_path``.  Raises
-    :class:`MaskingInterruptedError` when ``should_stop_cb`` reports the
-    task was halted mid-mask; any other detection failure propagates so the
-    file is marked FAILED with a persisted error message.
+    Accepts a disk path, raw ``bytes``, or any ``IO[bytes]``.  ``.ppt``
+    (legacy binary) is still rejected at the controller whitelist — we
+    do NOT do on-the-fly conversion here; the convertor entry-point is
+    :func:`_convert_pptx_path_for_mask` in the caller.
+
+    Never modifies ``file_path``.  Raises :class:`MaskingInterruptedError`
+    when ``should_stop_cb`` reports the task was halted mid-mask; any
+    other detection failure propagates so the file is marked FAILED with
+    a persisted error message.
 
     Returns ``(masked_presentation, stats_dict)`` with
     ``{"text_entities_count", "image_entities_count", "images_masked_count",
     "text_entities", "image_entities"}``.
     """
-    prs = Presentation(file_path)
+    if isinstance(file_path, bytes):
+        prs = Presentation(io.BytesIO(file_path))
+    else:
+        prs = Presentation(file_path)
 
     text_entity_details, image_entity_details, images_masked = mask_presentation(
         prs,
@@ -1434,7 +1442,7 @@ def mask_pptx_file(
     # NOTE: no prs.save() here — caller writes the file after DB bookkeeping.
     logger.info(
         "Masked pptx in memory %s (text_entities=%d, image_entities=%d, images_masked=%d)",
-        file_path,
+        file_path if isinstance(file_path, str) else "bytes-input",
         len(text_entity_details),
         len(image_entity_details),
         images_masked,

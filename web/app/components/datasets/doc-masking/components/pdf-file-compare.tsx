@@ -18,6 +18,8 @@ import MaskingEntitySidebar from './masking-entity-sidebar'
 type PdfFileCompareProps = {
   datasetId: string
   filePath: string
+  /** 指定预览的脱敏版本（task_file id）；缺省展示最新版本。 */
+  taskFileId?: string | null
   onBack: () => void
   /**
    * 文档禁传检测 (detection-only mode, additive, default off): renders a
@@ -1036,6 +1038,7 @@ const PdfConnectionOverlay: FC<{
 const PdfFileCompare: FC<PdfFileCompareProps> = ({
   datasetId,
   filePath,
+  taskFileId: requestedTaskFileId = null,
   onBack,
   detectionOnly = false,
   entities: externalEntities,
@@ -1135,7 +1138,7 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({
     if (detectionOnly)
       return
     let cancelled = false
-    getMaskedFileByOriginalPath(datasetId, filePath)
+    getMaskedFileByOriginalPath(datasetId, filePath, requestedTaskFileId)
       .then((res) => {
         if (cancelled)
           return
@@ -1157,7 +1160,7 @@ const PdfFileCompare: FC<PdfFileCompareProps> = ({
     return () => {
       cancelled = true
     }
-  }, [datasetId, filePath, detectionOnly])
+  }, [datasetId, filePath, detectionOnly, requestedTaskFileId])
 
   // Linked scrolling. The two panels are NOT pixel-identical documents:
   // PPTX/Word previews are converted to PDF separately by LibreOffice (the

@@ -717,7 +717,7 @@ class FileManagerService:
     # Whitelist of sortable columns; everything else falls back to the
     # default (newest first) so a malformed query string can't trigger
     # arbitrary ORDER BY clauses.
-    _ALLOWED_SORT_BY = frozenset({"original_name", "size_bytes", "created_at"})
+    _ALLOWED_SORT_BY = frozenset({"original_name", "size_bytes", "created_at", "updated_at"})
 
     @staticmethod
     def list_files(

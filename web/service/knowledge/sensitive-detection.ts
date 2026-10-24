@@ -47,6 +47,9 @@ export type LocalFileInfo = {
   // Unix timestamp (seconds) when masking completed for this file (both
   // source and its masked copy carry the same value)
   masked_at?: number | null
+  // 指定预览的具体脱敏版本（doc_masking_task_files.id）；仅橘色子行
+  // 跳转预览时携带，缺省展示最新版本。
+  masking_task_file_id?: string | null
 }
 
 export type LocalBrowseResponse = {

@@ -436,7 +436,7 @@ def _burn_text_redaction_rects(
 
 
 def mask_pdf_file(
-    file_path: str,
+    file_path: str | bytes | io.IOBase,
     tenant_id: str,
     mode: str,
     scope_ctx=None,
@@ -445,12 +445,20 @@ def mask_pdf_file(
 ) -> tuple[PdfMaskedOutput, dict]:
     """Mask one PDF in memory. See module docstring for the flow.
 
-    Contract mirrors ``internal.docx_mask.masker.mask_docx_file``: does not
-    write to disk, raises :class:`MaskingInterruptedError` on halt and lets
+    Accepts a disk path, raw ``bytes``, or any ``IO[bytes]``.  Contract
+    mirrors ``internal.docx_mask.masker.mask_docx_file``: does not write
+    to disk, raises :class:`MaskingInterruptedError` on halt and lets
     detection failures propagate as :class:`MaskingDetectionError`.
     """
+    import io as _io
+    if isinstance(file_path, bytes):
+        _src = _io.BytesIO(file_path)
+    elif isinstance(file_path, _io.IOBase):
+        _src = file_path
+    else:
+        _src = file_path
     try:
-        pdf = pdfium.PdfDocument(file_path)
+        pdf = pdfium.PdfDocument(_src)
         page_count = len(pdf)
     except pdfium.PdfiumError as exc:
         raise MaskingDetectionError("无法打开 PDF（可能已加密或已损坏）") from exc

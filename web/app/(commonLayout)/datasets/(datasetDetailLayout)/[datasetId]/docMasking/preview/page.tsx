@@ -21,6 +21,8 @@ const DocMaskingPreviewPage = (props: IProps) => {
   const { t } = useTranslation()
 
   const filePath = searchParams.get('path') || ''
+  // 橘色历史版本子行跳转时携带：指定展示该版本而非最新版本。
+  const taskFileId = searchParams.get('task_file_id') || null
 
   const handleBack = () => {
     router.back()
@@ -51,6 +53,7 @@ const DocMaskingPreviewPage = (props: IProps) => {
       <XlsxFileCompare
         datasetId={datasetId}
         filePath={filePath}
+        taskFileId={taskFileId}
         onBack={handleBack}
       />
     )
@@ -60,6 +63,7 @@ const DocMaskingPreviewPage = (props: IProps) => {
       <PdfFileCompare
         datasetId={datasetId}
         filePath={filePath}
+        taskFileId={taskFileId}
         onBack={handleBack}
       />
     )
@@ -69,6 +73,7 @@ const DocMaskingPreviewPage = (props: IProps) => {
       <ImageFileCompare
         datasetId={datasetId}
         filePath={filePath}
+        taskFileId={taskFileId}
         onBack={handleBack}
       />
     )
@@ -78,6 +83,7 @@ const DocMaskingPreviewPage = (props: IProps) => {
       <TxtFileCompare
         datasetId={datasetId}
         filePath={filePath}
+        taskFileId={taskFileId}
         onBack={handleBack}
       />
     )
@@ -87,6 +93,7 @@ const DocMaskingPreviewPage = (props: IProps) => {
       <HtmlFileCompare
         datasetId={datasetId}
         filePath={filePath}
+        taskFileId={taskFileId}
         onBack={handleBack}
       />
     )
@@ -96,6 +103,7 @@ const DocMaskingPreviewPage = (props: IProps) => {
       <AudioFileCompare
         datasetId={datasetId}
         filePath={filePath}
+        taskFileId={taskFileId}
         onBack={handleBack}
       />
     )
@@ -105,6 +113,7 @@ const DocMaskingPreviewPage = (props: IProps) => {
       <AudioFileCompare
         datasetId={datasetId}
         filePath={filePath}
+        taskFileId={taskFileId}
         mediaKind="video"
         onBack={handleBack}
       />
@@ -115,6 +124,7 @@ const DocMaskingPreviewPage = (props: IProps) => {
     <MaskingFileCompare
       datasetId={datasetId}
       filePath={filePath}
+      taskFileId={taskFileId}
       onBack={handleBack}
     />
   )

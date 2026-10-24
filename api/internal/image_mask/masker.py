@@ -135,44 +135,40 @@ def build_masked_output_path(file_path: str) -> str:
 
 
 def mask_image_file(
-    file_path: str,
+    file_path: str | bytes | io.IOBase,
     tenant_id: str,
     mode: str,
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
+    file_ext: str | None = None,
 ) -> tuple[ImageMaskedOutput, dict]:
     """Mask one standalone image file in memory.
 
-    Contract mirrors ``internal.docx_mask.masker.mask_docx_file`` and
-    ``internal.pdf_mask.masker.mask_pdf_file``: does not write to disk,
-    raises :class:`MaskingInterruptedError` on halt and lets detection
-    failures propagate as :class:`MaskingDetectionError`.
-
-    Args:
-        file_path: Absolute path to the source image. Never modified.
-        tenant_id: Tenant for model / scope lookups.
-        mode: Detection mode ("1" RaNER+regex, "2" MemPrivacy-4B, "3" 1.7B).
-        scope_ctx: MemPrivacy scope context (mode 2/3 only).
-        progress_cb: Called as ``(0, 1)`` before detection and ``(1, 1)``
-            after — a single image is one progress unit.
-        should_stop_cb: Polled before the model call; returns True ⇒ raise
-            :class:`MaskingInterruptedError` before any side effect.
-
-    Returns:
-        ``(ImageMaskedOutput, stats)`` where ``stats`` follows the shared
-        schema: ``text_entities_count`` (always 0 for images),
-        ``image_entities_count``, ``images_masked_count``, ``text_entities``
-        (always []), ``image_entities``.
+    Accepts a disk path, raw ``bytes``, or any ``IO[bytes]``.  When bytes
+    are passed the caller must additionally supply ``file_ext`` (lowercase,
+    no leading dot) so we can run the format whitelist and the multi-page
+    TIFF guard.  Contract mirrors ``internal.docx_mask.masker.mask_docx_file``:
+    does not write to disk, raises :class:`MaskingInterruptedError` on halt
+    and lets detection failures propagate as :class:`MaskingDetectionError`.
     """
-    ext = os.path.splitext(file_path)[1].lower().lstrip(".")
-    if ext not in SUPPORTED_IMAGE_EXTENSIONS:
-        raise MaskingDetectionError(f"不支持的图片格式：.{ext}")
-
-    try:
-        original_bytes = pathlib.Path(file_path).read_bytes()
-    except OSError as exc:
-        raise MaskingDetectionError(f"无法读取图片文件：{exc}") from exc
+    import io as _io
+    if isinstance(file_path, bytes):
+        original_bytes = file_path
+        if file_ext is None:
+            raise ValueError("file_ext is required when file_path is bytes")
+        ext = file_ext.lower().lstrip(".")
+    elif isinstance(file_path, _io.IOBase):
+        original_bytes = file_path.read()
+        if file_ext is None:
+            raise ValueError("file_ext is required when file_path is IO")
+        ext = file_ext.lower().lstrip(".")
+    else:
+        ext = file_ext or os.path.splitext(file_path)[1].lower().lstrip(".")
+        try:
+            original_bytes = pathlib.Path(file_path).read_bytes()
+        except OSError as exc:
+            raise MaskingDetectionError(f"无法读取图片文件：{exc}") from exc
 
     if not original_bytes:
         raise MaskingDetectionError("图片文件为空")

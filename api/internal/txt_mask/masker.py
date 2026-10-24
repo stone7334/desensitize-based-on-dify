@@ -1,4 +1,4 @@
-"""Mask plain-text (.txt) files for the doc-masking pipeline.
+﻿"""Mask plain-text (.txt) files for the doc-masking pipeline.
 
 The TXT masker is the plain-string sibling of the DOCX masker
 (:mod:`internal.docx_mask.masker`) and deliberately follows the exact same
@@ -34,6 +34,7 @@ itself: it returns a :class:`TxtMaskedOutput` whose ``save()`` the worker
 calls through the same unified ``masked_obj.save(output_path)`` path.
 """
 
+import io
 import logging
 import os
 import pathlib
@@ -301,7 +302,7 @@ def _process_text_batch(
 
 
 def mask_txt_file(
-    file_path: str,
+    file_path: str | bytes | io.IOBase,
     tenant_id: str,
     mode: str,
     scope_ctx=None,
@@ -310,9 +311,9 @@ def mask_txt_file(
 ) -> tuple[TxtMaskedOutput, dict]:
     """Mask one ``.txt`` file in memory and return its output object + stats.
 
-    Never modifies ``file_path`` and never writes disk — the worker calls
-    ``TxtMaskedOutput.save(output_path)`` after its DB bookkeeping, exactly
-    like the DOCX/PDF paths.
+    Accepts a disk path, raw ``bytes``, or any ``IO[bytes]``.  Never writes
+    to disk — the worker calls ``TxtMaskedOutput.save(output_path)`` after
+    DB bookkeeping, exactly like the DOCX/PDF paths.
 
     Progress unit = one detection batch (one model call).  Raises
     :class:`MaskingInterruptedError` before any model call when
@@ -324,7 +325,13 @@ def mask_txt_file(
     ``images_masked_count`` / ``text_entities`` / ``image_entities`` (the
     image fields are always 0 / [] for TXT).
     """
-    text, codec = read_text_file(file_path)
+    import io as _io
+    if isinstance(file_path, _io.IOBase):
+        _src: str | bytes = file_path.read()
+    else:
+        _src = file_path
+
+    text, codec = read_text_file(_src)
     raw_lines = text.splitlines(keepends=True)
 
     # Mutable, non-blank line contents keyed by line index (index over ALL
@@ -419,7 +426,7 @@ def mask_txt_file(
 
     logger.info(
         "Masked txt in memory %s (lines=%d, batches=%d, text_entities=%d)",
-        file_path,
+        file_path if isinstance(file_path, str) else "bytes-input",
         len(raw_lines),
         total_units,
         len(text_details),

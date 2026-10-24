@@ -169,8 +169,12 @@ export function stopDocMaskingTask(
 export function getMaskedFileByOriginalPath(
   datasetId: string,
   filePath: string,
+  taskFileId?: string | null,
 ): Promise<{ file: DocMaskingTaskFile | null }> {
   const sp = new URLSearchParams({ file_path: filePath })
+  // 传入 task_file_id 时后端精确返回该历史版本，否则返回最新版本。
+  if (taskFileId)
+    sp.set('task_file_id', taskFileId)
   return get<{ file: DocMaskingTaskFile | null }>(`/datasets/${datasetId}/doc-masking-tasks/by-file?${sp.toString()}`)
 }
 
@@ -185,6 +189,7 @@ export type MaskingMappingOutput = {
   mode: string
   output_path: string
   output_file_name: string | null
+  file_size: number | null
   masked_at: string | null
   text_entities_count: number
   image_entities_count: number

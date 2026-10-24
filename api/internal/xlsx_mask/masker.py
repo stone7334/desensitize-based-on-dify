@@ -52,6 +52,8 @@ low-level modules.  It is intentionally independent of
 import io
 import logging
 import os
+import pathlib
+import shutil
 import tempfile
 from collections import defaultdict
 from collections.abc import Callable
@@ -1173,12 +1175,13 @@ def build_masked_output_path(file_path: str) -> str:
 
 
 def mask_xlsx_file(
-    file_path: str,
+    file_path: str | bytes | io.IOBase,
     tenant_id: str,
     mode: str,
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
+    file_ext: str | None = None,
 ) -> tuple:
     """Mask one Excel file **in memory**. Does NOT write to disk — the caller
     is responsible for saving the workbook once DB state has been
@@ -1186,14 +1189,11 @@ def mask_xlsx_file(
     boundary (if DB update fails after mask succeeds, no orphan masked file
     is left on disk).
 
-    Accepts both ``.xlsx`` and legacy ``.xls`` paths: a ``.xls`` is first
-    converted to ``.xlsx`` in a temp dir via LibreOffice headless
-    (``doc_converter.convert_xls_to_xlsx``), then the converted copy is
-    masked.  The returned workbook is always OOXML (``.xlsx``); for
-    ``.xls`` sources the caller (``tasks/doc_masking_task.py``) converts it
-    back to ``.xls`` (``doc_converter.convert_xlsx_to_xls``) so the on-disk
-    artefact keeps its original extension (see
-    :func:`build_masked_output_path`).
+    Accepts a disk path, raw ``bytes``, or any ``IO[bytes]``.  When bytes
+    are passed the caller must additionally supply ``file_ext`` (lowercase,
+    no leading dot — ``"xls"`` or ``"xlsx"``).  Legacy ``.xls`` sources
+    still route through LibreOffice headless for conversion; only the
+    OOXML ``.xlsx`` stage can consume a ``BytesIO``.
 
     Never modifies ``file_path``.  Raises :class:`MaskingInterruptedError`
     when ``should_stop_cb`` reports the task was halted mid-mask.  Any other
@@ -1215,32 +1215,46 @@ def mask_xlsx_file(
     ``{"text_entities_count", "image_entities_count", "images_masked_count",
     "text_entities", "image_entities"}``.
     """
+    import io as _io
     # read_only=False (default) is required so we can write cell values and
     # replace images back into the package.  data_only=False preserves
     # formulas (we only mask string cell values, never formula strings
     # that produce text — an edge case left for a follow-up).
 
-    # ---- legacy .xls -> .xlsx conversion ----------------------------------
-    # openpyxl only understands OOXML (.xlsx).  Legacy BIFF8 (.xls) files
-    # are converted on the fly via LibreOffice headless — the exact same
-    # conversion the dataset upload pipeline (FileService.upload_file) uses.
-    # The converted .xlsx lives inside a per-call temp dir that Python
-    # cleans up on return, so nothing leaks.  The save site
-    # (tasks/doc_masking_task.py) converts the masked workbook back to .xls
-    # so the output keeps the source extension.
-    source_path = file_path
+    # ---- 归一化输入 ------------------------------------------------------
+    if isinstance(file_path, bytes):
+        _bytes = file_path
+    elif isinstance(file_path, _io.IOBase):
+        _bytes = file_path.read()
+    else:
+        _bytes = None
+
+    if file_ext is None and isinstance(file_path, str):
+        file_ext = os.path.splitext(file_path)[1].lower().lstrip(".")
+
+    is_legacy_xls = (file_ext or "").lower() == "xls"
+
+    # ---- legacy .xls -> .xlsx conversion ---------------------------------
     temp_dir_for_xls = None
-    if file_path.lower().endswith(".xls"):
+    source: str | _io.BytesIO
+    if is_legacy_xls:
         temp_dir_for_xls = tempfile.TemporaryDirectory(prefix="dify_mask_xls_")
-        source_path = convert_xls_to_xlsx(file_path, output_dir=temp_dir_for_xls.name)
-        logger.info("Legacy .xls converted: %s -> %s", file_path, source_path)
+        legacy_path = os.path.join(temp_dir_for_xls.name, "input.xls")
+        if _bytes is not None:
+            pathlib.Path(legacy_path).write_bytes(_bytes)
+        else:
+            shutil.copy(file_path, legacy_path)
+        source = convert_xls_to_xlsx(legacy_path, output_dir=temp_dir_for_xls.name)
+        logger.info("Legacy .xls converted: %s -> %s", file_path, source)
+    else:
+        if _bytes is not None:
+            source = _io.BytesIO(_bytes)
+        else:
+            source = file_path
 
     try:
-        wb = load_workbook(source_path)
+        wb = load_workbook(source)
     finally:
-        # Temp dir cleanup must happen AFTER openpyxl has fully read the
-        # workbook — we do NOT need it beyond load_workbook because the
-        # workbook object holds all cell/rich-text data in memory.
         if temp_dir_for_xls is not None:
             temp_dir_for_xls.cleanup()
 
@@ -1262,7 +1276,7 @@ def mask_xlsx_file(
     # NOTE: no wb.save() here — caller writes the file after DB bookkeeping.
     logger.info(
         "Masked xlsx in memory %s (text_entities=%d, image_entities=%d, images_masked=%d)",
-        file_path,
+        file_path if isinstance(file_path, str) else "bytes-input",
         len(text_entity_details),
         len(image_entity_details),
         images_masked,

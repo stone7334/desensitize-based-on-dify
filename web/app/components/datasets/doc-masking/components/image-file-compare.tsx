@@ -16,6 +16,8 @@ import MaskingEntitySidebar from './masking-entity-sidebar'
 type ImageFileCompareProps = {
   datasetId: string
   filePath: string
+  /** 指定预览的脱敏版本（task_file id）；缺省展示最新版本。 */
+  taskFileId?: string | null
   onBack: () => void
 }
 
@@ -340,7 +342,7 @@ const RESIZE_STORAGE_KEY = 'doc-masking-compare-left-width'
 const DEFAULT_LEFT_WIDTH = 50
 const MIN_WIDTH = 20
 
-const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, onBack }) => {
+const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, taskFileId: requestedTaskFileId = null, onBack }) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
   const [loadingMasked, setLoadingMasked] = useState(true)
@@ -410,7 +412,7 @@ const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, onBa
 
   useEffect(() => {
     let cancelled = false
-    getMaskedFileByOriginalPath(datasetId, filePath)
+    getMaskedFileByOriginalPath(datasetId, filePath, requestedTaskFileId)
       .then((res) => {
         if (cancelled)
           return
@@ -432,7 +434,7 @@ const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, onBa
     return () => {
       cancelled = true
     }
-  }, [datasetId, filePath])
+  }, [datasetId, filePath, requestedTaskFileId])
 
   const containerRef = useRef<HTMLDivElement>(null)
   const [leftPercent, setLeftPercent] = useState<number>(() => {

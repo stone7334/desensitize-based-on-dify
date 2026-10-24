@@ -3,6 +3,7 @@ import type { FC } from 'react'
 import type { DocMaskingTask, DocMaskingTaskFile } from '@/service/knowledge/doc-masking-tasks'
 import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
 import { Button } from '@langgenius/dify-ui/button'
+import { cn } from '@langgenius/dify-ui/cn'
 import { Dialog, DialogContent, DialogTitle } from '@langgenius/dify-ui/dialog'
 import { Input } from '@langgenius/dify-ui/input'
 import { Textarea } from '@langgenius/dify-ui/textarea'
@@ -14,6 +15,7 @@ import { useTranslation } from 'react-i18next'
 import ErrorBoundary from '@/app/components/base/error-boundary'
 import FloatRightContainer from '@/app/components/base/float-right-container'
 import Loading from '@/app/components/base/loading'
+import Sort from '@/app/components/base/sort'
 import { useDatasetDetailContextWithSelector } from '@/context/dataset-detail'
 import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
 import { useRouter } from '@/next/navigation'
@@ -31,7 +33,7 @@ import {
 } from '@/service/knowledge/file-manager'
 import FolderTree from '../file-manager/folder-tree'
 import { useLocalFilePageState } from '../sensitive-detection/hooks/use-local-file-page-state'
-import DocMaskingHeader from './components/doc-masking-header'
+import DocMaskingHeader, { DocMaskingHeaderActions } from './components/doc-masking-header'
 import DocMaskingSidebar from './components/doc-masking-sidebar'
 import MaskingLocalFileList from './components/masking-local-file-list'
 
@@ -52,10 +54,19 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
   const [showSidebar, setShowSidebar] = useState(false)
   const router = useRouter()
 
+  // 排序状态：值直接使用后端白名单列名（original_name / size_bytes /
+  // created_at / updated_at），排序由后端完成。
+  const [sortBy, setSortBy] = useState('created_at')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
+
   // eslint-disable-next-line react/use-state -- object destructuring from custom hook uses wrapper fns instead of raw setters
   const {
     currentPath,
     setCurrentPath,
+    currPage,
+    limit,
+    handlePageChange,
+    handleLimitChange,
     selectedPaths,
     setSelectedPaths,
     expandedFolders,
@@ -183,7 +194,12 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
   }, [setSelectedPaths])
 
   const handlePreviewFile = useCallback((file: LocalFileInfo) => {
-    router.push(`/datasets/${datasetId}/docMasking/preview?path=${encodeURIComponent(file.absolute_path)}`)
+    // 橘色历史版本子行会携带 masking_task_file_id，预览页据此展示
+    // 指定版本而非最新版本。
+    const versionParam = file.masking_task_file_id
+      ? `&task_file_id=${encodeURIComponent(file.masking_task_file_id)}`
+      : ''
+    router.push(`/datasets/${datasetId}/docMasking/preview?path=${encodeURIComponent(file.absolute_path)}${versionParam}`)
   }, [datasetId, router])
 
   // Resizable left panel
@@ -264,8 +280,8 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
   // Right panel: files directly under the selected folder. The tree/folder
   // UI is folder-scoped exactly like 文档管理 (no "all files" root view).
   const { data: filesRes, isFetching: isFilesFetching } = useQuery({
-    queryKey: ['docMaskingFiles', datasetId, currentPath],
-    queryFn: () => fetchFiles(datasetId, currentPath),
+    queryKey: ['docMaskingFiles', datasetId, currentPath, sortBy, sortDir],
+    queryFn: () => fetchFiles(datasetId, currentPath, sortBy, sortDir),
     enabled: !!currentPath,
     placeholderData: keepPreviousData,
     staleTime: 0,
@@ -286,11 +302,54 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     upload_time: f.created_at ? Math.floor(new Date(f.created_at).getTime() / 1000) : null,
     char_count: null,
     document_id: null,
+    // The library list marks sources that already produced a masked copy;
+    // the copies themselves are storage-only task rows rendered as
+    // expandable children from the mappings endpoint.
+    masked: !!f.masked,
+    masked_at: f.masked_at ? Math.floor(new Date(f.masked_at).getTime() / 1000) : null,
   })), [filesRes])
 
-  // Simple front-end keyword filter + sort (same pattern as offline-detection).
+  // Simple front-end keyword filter (order is kept from the backend sort).
   const [keyword, setKeyword] = useState('')
   const debouncedKeyword = useDebounce(keyword, { wait: 500 })
+
+  const sortItems = useMemo(() => [
+    { value: 'original_name', name: t('fileManager.fileName', { ns: 'datasetDocuments' }) as string },
+    { value: 'size_bytes', name: t('fileManager.fileSize', { ns: 'datasetDocuments' }) as string },
+    { value: 'created_at', name: t('fileManager.uploadTime', { ns: 'datasetDocuments' }) as string },
+    // 文件修改时间列头也可排序，下拉里保留对应项，避免排序后触发框显示为空。
+    { value: 'updated_at', name: t('sensitiveDetection.localFile.columnModTime', { ns: 'datasetDocuments' }) as string },
+  ], [t])
+
+  const handleKeywordChange = useCallback((value: string) => {
+    setKeyword(value)
+    handlePageChange(0)
+  }, [handlePageChange])
+
+  // 点击列头：同列切换升降序，换列时按默认降序（与文档管理页一致）。
+  const handleColumnSort = useCallback((field: string) => {
+    if (sortBy === field) {
+      setSortDir(prev => (prev === 'desc' ? 'asc' : 'desc'))
+    }
+    else {
+      setSortBy(field)
+      setSortDir('desc')
+    }
+    handlePageChange(0)
+  }, [sortBy, handlePageChange])
+
+  // Sort 下拉输出 '-field'（降序）或 'field'（升序）。
+  const handleSortSelect = useCallback((value: string) => {
+    if (value.startsWith('-')) {
+      setSortBy(value.slice(1))
+      setSortDir('desc')
+    }
+    else {
+      setSortBy(value)
+      setSortDir('asc')
+    }
+    handlePageChange(0)
+  }, [handlePageChange])
 
   const localFiles: LocalFileInfo[] = useMemo(() => {
     const kw = debouncedKeyword.trim().toLowerCase()
@@ -299,6 +358,11 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     return allFiles.filter(f => f.name.toLowerCase().includes(kw))
   }, [allFiles, debouncedKeyword])
   const localTotal = localFiles.length
+  // 前端分页：数据源是后端已排序的当前文件夹全量列表。
+  const pagedFiles = useMemo(
+    () => localFiles.slice(currPage * limit, (currPage + 1) * limit),
+    [localFiles, currPage, limit],
+  )
 
   const selectedFileDetails = useMemo(() => {
     if (selectedPaths.length === 0)
@@ -479,11 +543,21 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
                   : (
                       <MaskingLocalFileList
                         datasetId={datasetId}
-                        files={localFiles}
+                        files={pagedFiles}
                         selectedPaths={selectedPaths}
                         onSelectedPathsChange={handleSelectedPathsChange}
                         isDetecting={localIsDetectingFlag}
                         onPreviewFile={handlePreviewFile}
+                        sortBy={sortBy}
+                        sortDir={sortDir}
+                        onSortChange={handleColumnSort}
+                        pagination={{
+                          total: localTotal,
+                          current: currPage,
+                          limit,
+                          onChange: handlePageChange,
+                          onLimitChange: handleLimitChange,
+                        }}
                       />
                     )}
           </div>
@@ -494,30 +568,49 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
 
   return (
     <div className="flex h-full flex-col">
-      <DocMaskingHeader
-        onCreateTask={handleOpenCreateTask}
-        isDetecting={localIsDetectingFlag}
-        hasTask={!!currentTask && (currentTask.status === 'pending' || currentTask.status === 'queued' || currentTask.status === 'running')}
-        selectedCount={selectedPaths.length}
-        embeddingAvailable={embeddingAvailable}
-        showSidebar={showSidebar}
-        onToggleSidebar={() => setShowSidebar(!showSidebar)}
-        onRefresh={() => { refetchTree() }}
-        refreshing={isTreeFetching}
-      />
-      {currentPath && (
-        <div className="flex items-center gap-2 px-6 pb-1">
+      <DocMaskingHeader />
+      {/* 左侧搜索/排序与右侧操作按钮同一行（样式对齐「敏感信息检测（批次）」页） */}
+      <div className="flex items-center justify-between px-6 pt-3 pb-1">
+        <div className="flex items-center gap-2">
           <div className="relative w-[200px]">
             <span className="absolute top-1/2 left-2 i-ri-search-line size-4 -translate-y-1/2 text-components-input-text-placeholder" />
             <Input
-              className="pl-[26px]"
+              className={cn('pl-[26px]', keyword && 'pr-[26px]')}
               value={keyword}
-              onChange={e => setKeyword(e.target.value)}
+              onChange={e => handleKeywordChange(e.target.value)}
               placeholder={t('operation.search', { ns: 'common' })}
             />
+            {!!keyword && (
+              <button
+                type="button"
+                aria-label={t('operation.clear', { ns: 'common' })}
+                className="group absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer border-none bg-transparent p-px"
+                onClick={() => handleKeywordChange('')}
+              >
+                <span className="i-ri-close-circle-fill size-3.5 cursor-pointer text-text-quaternary group-hover:text-text-tertiary" aria-hidden="true" />
+              </button>
+            )}
           </div>
+          <div className="h-3.5 w-px bg-divider-regular"></div>
+          <Sort
+            order={sortDir === 'desc' ? '-' : ''}
+            value={sortBy}
+            items={sortItems}
+            onSelect={handleSortSelect}
+          />
         </div>
-      )}
+        <DocMaskingHeaderActions
+          onCreateTask={handleOpenCreateTask}
+          isDetecting={localIsDetectingFlag}
+          hasTask={!!currentTask && (currentTask.status === 'pending' || currentTask.status === 'queued' || currentTask.status === 'running')}
+          selectedCount={selectedPaths.length}
+          embeddingAvailable={embeddingAvailable}
+          showSidebar={showSidebar}
+          onToggleSidebar={() => setShowSidebar(!showSidebar)}
+          onRefresh={() => { refetchTree() }}
+          refreshing={isTreeFetching}
+        />
+      </div>
       <div className="flex h-0 grow flex-row px-6 pt-4">
         <div className="flex min-h-0 min-w-0 grow flex-col pr-3 pb-3">
           {renderLocalContent()}

@@ -1,4 +1,4 @@
-"""Mask ``.html`` / ``.htm`` files for the doc-masking pipeline.
+﻿"""Mask ``.html`` / ``.htm`` files for the doc-masking pipeline.
 
 This module is the HTML sibling of :mod:`internal.txt_mask.masker` and
 deliberately follows the exact same detection / batching / masking
@@ -29,6 +29,7 @@ returns an :class:`HtmlMaskedOutput` whose :meth:`save` the worker calls
 through the unified ``masked_obj.save(output_path)`` path.
 """
 
+import io
 import logging
 import os
 import pathlib
@@ -375,9 +376,16 @@ def _iter_visible_text_nodes(tree: lxml_html.HtmlElement):
             yield element, "tail"
 
 
-def _read_html(path: str) -> tuple[lxml_html.HtmlElement, str]:
-    """Parse an HTML file, returning the tree and its detected encoding."""
-    raw = pathlib.Path(path).read_bytes()
+def _read_html(src: str | bytes) -> tuple[lxml_html.HtmlElement, str]:
+    """Parse an HTML file, returning the tree and its detected encoding.
+
+    Accepts either a disk path or raw bytes so callers can feed us
+    ``storage.load_once()`` output without a disk round-trip.
+    """
+    if isinstance(src, bytes):
+        raw = src
+    else:
+        raw = pathlib.Path(src).read_bytes()
     parser = lxml_html.HTMLParser(encoding=None)
     tree = lxml_html.fromstring(raw, parser=parser)
     # lxml's HTMLParser exposes no .encoding attribute — the detected
@@ -530,7 +538,7 @@ def _mask_resource_dir(
 # ---------------------------------------------------------------------------
 
 def mask_html_file(
-    file_path: str,
+    file_path: str | bytes | io.IOBase,
     tenant_id: str,
     mode: str,
     scope_ctx=None,
@@ -539,15 +547,23 @@ def mask_html_file(
 ) -> tuple[HtmlMaskedOutput, dict]:
     """Mask one ``.html`` / ``.htm`` file in memory and return output + stats.
 
-    Never modifies ``file_path`` and never writes disk — the worker calls
-    ``HtmlMaskedOutput.save(output_path)`` after its DB bookkeeping.
-
-    Stats keys match the DOCX / TXT maskers: ``text_entities_count``,
-    ``image_entities_count``, ``images_masked_count``, ``text_entities``
-    (with ``location.paragraph_index`` = visible text node index),
-    ``image_entities`` (with ``resource`` = resource dir relative path).
+    Accepts a disk path, raw ``bytes``, or any ``IO[bytes]``.  When passed
+    bytes/IO we also skip the sibling-resource-dir step (no disk layout
+    to inspect) — image entities inside HTML are still detected against
+    the text content; the only case we silently ignore is embedded
+    ``<img src="file://...">`` that would normally be looked up next to
+    the source file.  For document-library rows this never matters because
+    uploaded HTML is always text-only.
     """
-    tree, encoding = _read_html(file_path)
+    if isinstance(file_path, io.IOBase):
+        src: str | bytes = file_path.read()
+    else:
+        src = file_path
+
+    # 取扩展名（bytes/IO 输入没有路径 → 默认为 ".html"）
+    src_path = file_path if isinstance(file_path, str) else ""
+    ext = os.path.splitext(src_path)[1].lower().lstrip(".")
+    tree, encoding = _read_html(src)
 
     # 1) Collect visible text nodes in document order, assigning node_index.
     nodes: list[tuple[lxml_html.HtmlElement, str]] = []
@@ -628,7 +644,12 @@ def mask_html_file(
     # 4) Resource directory detection, image masking (reference rewriting
     #    happens at save() time so the masked dir name always matches the
     #    masked HTML file name the worker chose).
-    original_resource_dir = _resource_dir_for(file_path)
+    # 注意：bytes/IOBase 输入没有磁盘布局，跳过资源目录检测（文档库上传
+    # 的 HTML 也都是文本-only，没有同级 _files 目录）。
+    resource_dir_candidate = file_path if isinstance(file_path, str) else None
+    original_resource_dir = (
+        _resource_dir_for(resource_dir_candidate) if resource_dir_candidate else None
+    )
     original_resource_dir_name = (
         os.path.basename(original_resource_dir) if original_resource_dir else ""
     )
@@ -646,7 +667,7 @@ def mask_html_file(
 
     logger.info(
         "Masked html in memory %s (nodes=%d, batches=%d, text_entities=%d, images=%d)",
-        file_path,
+        "bytes-input" if not isinstance(file_path, str) else file_path,
         len(nodes),
         total_units,
         len(text_details),

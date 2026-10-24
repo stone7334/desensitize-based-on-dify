@@ -810,6 +810,25 @@ class DocMaskingTaskByFileApi(Resource):
         if not file_path:
             return {"error": "file_path is required"}, 400
 
+        # 指定 task_file_id 时精确取该历史版本（列表「点哪行看哪行」），
+        # 否则回退到该源文件的最新 MASKED 版本。
+        task_file_id = (request.args.get("task_file_id") or "").strip()
+        if task_file_id:
+            row = db.session.execute(
+                select(DocMaskingTaskFile).where(
+                    DocMaskingTaskFile.id == task_file_id,
+                    DocMaskingTaskFile.tenant_id == current_tenant_id,
+                    DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+                    DocMaskingTaskFile.output_path.is_not(None),
+                ).limit(1)
+            ).scalar_one_or_none()
+            if row and (
+                _can_view_across_datasets(current_user, current_tenant_id)
+                or row.dataset_id == dataset_id_str
+            ):
+                return {"file": _serialize_task_file(row)}, 200
+            return {"file": None}, 200
+
         if file_path.startswith(LIBRARY_FILE_PREFIX):
             # 文档库标识没有本地路径可校验；归属/存在性由 FileManagerService
             # 在创建任务时已经保证，这里直接用字符串匹配。
@@ -927,6 +946,7 @@ class DocMaskingTaskMappingsApi(Resource):
                 DocMaskingTaskFile.task_id.label("task_id"),
                 DocMaskingTaskFile.output_path.label("output_path"),
                 DocMaskingTaskFile.output_file_name.label("output_file_name"),
+                DocMaskingTaskFile.file_size.label("file_size"),
                 DocMaskingTaskFile.masked_at.label("masked_at"),
                 DocMaskingTaskFile.text_entities_count.label("text_entities_count"),
                 DocMaskingTaskFile.image_entities_count.label("image_entities_count"),
@@ -963,6 +983,7 @@ class DocMaskingTaskMappingsApi(Resource):
                     "mode": row.mode,
                     "output_path": row.output_path,
                     "output_file_name": row.output_file_name,
+                    "file_size": row.file_size,
                     "masked_at": row.masked_at.isoformat() if row.masked_at else None,
                     "text_entities_count": row.text_entities_count,
                     "image_entities_count": row.image_entities_count,

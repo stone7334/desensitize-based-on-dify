@@ -5,6 +5,7 @@ import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
 import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { CheckboxGroup } from '@langgenius/dify-ui/checkbox-group'
 import { cn } from '@langgenius/dify-ui/cn'
+import { Pagination } from '@langgenius/dify-ui/pagination'
 import { StatusDot } from '@langgenius/dify-ui/status-dot'
 import { useQuery } from '@tanstack/react-query'
 import { Fragment, useCallback, useMemo, useState } from 'react'
@@ -69,6 +70,15 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / GB).toFixed(2)} GB`
 }
 
+type MaskingPaginationProps = {
+  className?: string
+  current: number
+  total: number
+  limit?: number
+  onChange: (page: number) => void
+  onLimitChange?: (limit: number) => void
+}
+
 type MaskingLocalFileListProps = {
   datasetId: string
   files: LocalFileInfo[]
@@ -76,6 +86,12 @@ type MaskingLocalFileListProps = {
   onSelectedPathsChange: (next: string[]) => void
   isDetecting: boolean
   onPreviewFile: (file: LocalFileInfo) => void
+  /** 列头排序：值直接使用后端白名单列名（original_name / size_bytes / updated_at）。 */
+  sortBy: string
+  sortDir: 'asc' | 'desc'
+  onSortChange: (field: string) => void
+  /** 分页（样式与「敏感信息检测（批次）」页一致）。 */
+  pagination: MaskingPaginationProps
 }
 
 const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
@@ -85,9 +101,15 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   onSelectedPathsChange,
   isDetecting,
   onPreviewFile,
+  sortBy,
+  sortDir,
+  onSortChange,
+  pagination,
 }) => {
   const { t } = useTranslation()
   const { t: tDataset } = useTranslation('dataset')
+  const pageSize = pagination.limit ?? 50
+  const totalPages = Math.max(Math.ceil(pagination.total / pageSize), 1)
 
   // Filter out Word temp lock files (~$...)
   const visibleFiles = useMemo(
@@ -243,6 +265,27 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
     )
   }
 
+  // 列头排序：点击同一列切换升降序，箭头指示当前排序字段与方向；
+  // 排序值直接传给后端（后台排序），列表顺序由服务端返回。
+  const renderSortableHeader = (field: string, label: string, className?: string) => (
+    <td className={className}>
+      <button
+        type="button"
+        className="flex items-center bg-transparent p-0 text-left hover:text-text-secondary"
+        onClick={() => onSortChange(field)}
+      >
+        {label}
+        <span
+          className={cn(
+            'ml-0.5 i-ri-arrow-down-line size-3 transition-all',
+            sortBy === field ? 'text-text-tertiary' : 'text-text-disabled',
+            sortBy === field && sortDir !== 'desc' ? 'rotate-180' : '',
+          )}
+        />
+      </button>
+    </td>
+  )
+
   return (
     <div className="relative mt-3 flex size-full flex-col">
       <CheckboxGroup
@@ -258,7 +301,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
         }}
       >
         <table className="w-[1068px] min-w-[1068px] table-fixed border-collapse border-0 text-sm">
-          <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
+          <thead className="sticky top-0 z-10 h-8 border-b border-divider-subtle bg-components-panel-bg text-xs/8 font-medium text-text-tertiary uppercase">
             <tr>
               <td className="w-12">
                 <div className="flex items-center" onClick={e => e.stopPropagation()}>
@@ -271,18 +314,24 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                   #
                 </div>
               </td>
-              <td className="w-[460px]">
-                {t('list.table.header.fileName', { ns: 'datasetDocuments' })}
-              </td>
-              <td className="w-24">
-                {t('sensitiveDetection.localFile.fileSize', { ns: 'datasetDocuments' })}
-              </td>
+              {renderSortableHeader(
+                'original_name',
+                t('list.table.header.fileName', { ns: 'datasetDocuments' }),
+                'w-[460px]',
+              )}
+              {renderSortableHeader(
+                'size_bytes',
+                t('sensitiveDetection.localFile.fileSize', { ns: 'datasetDocuments' }),
+                'w-24',
+              )}
               <td className="w-32">
                 {t('sensitiveDetection.localFile.columnAvailable', { ns: 'datasetDocuments' })}
               </td>
-              <td className="w-32">
-                {t('sensitiveDetection.localFile.columnModTime', { ns: 'datasetDocuments' })}
-              </td>
+              {renderSortableHeader(
+                'updated_at',
+                t('sensitiveDetection.localFile.columnModTime', { ns: 'datasetDocuments' }),
+                'w-32',
+              )}
               <td className="w-32">
                 {t('docMasking.columnMaskedTime', { ns: 'datasetDocuments' })}
               </td>
@@ -403,9 +452,20 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                         <div className="ml-3 border-l-2 border-orange-200">
                           {versions.map((version, vIndex) => {
                             const outExt = (version.output_file_name ?? '').split('.').pop()?.toLowerCase() ?? ''
+                            // Library-mode masked copies are storage-only (no
+                            // user_upload_files row), so they never appear in
+                            // visibleFiles — fall back to the mapping payload.
                             const outputFile = visibleFiles.find(
                               f => f.absolute_path.toLowerCase() === version.output_path.toLowerCase(),
-                            )
+                            ) ?? (version.output_file_name
+                              ? {
+                                  name: version.output_file_name,
+                                  absolute_path: version.output_path,
+                                  extension: outExt,
+                                  size: version.file_size ?? 0,
+                                  mtime: 0,
+                                }
+                              : undefined)
                             const isLatest = vIndex === versions.length - 1
                             const entityTotal = version.text_entities_count + version.image_entities_count
                             return (
@@ -473,12 +533,18 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                                   title={t('docMasking.previewCompare', { ns: 'datasetDocuments' })}
                                   className={cn(
                                     'h-6 w-6 shrink-0 cursor-pointer rounded-md border-none p-1 hover:bg-state-base-hover disabled:cursor-not-allowed disabled:opacity-50',
-                                    !(outputFile && isPreviewable(outputFile)) && 'invisible',
+                                    !(outputFile && isPreviewable(outputFile) && isPreviewable(file)) && 'invisible',
                                   )}
                                   onClick={(e) => {
                                     e.stopPropagation()
-                                    if (outputFile && isPreviewable(outputFile))
-                                      onPreviewFile(outputFile)
+                                    // 预览对比页以「源文件标识」为入口：左栏加载
+                                    // 源文件，右栏由 by-file 解析脱敏版本。
+                                    // 橘色子行的 absolute_path 是 storage key，
+                                    // 不能作为源文件标识传入，必须用父行路径；
+                                    // masking_task_file_id 指定预览该历史版本
+                                    // （点哪行看哪行），缺省为最新版本。
+                                    if (outputFile && isPreviewable(outputFile) && isPreviewable(file))
+                                      onPreviewFile({ ...file, masking_task_file_id: version.task_file_id })
                                   }}
                                 >
                                   <span className="i-ri-find-replace-line inline-block size-4 align-middle text-components-button-secondary-text" />
@@ -496,6 +562,30 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
           </tbody>
         </table>
       </CheckboxGroup>
+
+      {!!pagination.total && (
+        <Pagination
+          className="shrink-0"
+          page={pagination.current + 1}
+          totalPages={totalPages}
+          onPageChange={page => pagination.onChange(page - 1)}
+          labels={{
+            previous: t('pagination.previous', { ns: 'common' }),
+            next: t('pagination.next', { ns: 'common' }),
+            editPageNumber: (page, totalPages) => t('pagination.editPageNumber', { ns: 'common', page, totalPages }),
+            pageNumberInput: t('pagination.pageNumber', { ns: 'common' }),
+          }}
+          pageSize={pagination.onLimitChange
+            ? {
+                value: pageSize,
+                options: [10, 25, 50],
+                onValueChange: pagination.onLimitChange,
+                label: t('pagination.perPage', { ns: 'common' }),
+                ariaLabel: t('pagination.perPage', { ns: 'common' }),
+              }
+            : undefined}
+        />
+      )}
     </div>
   )
 }

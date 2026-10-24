@@ -26,7 +26,9 @@ type HtmlFileCompareProps = {
   entitiesLoading?: boolean
   /**
    * Detection task file id for offline-detection preview: drives the
-   * backend html-preview highlight injection. Ignored in compare mode.
+   * backend html-preview highlight injection. In compare mode it instead
+   * selects the exact masked version to render (「点哪行看哪行」);
+   * omitted shows the latest version.
    */
   taskFileId?: string
   /**
@@ -420,9 +422,9 @@ const HtmlFileCompare: FC<HtmlFileCompareProps> = ({
   // Resolve the latest masked copy for the original file path.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   useQuery({
-    queryKey: ['doc-masking-by-file', datasetId, filePath],
+    queryKey: ['doc-masking-by-file', datasetId, filePath, externalTaskFileId],
     queryFn: async () => {
-      const res = await getMaskedFileByOriginalPath(datasetId, filePath)
+      const res = await getMaskedFileByOriginalPath(datasetId, filePath, detectionOnly ? null : externalTaskFileId)
       const f = res.file
       if (f && f.status === 'masked' && f.output_path) {
         setMaskedPath(f.output_path)

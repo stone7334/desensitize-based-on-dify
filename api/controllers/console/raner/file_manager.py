@@ -27,18 +27,23 @@ but the backend is authoritative.
 import hashlib
 import logging
 import os
+from datetime import datetime
 from uuid import UUID
 
 from flask import Response, request
 from flask_restx import Resource
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 from werkzeug.exceptions import Forbidden, NotFound
 
 from controllers.common.schema import register_schema_model
 from controllers.console import console_ns
+from controllers.console.raner.doc_masking_tasks import LIBRARY_FILE_PREFIX
 from controllers.console.wraps import account_initialization_required, setup_required
+from extensions.ext_database import db
 from extensions.ext_storage import storage
 from libs.login import current_account_with_tenant, login_required
+from models.doc_masking_task import DocMaskingTaskFile, DocMaskingTaskFileStatus
 from models.user_upload import UserUploadFile, UserUploadSession
 from services.dataset_service import DatasetService
 from services.file_manager_service import (
@@ -145,7 +150,7 @@ def _serialize_folder(node: FolderNode) -> dict:
     }
 
 
-def _serialize_file(f: UserUploadFile) -> dict:
+def _serialize_file(f: UserUploadFile, masked_at: datetime | None = None) -> dict:
     return {
         "id": f.id,
         "folder_id": f.folder_id,
@@ -155,7 +160,43 @@ def _serialize_file(f: UserUploadFile) -> dict:
         "file_hash": f.file_hash,
         "created_at": f.created_at.isoformat() if f.created_at else None,
         "updated_at": f.updated_at.isoformat() if f.updated_at else None,
+        "masked": masked_at is not None,
+        "masked_at": masked_at.isoformat() if masked_at else None,
     }
+
+
+def _masked_at_for_files(files: list[UserUploadFile], tenant_id: str) -> dict[str, datetime]:
+    """Map ``file_id -> latest masked_at`` for the given library files.
+
+    Masked outputs are derivative artifacts tracked in
+    ``doc_masking_task_files`` (storage-only, no ``user_upload_files`` row),
+    so the library list annotates each source row from this lookup instead
+    of listing them as uploads — keeping the upload quota
+    (``sum(UserUploadFile.size_bytes)``) and the 上传清单 semantics intact.
+    """
+    if not files:
+        return {}
+    path_to_id = {
+        f"{LIBRARY_FILE_PREFIX}{f.id}/{f.original_name}": f.id for f in files
+    }
+    rows = db.session.execute(
+        select(
+            DocMaskingTaskFile.file_path,
+            func.max(DocMaskingTaskFile.masked_at).label("masked_at"),
+        ).where(
+            DocMaskingTaskFile.tenant_id == tenant_id,
+            DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+            DocMaskingTaskFile.output_path.is_not(None),
+            DocMaskingTaskFile.file_path.in_(list(path_to_id)),
+        )
+        .group_by(DocMaskingTaskFile.file_path)
+    ).all()
+    masked_at_by_id: dict[str, datetime] = {}
+    for file_path, masked_at in rows:
+        file_id = path_to_id.get(file_path)
+        if file_id and masked_at:
+            masked_at_by_id[file_id] = masked_at
+    return masked_at_by_id
 
 
 def _serialize_session(s: UserUploadSession, uploaded_chunk_indexes: list[int] | None = None) -> dict:
@@ -415,7 +456,8 @@ class FileManagerFileListApi(Resource):
             sort_by=sort_by,
             sort_dir=sort_dir,
         )
-        return {"files": [_serialize_file(f) for f in files]}
+        masked_at_by_id = _masked_at_for_files(files, current_tenant_id)
+        return {"files": [_serialize_file(f, masked_at_by_id.get(f.id)) for f in files]}
 
     @console_ns.doc("file_manager_direct_upload")
     @setup_required

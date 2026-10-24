@@ -11,8 +11,7 @@ import { cn } from '@langgenius/dify-ui/cn'
 import { Dialog, DialogCloseButton, DialogContent, DialogTitle } from '@langgenius/dify-ui/dialog'
 import { Input } from '@langgenius/dify-ui/input'
 import { PaginationContent, PaginationNavigation, PaginationNext, PaginationPageJump, PaginationPageSize, PaginationPrevious, PaginationRoot } from '@langgenius/dify-ui/pagination'
-import { Radio } from '@langgenius/dify-ui/radio'
-import { RadioGroup } from '@langgenius/dify-ui/radio-group'
+import { Select, SelectContent, SelectItem, SelectItemIndicator, SelectItemText, SelectTrigger } from '@langgenius/dify-ui/select'
 import { toast } from '@langgenius/dify-ui/toast'
 
 import { useQuery } from '@tanstack/react-query'
@@ -233,6 +232,8 @@ const renderRangeDate = ({ value, handleClickTrigger, isOpen }: TriggerProps) =>
 )
 
 const TASK_LIST_WIDTH_KEY = 'detection-tasks-list-width'
+const TASK_LIST_VIEW_KEY = 'detection-tasks-list-view'
+type TaskListView = 'rows' | 'cards'
 const DEFAULT_TASK_LIST_WIDTH = 420
 const MIN_TASK_LIST_WIDTH = 200
 const MAX_TASK_LIST_RATIO = 0.7
@@ -321,6 +322,103 @@ const getModeLabel = (mode: string, t?: TFunction) => {
   return translated === key ? fallback[mode] : translated
 }
 
+// 任务耗时（秒）：已结束用 结束-开始，运行中用 当前-开始，其余为 null
+const getTaskElapsedSec = (task: DetectionTask): number | null => {
+  const startedAt = task.started_at ? new Date(task.started_at) : null
+  const completedAt = task.completed_at ? new Date(task.completed_at) : null
+  if (startedAt && completedAt)
+    return Math.max(0, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000))
+  if (startedAt && task.status === 'running')
+    return Math.max(0, Math.round((Date.now() - startedAt.getTime()) / 1000))
+  return null
+}
+
+// 生成速率口径与行视图保持一致：脱敏/禁传检测不采集 token 与延迟，留 "-"；
+// RaNER 无模型调用显示 N/A；运行中显示进行中；其余按 token/延迟回退。
+const getTaskRateText = (task: DetectionTask, t: TFunction): string => {
+  const isRaner = String(task.mode) === '1'
+  if (task.kind === TASK_KIND_OFFLINE_BATCH)
+    return '-'
+  if (task.kind !== TASK_KIND_MASKING && isRaner)
+    return t('detectionTasks.rate.na.raner', { ns: 'dataset' })
+  if (task.kind !== TASK_KIND_MASKING && task.status === 'running')
+    return t('detectionTasks.rate.running', { ns: 'dataset' })
+  if (task.total_completion_tokens != null && task.total_llm_latency != null && task.total_llm_latency > 0)
+    return Math.round(task.total_completion_tokens / task.total_llm_latency).toLocaleString()
+  const startedAt = task.started_at ? new Date(task.started_at) : null
+  const completedAt = task.completed_at ? new Date(task.completed_at) : null
+  const processingStartedAt = task.processing_started_at ? new Date(task.processing_started_at) : null
+  if (task.total_tokens > 0 && processingStartedAt && completedAt) {
+    const e = Math.max(1, Math.round((completedAt.getTime() - processingStartedAt.getTime()) / 1000))
+    return `${Math.round(task.total_tokens / e).toLocaleString()}*`
+  }
+  if (task.total_tokens > 0 && startedAt && completedAt) {
+    const e = Math.max(1, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000))
+    return `${Math.round(task.total_tokens / e).toLocaleString()}*`
+  }
+  return '-'
+}
+
+// 卡片状态徽标：文案复用任务状态 i18n，仅形态改为胶囊
+const getTaskStatusMeta = (status: string, kind: number, t: TFunction) => {
+  switch (status) {
+    case 'completed':
+      return {
+        label: t('sensitiveDetection.taskStatus.completed', { ns: 'datasetDocuments' }),
+        icon: 'i-heroicons-check-circle-solid',
+        className: 'bg-util-colors-green-green-50 text-util-colors-green-green-700',
+      }
+    case 'failed':
+      return {
+        label: t('sensitiveDetection.taskStatus.failed', { ns: 'datasetDocuments' }),
+        icon: 'i-ri-close-circle-fill',
+        className: 'bg-util-colors-red-red-50 text-util-colors-red-red-700',
+      }
+    case 'running':
+      return {
+        label: kind === TASK_KIND_MASKING
+          ? t('docMasking.statusRunning', { ns: 'datasetDocuments' })
+          : t('sensitiveDetection.taskStatus.running', { ns: 'datasetDocuments' }),
+        icon: 'i-ri-loader-2-line animate-spin',
+        className: 'bg-util-colors-blue-brand-blue-brand-50 text-util-colors-blue-brand-blue-brand-600',
+      }
+    case 'not_started':
+      return {
+        label: t('sensitiveDetection.taskStatus.notStarted', { ns: 'datasetDocuments' }),
+        icon: 'i-ri-play-circle-line',
+        className: 'bg-background-soft text-text-tertiary',
+      }
+    case 'interrupted':
+      return {
+        label: t('sensitiveDetection.taskStatus.interrupted', { ns: 'datasetDocuments' }),
+        icon: 'i-ri-stop-circle-fill',
+        className: 'bg-util-colors-red-red-50 text-util-colors-red-red-700',
+      }
+    case 'pending':
+    default:
+      return {
+        label: t('sensitiveDetection.taskStatus.pending', { ns: 'datasetDocuments' }),
+        icon: 'i-heroicons-clock-solid',
+        className: 'bg-util-colors-orange-orange-50 text-util-colors-orange-orange-700',
+      }
+  }
+}
+
+// 任务类型短标签 key
+const getTaskKindMeta = (kind: number) => {
+  switch (kind) {
+    case TASK_KIND_BATCH:
+      return { shortKey: 'detectionTasks.kind.batch' }
+    case TASK_KIND_OFFLINE_BATCH:
+      return { shortKey: 'detectionTasks.kind.offlineBatch' }
+    case TASK_KIND_MASKING:
+      return { shortKey: 'detectionTasks.kind.masking' }
+    case TASK_KIND_DOCUMENT:
+    default:
+      return { shortKey: 'detectionTasks.kind.document' }
+  }
+}
+
 const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   const { t } = useTranslation()
   const router = useRouter()
@@ -338,6 +436,23 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     catch {}
     return DEFAULT_TASK_LIST_WIDTH
   })
+
+  // 左栏展示形态：块/行，默认块展示并记忆用户选择
+  const [taskListView, setTaskListView] = useState<TaskListView>(() => {
+    try {
+      return localStorage.getItem(TASK_LIST_VIEW_KEY) === 'rows' ? 'rows' : 'cards'
+    }
+    catch {
+      return 'cards'
+    }
+  })
+  const handleTaskListViewChange = useCallback((view: TaskListView) => {
+    setTaskListView(view)
+    try {
+      localStorage.setItem(TASK_LIST_VIEW_KEY, view)
+    }
+    catch {}
+  }, [])
 
   const [isDragging, setIsDragging] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -996,6 +1111,51 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     )
   }
 
+  const taskKindOptions = [
+    { kind: TASK_KIND_ALL, label: t('detectionTasks.category.all', { ns: 'dataset' }) },
+    { kind: TASK_KIND_DOCUMENT, label: t('detectionTasks.category.document', { ns: 'dataset' }) },
+    // 暂时隐藏「文档上传检测（批量任务）」筛选项（备后用）。仅移除下拉框入口，
+    // 任务数据、接口与详情页均不受影响；恢复时取消下一行注释即可。
+    // { kind: TASK_KIND_BATCH, label: t('detectionTasks.category.batch', { ns: 'dataset' }) },
+    { kind: TASK_KIND_OFFLINE_BATCH, label: t('detectionTasks.category.offlineBatch', { ns: 'dataset' }) },
+    { kind: TASK_KIND_MASKING, label: t('detectionTasks.category.masking', { ns: 'dataset' }) },
+  ]
+  const selectedTaskKindLabel = taskKindOptions.find(option => option.kind === selectedTaskKind)?.label
+
+  const taskListPagination = taskListData && taskListData.total > 0
+    ? (
+        <div className="shrink-0 border-t border-divider-subtle py-2">
+          <PaginationRoot
+            className="justify-center"
+            page={currentPage}
+            totalPages={Math.ceil(taskListData.total / pageSize)}
+            onPageChange={page => setCurrentPage(page)}
+          >
+            <PaginationContent>
+              <PaginationNavigation>
+                <PaginationPrevious aria-label={t('pagination.previous', { ns: 'common' })} />
+                <PaginationPageJump
+                  aria-label={t('pagination.editPageNumber', { ns: 'common', page: currentPage, totalPages: Math.ceil(taskListData.total / pageSize) })}
+                  inputLabel={t('pagination.pageNumber', { ns: 'common' })}
+                />
+                <PaginationNext aria-label={t('pagination.next', { ns: 'common' })} />
+              </PaginationNavigation>
+              <PaginationPageSize
+                value={pageSize}
+                options={[10, 20, 50]}
+                onValueChange={(size) => {
+                  setPageSize(size)
+                  setCurrentPage(1)
+                }}
+                label={t('pagination.perPage', { ns: 'common' })}
+                aria-label={t('pagination.perPage', { ns: 'common' })}
+              />
+            </PaginationContent>
+          </PaginationRoot>
+        </div>
+      )
+    : null
+
   if (isListFetching && taskList.length === 0)
     return <Loading type="app" />
 
@@ -1014,54 +1174,84 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
             <h2 className="text-sm font-semibold text-text-primary">
               {t('detectionTasks.title', { ns: 'dataset' })}
             </h2>
-            {selectedTaskIds.size > 0 && (
-              <div className="flex items-center gap-1.5">
-                <Button
-                  variant="primary"
-                  size="small"
-                  onClick={() => setSelectedTaskIds(new Set())}
+            <div className="flex items-center gap-2">
+              {selectedTaskIds.size > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="primary"
+                    size="small"
+                    onClick={() => setSelectedTaskIds(new Set())}
+                  >
+                    {t('operation.cancel', { ns: 'common' })}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    onClick={handleBatchDelete}
+                    disabled={true}
+                  >
+                    {t('operation.delete', { ns: 'common' })}
+                    (
+                    {selectedTaskIds.size}
+                    )
+                  </Button>
+                </div>
+              )}
+              <div className="flex shrink-0 items-center gap-0.5 rounded-md bg-components-input-bg-normal p-0.5">
+                <button
+                  type="button"
+                  aria-label={t('detectionTasks.view.rows', { ns: 'dataset' })}
+                  aria-pressed={taskListView === 'rows'}
+                  title={t('detectionTasks.view.rows', { ns: 'dataset' })}
+                  className={cn(
+                    'flex size-6 cursor-pointer items-center justify-center rounded-[5px] text-text-tertiary transition-colors hover:text-text-secondary',
+                    taskListView === 'rows' && 'bg-components-panel-bg text-text-accent shadow-xs',
+                  )}
+                  onClick={() => handleTaskListViewChange('rows')}
                 >
-                  {t('operation.cancel', { ns: 'common' })}
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="small"
-                  onClick={handleBatchDelete}
-                  disabled={true}
+                  <span className="i-ri-list-unordered size-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('detectionTasks.view.cards', { ns: 'dataset' })}
+                  aria-pressed={taskListView === 'cards'}
+                  title={t('detectionTasks.view.cards', { ns: 'dataset' })}
+                  className={cn(
+                    'flex size-6 cursor-pointer items-center justify-center rounded-[5px] text-text-tertiary transition-colors hover:text-text-secondary',
+                    taskListView === 'cards' && 'bg-components-panel-bg text-text-accent shadow-xs',
+                  )}
+                  onClick={() => handleTaskListViewChange('cards')}
                 >
-                  {t('operation.delete', { ns: 'common' })}
-                  (
-                  {selectedTaskIds.size}
-                  )
-                </Button>
+                  <span className="i-ri-layout-grid-line size-4" aria-hidden="true" />
+                </button>
               </div>
-            )}
+            </div>
           </div>
-          {/* Unified filter bar: category radios, task name, date range.
+          {/* Unified filter bar: category select, task name, date range.
               Everything is applied only when clicking the search button. */}
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <RadioGroup
+            <Select
               value={String(selectedTaskKind)}
-              onValueChange={v => setSelectedTaskKind(Number(v))}
-              className="flex flex-wrap items-center gap-3"
+              onValueChange={(value) => {
+                if (value != null)
+                  setSelectedTaskKind(Number(value))
+              }}
             >
-              {[
-                { kind: TASK_KIND_ALL, label: t('detectionTasks.category.all', { ns: 'dataset' }) },
-                { kind: TASK_KIND_DOCUMENT, label: t('detectionTasks.category.document', { ns: 'dataset' }) },
-                { kind: TASK_KIND_BATCH, label: t('detectionTasks.category.batch', { ns: 'dataset' }) },
-                { kind: TASK_KIND_OFFLINE_BATCH, label: t('detectionTasks.category.offlineBatch', { ns: 'dataset' }) },
-                { kind: TASK_KIND_MASKING, label: t('detectionTasks.category.masking', { ns: 'dataset' }) },
-              ].map(node => (
-                <div
-                  key={node.kind}
-                  className="flex cursor-pointer items-center gap-1.5"
-                  onClick={() => setSelectedTaskKind(node.kind)}
-                >
-                  <Radio value={String(node.kind)} />
-                  <span className="system-sm-regular whitespace-nowrap text-text-secondary">{node.label}</span>
-                </div>
-              ))}
-            </RadioGroup>
+              <SelectTrigger
+                aria-label={t('detectionTasks.category.label', { ns: 'dataset' })}
+                className="w-[190px] shrink-0"
+              >
+                {selectedTaskKindLabel}
+              </SelectTrigger>
+              <SelectContent popupClassName="w-[230px]">
+                {taskKindOptions.map(option => (
+                  <SelectItem key={option.kind} value={String(option.kind)}>
+                    <SelectItemText>{option.label}</SelectItemText>
+                    <SelectItemIndicator />
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <div className="h-3.5 w-px bg-divider-regular" />
             <div className="relative w-[160px]">
               <span className="pointer-events-none absolute top-1/2 left-2.5 i-ri-search-line size-4 -translate-y-1/2 text-text-tertiary" aria-hidden="true" />
@@ -1119,210 +1309,346 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                   {t('sensitiveDetection.noTasks', { ns: 'datasetDocuments' })}
                 </div>
               )
-            : (
-                <>
-                  <div
-                    className={`dt-scroll min-h-0 flex-1 overflow-auto ${taskListHover ? 'dt-scroll-hover' : ''}`}
-                    onMouseEnter={() => setTaskListHover(true)}
-                    onMouseLeave={() => setTaskListHover(false)}
-                  >
-                    <table className="w-full min-w-[1056px] border-collapse border-0 text-sm">
-                      <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
-                        <tr>
-                          <td className="w-6 px-2">
-                            <div className="flex items-center" onClick={e => e.stopPropagation()}>
-                              <Checkbox
-                                className="mr-2 shrink-0"
-                                checked={allNonRunningSelected}
-                                onCheckedChange={checked => handleToggleSelectAll(!!checked)}
-                                aria-label={t('operation.selectAll', { ns: 'common' })}
-                              />
-                            </div>
-                          </td>
-                          <td className="w-8 whitespace-nowrap">#</td>
-                          <td className="whitespace-nowrap">
-                            {t('sensitiveDetection.columnTaskName', { ns: 'datasetDocuments' })}
-                          </td>
-                          <td className="w-24 whitespace-nowrap">
-                            {t('sensitiveDetection.columnStatus', { ns: 'datasetDocuments' })}
-                          </td>
-                          <td className="w-14 whitespace-nowrap">
-                            {t('sensitiveDetection.columnProgress', { ns: 'datasetDocuments' })}
-                          </td>
-                          <td className="w-12 whitespace-nowrap">
-                            {t('sensitiveDetection.columnMode', { ns: 'datasetDocuments' })}
-                          </td>
-                          <td className="w-16 whitespace-nowrap">{t('detectionTasks.col.tokens', { ns: 'dataset' })}</td>
-                          <td className="w-20 whitespace-nowrap">{t('detectionTasks.col.startedAt', { ns: 'dataset' })}</td>
-                          <td className="w-20 whitespace-nowrap">{t('detectionTasks.col.completedAt', { ns: 'dataset' })}</td>
-                          {/* 耗时(秒) 单行约 62px，w-16(64px) 放不下会折行，加宽到 w-20 并禁折行 */}
-                          <td className="w-20 whitespace-nowrap">{t('detectionTasks.col.durationSec', { ns: 'dataset' })}</td>
-                          <td className={`${rateColClass} whitespace-nowrap`}>{t('detectionTasks.col.rate', { ns: 'dataset' })}</td>
-                          <td className="w-16 whitespace-nowrap">{t('detectionTasks.col.prompt', { ns: 'dataset' })}</td>
-                        </tr>
-                      </thead>
-                      <tbody className="text-text-secondary">
+            : taskListView === 'cards'
+              ? (
+                  <>
+                    <div className="flex h-8 shrink-0 items-center gap-2 border-b border-divider-subtle text-xs text-text-tertiary">
+                      <div className="flex items-center gap-2">
+                        <Checkbox
+                          checked={allNonRunningSelected}
+                          onCheckedChange={checked => handleToggleSelectAll(!!checked)}
+                          aria-label={t('operation.selectAll', { ns: 'common' })}
+                        />
+                        <span>{t('operation.selectAll', { ns: 'common' })}</span>
+                      </div>
+                      {selectedTaskIds.size > 0 && (
+                        <span className="ml-auto text-text-secondary">
+                          {t('detectionTasks.card.selected', { ns: 'dataset', selected: selectedTaskIds.size })}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className={`dt-scroll min-h-0 flex-1 overflow-auto py-2 ${taskListHover ? 'dt-scroll-hover' : ''}`}
+                      onMouseEnter={() => setTaskListHover(true)}
+                      onMouseLeave={() => setTaskListHover(false)}
+                    >
+                      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(230px,100%),1fr))] gap-2.5">
                         {taskList.map((task, index) => {
                           const isChecked = selectedTaskIds.has(task.id)
                           const isRunning = task.status === 'running'
-                          const startedAt = task.started_at ? new Date(task.started_at) : null
-                          const completedAt = task.completed_at ? new Date(task.completed_at) : null
-                          const processingStartedAt = task.processing_started_at ? new Date(task.processing_started_at) : null
-                          const elapsedSec = startedAt && completedAt
-                            ? Math.max(0, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000))
-                            : startedAt && task.status === 'running'
-                              ? Math.max(0, Math.round((Date.now() - startedAt.getTime()) / 1000))
-                              : null
-                          // 左栏任务列表：生成速率列（completion_tokens / sum per-call latency)
-                          // 文档禁传检测（kind=3）与脱敏一样不采集 token/延迟，速率列留 "-"
-                          let taskRateText: string = '-'
-                          const isRaner = String(task.mode) === '1'
-                          if (task.kind === TASK_KIND_OFFLINE_BATCH) {
-                            taskRateText = '-'
-                          }
-                          else if (task.kind !== TASK_KIND_MASKING && isRaner) {
-                            taskRateText = t('detectionTasks.rate.na.raner', { ns: 'dataset' })
-                          }
-                          else if (task.kind !== TASK_KIND_MASKING && task.status === 'running') {
-                            // 左表不轮询，无瞬时速度；RUNNING 即在执行检测全流程（上传/解析/检测）
-                            taskRateText = t('detectionTasks.rate.running', { ns: 'dataset' })
-                          }
-                          else if (task.total_completion_tokens != null && task.total_llm_latency != null && task.total_llm_latency > 0) {
-                            taskRateText = Math.round(task.total_completion_tokens / task.total_llm_latency).toLocaleString()
-                          }
-                          else if (task.total_tokens > 0 && processingStartedAt && completedAt) {
-                            // 历史数据缺生成速率聚合，降级用旧口径（加 '*' 标记）
-                            const e = Math.max(1, Math.round((completedAt.getTime() - processingStartedAt.getTime()) / 1000))
-                            taskRateText = `${Math.round(task.total_tokens / e).toLocaleString()}*`
-                          }
-                          else if (task.total_tokens > 0 && startedAt && completedAt) {
-                            // 历史数据缺 processing_started_at + 生成速率聚合，双重降级
-                            const e = Math.max(1, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000))
-                            taskRateText = `${Math.round(task.total_tokens / e).toLocaleString()}*`
-                          }
+                          const isSelected = selectedTaskId === task.id
+                          const kindMeta = getTaskKindMeta(task.kind)
+                          const statusMeta = getTaskStatusMeta(task.status, task.kind, t)
+                          const elapsedSec = getTaskElapsedSec(task)
+                          const durationText = elapsedSec == null
+                            ? '—'
+                            : elapsedSec < 60
+                              ? `${elapsedSec}s`
+                              : `${Math.floor(elapsedSec / 60)}m${elapsedSec % 60 ? `${elapsedSec % 60}s` : ''}`
+                          const tokensText = task.total_tokens > 0 ? task.total_tokens.toLocaleString() : '—'
+                          const rateText = getTaskRateText(task, t)
+                          const startTimeText = task.started_at
+                            ? dayjs(task.started_at).format('MM/DD HH:mm')
+                            : task.status === 'pending'
+                              ? t('detectionTasks.card.waiting', { ns: 'dataset' })
+                              : t('detectionTasks.card.notStarted', { ns: 'dataset' })
+                          const endTimeText = task.completed_at
+                            ? dayjs(task.completed_at).format('MM/DD HH:mm')
+                            : '—'
+                          const percent = task.total_files
+                            ? Math.round((task.completed_files / task.total_files) * 100)
+                            : 0
                           return (
-                            <tr
+                            <div
                               key={task.id}
                               onClick={() => selectTask(task)}
-                              className={`cursor-pointer border-b border-divider-subtle ${
-                                selectedTaskId === task.id
-                                  ? 'bg-state-base-hover'
-                                  : 'hover:bg-background-default-hover'
-                              }`}
+                              className={cn(
+                                'group relative flex cursor-pointer flex-col gap-1.5 rounded-xl border bg-components-panel-bg px-2 py-2 shadow-xs transition-[border-color,box-shadow] hover:shadow-sm',
+                                isSelected
+                                  ? 'border-util-colors-blue-brand-blue-brand-500 bg-util-colors-blue-brand-blue-brand-50'
+                                  : 'border-divider-solid hover:border-divider-solid-alt',
+                              )}
                             >
-                              <td className="w-6 px-2 py-1.5">
-                                <div className="flex items-center" onClick={e => e.stopPropagation()}>
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="w-4 shrink-0 text-center text-[10px] text-text-quaternary tabular-nums">{index + 1}</span>
+                                <div className="flex shrink-0" onClick={e => e.stopPropagation()}>
                                   <Checkbox
-                                    className="mr-2 shrink-0"
+                                    className="size-3.5"
                                     checked={isChecked}
                                     disabled={isRunning}
                                     onCheckedChange={checked => handleToggleTaskSelection(task.id, !!checked)}
-                                    aria-label={t('operation.select', { ns: 'common' })}
+                                    aria-label={t('detectionTasks.card.select', { ns: 'dataset' })}
                                   />
                                 </div>
-                              </td>
-                              <td className="w-8 px-3 py-1.5 text-xs text-text-tertiary">{index + 1}</td>
-                              <td className="px-3 py-1.5">
-                                <div className="truncate text-text-primary" title={task.name}>
-                                  {task.name}
-                                </div>
-                                {task.current_file_name && task.status === 'running' && (
-                                  <div className="truncate text-[10px] text-text-accent">
-                                    {task.current_file_name}
-                                  </div>
+                                <span className="shrink-0 text-[11px] font-medium whitespace-nowrap text-text-primary">
+                                  {t(kindMeta.shortKey, { ns: 'dataset', defaultValue: kindMeta.shortKey })}
+                                </span>
+                                {task.has_prompt && (
+                                  <span
+                                    className="flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-text-accent transition-colors hover:bg-state-base-hover"
+                                    title={t('detectionTasks.col.prompt', { ns: 'dataset' })}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      handleViewPrompt(task)
+                                    }}
+                                  >
+                                    <span className="i-ri-chat-1-line size-3.5" aria-hidden="true" />
+                                  </span>
                                 )}
-                              </td>
-                              <td className="w-24 px-3 py-1.5">
-                                {statusBadge(task.status, task.kind)}
-                              </td>
-                              <td className="w-14 px-3 py-1.5 text-xs text-text-tertiary">
-                                {task.completed_files}
-                                /
-                                {task.total_files}
-                              </td>
-                              <td className="w-12 px-3 py-1.5 text-xs text-text-tertiary">
-                                {getModeLabel(task.mode, t)}
-                              </td>
-                              <td className="w-16 px-3 py-1.5 text-xs text-text-tertiary">
-                                {task.total_tokens > 0
-                                  ? task.total_tokens.toLocaleString()
-                                  : '-'}
-                              </td>
-                              <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
-                                {startedAt
-                                  ? startedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
-                                  : '-'}
-                              </td>
-                              <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
-                                {completedAt
-                                  ? completedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
-                                  : task.status === 'running'
-                                    ? t('detectionTasks.rate.running', { ns: 'dataset' })
-                                    : '-'}
-                              </td>
-                              <td className="w-16 px-3 py-1.5 text-xs text-text-tertiary">
-                                {elapsedSec != null
-                                  ? elapsedSec.toLocaleString()
-                                  : '-'}
-                              </td>
-                              <td className={`${rateColClass} px-3 py-1.5 text-xs text-text-secondary`}>
-                                {taskRateText}
-                              </td>
-                              <td className="w-16 px-3 py-1.5 text-xs">
-                                {task.has_prompt
-                                  ? (
-                                      <span
-                                        className="cursor-pointer text-text-accent hover:underline"
-                                        title={t('detectionTasks.col.prompt', { ns: 'dataset' })}
-                                        onClick={(e) => {
-                                          e.stopPropagation()
-                                          handleViewPrompt(task)
-                                        }}
-                                      >
-                                        {t('detectionTasks.col.prompt', { ns: 'dataset' })}
-                                      </span>
-                                    )
-                                  : <span className="text-text-tertiary">-</span>}
-                              </td>
-                            </tr>
+                                <span className={cn('ml-auto inline-flex h-[18px] shrink-0 items-center gap-0.5 rounded-full px-1 text-[10px] font-medium whitespace-nowrap', statusMeta.className)}>
+                                  <span className={cn(statusMeta.icon, 'size-2.5')} aria-hidden="true" />
+                                  {statusMeta.label}
+                                </span>
+                              </div>
+                              <h3 className="truncate text-xs leading-4 font-normal text-text-primary" title={task.name}>
+                                {task.name}
+                              </h3>
+                              <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px] whitespace-nowrap text-text-tertiary">
+                                <span className="truncate">{getModeLabel(task.mode, t)}</span>
+                                <span className="ml-auto shrink-0 tabular-nums">
+                                  {startTimeText}
+                                  {' ~ '}
+                                  {endTimeText}
+                                </span>
+                              </div>
+                              {isRunning && task.current_file_name && (
+                                <div className="flex flex-col gap-1.5 rounded-lg bg-util-colors-blue-brand-blue-brand-50 px-2.5 py-1.5">
+                                  <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
+                                    <span className="i-ri-loader-2-line size-3 shrink-0 animate-spin text-text-accent" aria-hidden="true" />
+                                    <span className="min-w-0 flex-1 truncate text-text-secondary" title={task.current_file_name}>
+                                      {task.current_file_name}
+                                    </span>
+                                    <span className="shrink-0 font-semibold text-text-accent tabular-nums">
+                                      {percent}
+                                      %
+                                    </span>
+                                  </div>
+                                  <div className="h-[3px] overflow-hidden rounded-full bg-util-colors-blue-brand-blue-brand-100">
+                                    <div
+                                      className="h-full rounded-full bg-util-colors-blue-brand-blue-brand-500 transition-[width] duration-300"
+                                      style={{ width: `${percent}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                              {task.status === 'failed' && task.failed_files > 0 && (
+                                <div className="flex items-center gap-1.5 rounded-md bg-util-colors-red-red-50 px-2.5 py-1.5 text-[11px] text-util-colors-red-red-700">
+                                  <span className="i-ri-close-circle-line size-3 shrink-0" aria-hidden="true" />
+                                  <span className="truncate">{t('detectionTasks.card.failedFiles', { ns: 'dataset', failed: task.failed_files })}</span>
+                                </div>
+                              )}
+                              {task.status === 'interrupted' && (
+                                <div className="flex items-center gap-1.5 rounded-md bg-util-colors-red-red-50 px-2.5 py-1.5 text-[11px] text-util-colors-red-red-700">
+                                  <span className="i-ri-stop-circle-line size-3 shrink-0" aria-hidden="true" />
+                                  <span className="truncate">
+                                    {t('detectionTasks.card.interrupted', { ns: 'dataset', completed: task.completed_files, total: task.total_files })}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="mt-auto grid grid-cols-4 gap-1 border-t border-dashed border-divider-subtle pt-1.5">
+                                <div className="flex min-w-0 flex-col">
+                                  <span className="text-[10px] leading-[13px] text-text-quaternary">{t('detectionTasks.card.files', { ns: 'dataset' })}</span>
+                                  <span className={cn('truncate text-[11px] leading-[14px] font-normal tabular-nums', task.failed_files > 0 ? 'text-util-colors-red-red-700' : 'text-text-secondary')}>
+                                    {task.completed_files}
+                                    /
+                                    {task.total_files}
+                                  </span>
+                                </div>
+                                <div className="flex min-w-0 flex-col">
+                                  <span className="text-[10px] leading-[13px] text-text-quaternary">{t('detectionTasks.card.tokens', { ns: 'dataset' })}</span>
+                                  <span className="truncate text-[11px] leading-[14px] font-normal text-text-secondary tabular-nums">{tokensText}</span>
+                                </div>
+                                <div className="flex min-w-0 flex-col">
+                                  <span className="text-[10px] leading-[13px] text-text-quaternary">{t('detectionTasks.card.duration', { ns: 'dataset' })}</span>
+                                  <span className="truncate text-[11px] leading-[14px] font-normal text-text-secondary tabular-nums">{durationText}</span>
+                                </div>
+                                <div className="flex min-w-0 flex-col">
+                                  <span className="text-[10px] leading-[13px] text-text-quaternary">{t('detectionTasks.card.rate', { ns: 'dataset' })}</span>
+                                  <span className={cn('truncate text-[11px] leading-[14px] font-normal tabular-nums', isRunning ? 'text-text-accent' : 'text-text-secondary')}>{rateText}</span>
+                                </div>
+                              </div>
+                            </div>
                           )
                         })}
-                      </tbody>
-                    </table>
-                  </div>
-                  {taskListData && taskListData.total > 0 && (
-                    <div className="shrink-0 border-t border-divider-subtle py-2">
-                      <PaginationRoot
-                        className="justify-center"
-                        page={currentPage}
-                        totalPages={Math.ceil(taskListData.total / pageSize)}
-                        onPageChange={page => setCurrentPage(page)}
-                      >
-                        <PaginationContent>
-                          <PaginationNavigation>
-                            <PaginationPrevious aria-label={t('pagination.previous', { ns: 'common' })} />
-                            <PaginationPageJump
-                              aria-label={t('pagination.editPageNumber', { ns: 'common', page: currentPage, totalPages: Math.ceil(taskListData.total / pageSize) })}
-                              inputLabel={t('pagination.pageNumber', { ns: 'common' })}
-                            />
-                            <PaginationNext aria-label={t('pagination.next', { ns: 'common' })} />
-                          </PaginationNavigation>
-                          <PaginationPageSize
-                            value={pageSize}
-                            options={[10, 20, 50]}
-                            onValueChange={(size) => {
-                              setPageSize(size)
-                              setCurrentPage(1)
-                            }}
-                            label={t('pagination.perPage', { ns: 'common' })}
-                            aria-label={t('pagination.perPage', { ns: 'common' })}
-                          />
-                        </PaginationContent>
-                      </PaginationRoot>
+                      </div>
                     </div>
-                  )}
-                </>
-              )}
+                    {taskListPagination}
+                  </>
+                )
+              : (
+                  <>
+                    <div
+                      className={`dt-scroll min-h-0 flex-1 overflow-auto ${taskListHover ? 'dt-scroll-hover' : ''}`}
+                      onMouseEnter={() => setTaskListHover(true)}
+                      onMouseLeave={() => setTaskListHover(false)}
+                    >
+                      <table className="w-full min-w-[1056px] border-collapse border-0 text-sm">
+                        <thead className="h-8 border-b border-divider-subtle text-xs/8 font-medium text-text-tertiary uppercase">
+                          <tr>
+                            <td className="w-6 px-2">
+                              <div className="flex items-center" onClick={e => e.stopPropagation()}>
+                                <Checkbox
+                                  className="mr-2 shrink-0"
+                                  checked={allNonRunningSelected}
+                                  onCheckedChange={checked => handleToggleSelectAll(!!checked)}
+                                  aria-label={t('operation.selectAll', { ns: 'common' })}
+                                />
+                              </div>
+                            </td>
+                            <td className="w-8 whitespace-nowrap">#</td>
+                            <td className="whitespace-nowrap">
+                              {t('sensitiveDetection.columnTaskName', { ns: 'datasetDocuments' })}
+                            </td>
+                            <td className="w-24 whitespace-nowrap">
+                              {t('sensitiveDetection.columnStatus', { ns: 'datasetDocuments' })}
+                            </td>
+                            <td className="w-14 whitespace-nowrap">
+                              {t('sensitiveDetection.columnProgress', { ns: 'datasetDocuments' })}
+                            </td>
+                            <td className="w-12 whitespace-nowrap">
+                              {t('sensitiveDetection.columnMode', { ns: 'datasetDocuments' })}
+                            </td>
+                            <td className="w-16 whitespace-nowrap">{t('detectionTasks.col.tokens', { ns: 'dataset' })}</td>
+                            <td className="w-20 whitespace-nowrap">{t('detectionTasks.col.startedAt', { ns: 'dataset' })}</td>
+                            <td className="w-20 whitespace-nowrap">{t('detectionTasks.col.completedAt', { ns: 'dataset' })}</td>
+                            {/* 耗时(秒) 单行约 62px，w-16(64px) 放不下会折行，加宽到 w-20 并禁折行 */}
+                            <td className="w-20 whitespace-nowrap">{t('detectionTasks.col.durationSec', { ns: 'dataset' })}</td>
+                            <td className={`${rateColClass} whitespace-nowrap`}>{t('detectionTasks.col.rate', { ns: 'dataset' })}</td>
+                            <td className="w-16 whitespace-nowrap">{t('detectionTasks.col.prompt', { ns: 'dataset' })}</td>
+                          </tr>
+                        </thead>
+                        <tbody className="text-text-secondary">
+                          {taskList.map((task, index) => {
+                            const isChecked = selectedTaskIds.has(task.id)
+                            const isRunning = task.status === 'running'
+                            const startedAt = task.started_at ? new Date(task.started_at) : null
+                            const completedAt = task.completed_at ? new Date(task.completed_at) : null
+                            const processingStartedAt = task.processing_started_at ? new Date(task.processing_started_at) : null
+                            const elapsedSec = startedAt && completedAt
+                              ? Math.max(0, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000))
+                              : startedAt && task.status === 'running'
+                                ? Math.max(0, Math.round((Date.now() - startedAt.getTime()) / 1000))
+                                : null
+                            // 左栏任务列表：生成速率列（completion_tokens / sum per-call latency)
+                            // 文档禁传检测（kind=3）与脱敏一样不采集 token/延迟，速率列留 "-"
+                            let taskRateText: string = '-'
+                            const isRaner = String(task.mode) === '1'
+                            if (task.kind === TASK_KIND_OFFLINE_BATCH) {
+                              taskRateText = '-'
+                            }
+                            else if (task.kind !== TASK_KIND_MASKING && isRaner) {
+                              taskRateText = t('detectionTasks.rate.na.raner', { ns: 'dataset' })
+                            }
+                            else if (task.kind !== TASK_KIND_MASKING && task.status === 'running') {
+                            // 左表不轮询，无瞬时速度；RUNNING 即在执行检测全流程（上传/解析/检测）
+                              taskRateText = t('detectionTasks.rate.running', { ns: 'dataset' })
+                            }
+                            else if (task.total_completion_tokens != null && task.total_llm_latency != null && task.total_llm_latency > 0) {
+                              taskRateText = Math.round(task.total_completion_tokens / task.total_llm_latency).toLocaleString()
+                            }
+                            else if (task.total_tokens > 0 && processingStartedAt && completedAt) {
+                            // 历史数据缺生成速率聚合，降级用旧口径（加 '*' 标记）
+                              const e = Math.max(1, Math.round((completedAt.getTime() - processingStartedAt.getTime()) / 1000))
+                              taskRateText = `${Math.round(task.total_tokens / e).toLocaleString()}*`
+                            }
+                            else if (task.total_tokens > 0 && startedAt && completedAt) {
+                            // 历史数据缺 processing_started_at + 生成速率聚合，双重降级
+                              const e = Math.max(1, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000))
+                              taskRateText = `${Math.round(task.total_tokens / e).toLocaleString()}*`
+                            }
+                            return (
+                              <tr
+                                key={task.id}
+                                onClick={() => selectTask(task)}
+                                className={`cursor-pointer border-b border-divider-subtle ${
+                                  selectedTaskId === task.id
+                                    ? 'bg-state-base-hover'
+                                    : 'hover:bg-background-default-hover'
+                                }`}
+                              >
+                                <td className="w-6 px-2 py-1.5">
+                                  <div className="flex items-center" onClick={e => e.stopPropagation()}>
+                                    <Checkbox
+                                      className="mr-2 shrink-0"
+                                      checked={isChecked}
+                                      disabled={isRunning}
+                                      onCheckedChange={checked => handleToggleTaskSelection(task.id, !!checked)}
+                                      aria-label={t('operation.select', { ns: 'common' })}
+                                    />
+                                  </div>
+                                </td>
+                                <td className="w-8 px-3 py-1.5 text-xs text-text-tertiary">{index + 1}</td>
+                                <td className="px-3 py-1.5">
+                                  <div className="truncate text-text-primary" title={task.name}>
+                                    {task.name}
+                                  </div>
+                                  {task.current_file_name && task.status === 'running' && (
+                                    <div className="truncate text-[10px] text-text-accent">
+                                      {task.current_file_name}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="w-24 px-3 py-1.5">
+                                  {statusBadge(task.status, task.kind)}
+                                </td>
+                                <td className="w-14 px-3 py-1.5 text-xs text-text-tertiary">
+                                  {task.completed_files}
+                                  /
+                                  {task.total_files}
+                                </td>
+                                <td className="w-12 px-3 py-1.5 text-xs text-text-tertiary">
+                                  {getModeLabel(task.mode, t)}
+                                </td>
+                                <td className="w-16 px-3 py-1.5 text-xs text-text-tertiary">
+                                  {task.total_tokens > 0
+                                    ? task.total_tokens.toLocaleString()
+                                    : '-'}
+                                </td>
+                                <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
+                                  {startedAt
+                                    ? startedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                                    : '-'}
+                                </td>
+                                <td className="w-20 px-3 py-1.5 text-xs text-text-tertiary">
+                                  {completedAt
+                                    ? completedAt.toLocaleString('zh-CN', { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                                    : task.status === 'running'
+                                      ? t('detectionTasks.rate.running', { ns: 'dataset' })
+                                      : '-'}
+                                </td>
+                                <td className="w-16 px-3 py-1.5 text-xs text-text-tertiary">
+                                  {elapsedSec != null
+                                    ? elapsedSec.toLocaleString()
+                                    : '-'}
+                                </td>
+                                <td className={`${rateColClass} px-3 py-1.5 text-xs text-text-secondary`}>
+                                  {taskRateText}
+                                </td>
+                                <td className="w-16 px-3 py-1.5 text-xs">
+                                  {task.has_prompt
+                                    ? (
+                                        <span
+                                          className="cursor-pointer text-text-accent hover:underline"
+                                          title={t('detectionTasks.col.prompt', { ns: 'dataset' })}
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            handleViewPrompt(task)
+                                          }}
+                                        >
+                                          {t('detectionTasks.col.prompt', { ns: 'dataset' })}
+                                        </span>
+                                      )
+                                    : <span className="text-text-tertiary">-</span>}
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    {taskListPagination}
+                  </>
+                )}
         </div>
       </div>
 
@@ -1409,7 +1735,8 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                     {taskDetail.status === 'running' || (taskDetail.kind === TASK_KIND_MASKING && taskDetail.status === 'pending')
                       ? (
                           <Button
-                            variant="secondary"
+                            variant="primary"
+                            tone="destructive"
                             size="small"
                             onClick={handleStopTask}
                           >

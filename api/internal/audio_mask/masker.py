@@ -1,4 +1,4 @@
-"""Mask audio files for the doc-masking pipeline (FunASR SenseVoiceSmall).
+﻿"""Mask audio files for the doc-masking pipeline (FunASR SenseVoiceSmall).
 
 The audio masker is the speech sibling of the TXT masker
 (:mod:`internal.txt_mask.masker`): instead of reading characters it
@@ -51,6 +51,7 @@ and persisted on the task-file row's ``transcript_segments`` column so the
 preview page can render the sentence list and drive playback highlight.
 """
 
+import io
 import json
 import logging
 import math
@@ -814,48 +815,53 @@ class AudioMaskedOutput:
 
 
 def mask_audio_file(
-    file_path: str,
+    file_path: str | bytes | io.IOBase,
     tenant_id: str,
     mode: str,
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
     stage_cb: Callable[[str, int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
+    file_ext: str | None = None,
 ) -> tuple[AudioMaskedOutput, dict]:
     """Mask one audio file in memory and return its output object + stats.
 
+    Accepts a disk path, raw ``bytes``, or any ``IO[bytes]``.  When bytes
+    are passed the caller must additionally supply ``file_ext`` (lowercase,
+    no leading dot, e.g. ``"wav"``).  The decoder stage still materialises
+    the bytes into a temp file because ``ffmpeg`` only opens disk paths.
+
     Never modifies ``file_path`` and never writes the masked copy — the
     worker calls ``AudioMaskedOutput.save(output_path)``.
-
-    Progress unit = one VAD segment during the ASR phase — the same
-    ``progress_cb(processed, total)`` convention as the other maskers
-    (the detection phase that follows is fast relative to transcription
-    and not separately reported).
-
-    ``stage_cb`` is an additive, audio-only callback that additionally
-    reports the current pipeline stage as ``(stage, processed, total)``:
-    ``decode`` (1/1), ``vad`` (1/1), ``asr`` (done/seg_total),
-    ``detect`` (done/batch_total) and ``mask`` (1/1). It lets the batch
-    panel label its second progress bar with the running stage; it is
-    optional so ``video_mask`` (which reuses this function) is unaffected.
-
-    Raises :class:`MaskingInterruptedError` before each segment ASR /
-    detection batch when ``should_stop_cb`` reports a stop; raises
-    :class:`ValueError` (switch off / model dirs missing — checked up
-    front) and :class:`MaskingDetectionError` (ffmpeg missing, decode /
-    encode failure) for the worker to mark the file FAILED. Detection
-    failures propagate unchanged (never a zero-entity fake success).
-
-    Returns ``(AudioMaskedOutput, stats_dict)`` with the shared stats keys
-    plus ``transcript_segments``: ``[{index, start_ms, end_ms, text}]``.
     """
+    import io as _io
+    # ---- 归一化输入 ------------------------------------------------------
+    _tmp_input_to_cleanup: str | None = None
+    if isinstance(file_path, bytes):
+        _bytes = file_path
+    elif isinstance(file_path, _io.IOBase):
+        _bytes = file_path.read()
+    else:
+        _bytes = None
+
+    if file_ext is None and isinstance(file_path, str):
+        file_ext = os.path.splitext(file_path)[1].lower().lstrip(".")
+
+    # ffmpeg 必须磁盘路径 — bytes 输入先临时落盘
+    _tmp_prep_dir: str | None = None
+    if _bytes is not None:
+        _tmp_prep_dir = tempfile.mkdtemp(prefix="dify_mask_audio_prep_")
+        _tmp_input_to_cleanup = os.path.join(_tmp_prep_dir, f"input.{file_ext or 'wav'}")
+        pathlib.Path(_tmp_input_to_cleanup).write_bytes(_bytes)
+        file_path = _tmp_input_to_cleanup
+
     import numpy as np
 
-    _ensure_audio_models_available()
-
-    source_ext = os.path.splitext(file_path)[1].lower().lstrip(".")
+    source_ext = file_ext or os.path.splitext(file_path)[1].lower().lstrip(".")
     if source_ext not in AUDIO_EXTENSIONS:
         raise ValueError(f"不支持的音频格式：{source_ext}")
+
+    _ensure_audio_models_available()
 
     opts = load_audio_asr_opts()
     mask_mode = load_audio_mask_mode()
@@ -1037,7 +1043,7 @@ def mask_audio_file(
 
     logger.info(
         "Masked audio in memory %s (segments=%d, text_entities=%d, silence_mode=%s, mask_sound=%s, beep_amp=%.2f)",
-        file_path,
+        file_path if isinstance(file_path, str) else "bytes-input",
         seg_total,
         len(text_details),
         mask_mode,
@@ -1053,4 +1059,7 @@ def mask_audio_file(
         "image_entities": [],
         "transcript_segments": transcript_segments,
     }
+    if _tmp_prep_dir is not None:
+        shutil.rmtree(_tmp_prep_dir, ignore_errors=True)
+
     return AudioMaskedOutput(masked_samples, sr, source_ext, tmp_dir), stats

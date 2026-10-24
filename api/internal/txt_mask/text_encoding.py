@@ -102,8 +102,11 @@ def _detect_without_bom(raw: bytes) -> tuple[str, str]:
     return raw.decode("latin-1"), "latin-1"
 
 
-def read_text_file(path: str) -> tuple[str, str]:
+def read_text_file(src: str | bytes) -> tuple[str, str]:
     """Read a .txt file and return ``(text, writeback_codec)``.
+
+    Accepts either a disk path or raw bytes so callers can feed us
+    ``storage.load_once()`` output without a disk round-trip.
 
     BOM sniffing takes priority over statistical detection so endianness
     is unambiguous:
@@ -111,7 +114,7 @@ def read_text_file(path: str) -> tuple[str, str]:
       * FF FE / FE FF       → ``utf-16-le`` / ``utf-16-be`` (BOM re-emitted)
       * otherwise           → strict utf-8 → detector → gb18030 → latin-1
     """
-    raw = pathlib.Path(path).read_bytes()
+    raw = src if isinstance(src, bytes) else pathlib.Path(src).read_bytes()
 
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw.decode("utf-8-sig"), "utf-8-sig"

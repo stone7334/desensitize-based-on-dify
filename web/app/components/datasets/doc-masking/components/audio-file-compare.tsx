@@ -18,6 +18,8 @@ import MaskingEntitySidebar from './masking-entity-sidebar'
 type AudioFileCompareProps = {
   datasetId: string
   filePath: string
+  /** 指定预览的脱敏版本（task_file id）；缺省展示最新版本。 */
+  taskFileId?: string | null
   onBack: () => void
   /**
    * ``'audio'`` (default) renders an <audio> player; ``'video'`` renders a
@@ -291,7 +293,7 @@ const ConnectionOverlay: FC<{
  * played from blob URLs — the endpoint streams the file as-is with its real
  * MIME type (no server-side conversion, unlike doc/pptx/tiff previews).
  */
-const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBack, mediaKind = 'audio' }) => {
+const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, taskFileId: requestedTaskFileId = null, onBack, mediaKind = 'audio' }) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
   const [loadingMasked, setLoadingMasked] = useState(true)
@@ -324,7 +326,7 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
   // Same masked-output lookup as the other compare views.
   useEffect(() => {
     let cancelled = false
-    getMaskedFileByOriginalPath(datasetId, filePath)
+    getMaskedFileByOriginalPath(datasetId, filePath, requestedTaskFileId)
       .then((res) => {
         if (cancelled)
           return
@@ -345,7 +347,7 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, onBa
     return () => {
       cancelled = true
     }
-  }, [datasetId, filePath])
+  }, [datasetId, filePath, requestedTaskFileId])
 
   const { data: entitiesData, isLoading: entitiesLoading } = useQuery({
     queryKey: ['doc-masking-file-entities', datasetId, taskFileId],
