@@ -1403,6 +1403,7 @@ def mask_pptx_file(
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
+    file_ext: str | None = None,
 ) -> tuple[Presentation, dict]:
     """Mask one pptx file **in memory**. Does NOT write to disk — the caller
     saves ``prs.save(output_path)`` after DB bookkeeping, keeping file write

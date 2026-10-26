@@ -544,6 +544,7 @@ def mask_html_file(
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
+    file_ext: str | None = None,
 ) -> tuple[HtmlMaskedOutput, dict]:
     """Mask one ``.html`` / ``.htm`` file in memory and return output + stats.
 

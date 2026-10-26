@@ -165,9 +165,9 @@ const adaptMaskingTask = (m: DocMaskingTask): DetectionTask => ({
   current_file_indexing_status: null,
   current_file_completed_segments: 0,
   current_file_total_segments: 0,
-  total_tokens: 0,
-  total_completion_tokens: null,
-  total_llm_latency: null,
+  total_tokens: m.total_tokens ?? 0,
+  total_completion_tokens: m.total_completion_tokens ?? null,
+  total_llm_latency: m.total_llm_latency ?? null,
   started_at: m.started_at,
   completed_at: m.completed_at,
   processing_started_at: m.processing_started_at,
@@ -184,6 +184,8 @@ const adaptMaskingTask = (m: DocMaskingTask): DetectionTask => ({
 // Masking file statuses differ from detection file statuses; map them onto
 // the nearest detection badge: masked → completed (green), masking →
 // indexing (spinning "processing"). pending/failed already match.
+// Masking collects the same token/latency totals as detection (except 字数,
+// which its pipeline does not track), so those fields pass straight through.
 const adaptMaskingFile = (f: DocMaskingTaskFile): DetectionTaskFile => ({
   id: f.id,
   task_id: f.task_id,
@@ -200,10 +202,10 @@ const adaptMaskingFile = (f: DocMaskingTaskFile): DetectionTaskFile => ({
   error_message: f.error_message,
   uploaded_at: null,
   detected_at: f.masked_at,
-  total_tokens: 0,
-  completion_tokens: null,
-  llm_latency: null,
-  generation_rate: null,
+  total_tokens: f.total_tokens,
+  completion_tokens: f.completion_tokens,
+  llm_latency: f.llm_latency,
+  generation_rate: f.generation_rate,
   started_at: f.started_at,
   completed_at: f.completed_at,
   created_at: f.created_at,
@@ -236,6 +238,10 @@ const TASK_LIST_VIEW_KEY = 'detection-tasks-list-view'
 type TaskListView = 'rows' | 'cards'
 const FILE_LIST_VIEW_KEY = 'detection-task-files-view'
 type FileListView = 'rows' | 'cards'
+// 任务分类下拉框的记忆 key 与可选项（与 taskKindOptions 保持一致；批量任务
+// 入口暂时隐藏，不在可恢复范围内）
+const TASK_KIND_FILTER_KEY = 'detection-tasks-kind'
+const TASK_KIND_FILTER_CHOICES = [TASK_KIND_ALL, TASK_KIND_DOCUMENT, TASK_KIND_OFFLINE_BATCH, TASK_KIND_MASKING]
 const DEFAULT_TASK_LIST_WIDTH = 420
 const MIN_TASK_LIST_WIDTH = 200
 const MAX_TASK_LIST_RATIO = 0.7
@@ -401,7 +407,7 @@ const getTaskStatusMeta = (status: string, kind: number, t: TFunction) => {
       return {
         label: t('sensitiveDetection.taskStatus.pending', { ns: 'datasetDocuments' }),
         icon: 'i-heroicons-clock-solid',
-        className: 'bg-util-colors-orange-orange-50 text-util-colors-orange-orange-700',
+        className: 'bg-util-colors-blue-brand-blue-brand-50 text-util-colors-blue-brand-blue-brand-600',
       }
   }
 }
@@ -547,9 +553,21 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
 
   // Sidebar category filter.  `selectedTaskKind` is the radio state and only
   // takes effect (becoming `appliedTaskKind`, the actual query param) when
-  // the user clicks 搜索.  First visit defaults to single-document tasks.
-  const [selectedTaskKind, setSelectedTaskKind] = useState<number>(TASK_KIND_DOCUMENT)
-  const [appliedTaskKind, setAppliedTaskKind] = useState<number>(TASK_KIND_DOCUMENT)
+  // the user clicks 搜索.  The last choice is remembered in localStorage, so
+  // both states restore from it; first visit defaults to single-document tasks.
+  const [selectedTaskKind, setSelectedTaskKind] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(TASK_KIND_FILTER_KEY)
+      if (saved !== null) {
+        const kind = Number(saved)
+        if (TASK_KIND_FILTER_CHOICES.includes(kind))
+          return kind
+      }
+    }
+    catch {}
+    return TASK_KIND_DOCUMENT
+  })
+  const [appliedTaskKind, setAppliedTaskKind] = useState<number>(() => selectedTaskKind)
 
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(50)
@@ -753,9 +771,13 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
           setTaskFiles(all.slice(start, start + filePageSize))
           setFilePagination({ total: all.length, page: filePage, limit: filePageSize })
 
-          if (adaptedTask.status !== 'running') {
-            setRunningTaskId(null)
+          // 状态一变就同步左侧列表（含 排队中→脱敏中、→终态），与下方检测分支
+          // 一致。只在「离开 running」时同步会漏掉启动后的首次轮询（worker 通常
+          // 已把 queued 翻成 running），导致左行长期停留在 未开始/排队中 旧状态。
+          if (adaptedTask.status !== taskDetail.status) {
             refetchTaskList()
+            if (adaptedTask.status !== 'running')
+              setRunningTaskId(null)
           }
           return
         }
@@ -812,13 +834,16 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         ? adaptMaskingTask(await runDocMaskingTask(datasetId, taskDetail.id))
         : await runDetectionTask(datasetId, taskDetail.id)
       setTaskDetail(updated)
+      // 立即同步左行（未开始 → 排队中），否则列表的条件轮询在「无活跃任务」
+      // 快照下处于关闭状态，永远不会自行醒来。
+      refetchTaskList()
       toast.success(t('sensitiveDetection.taskStarted', { ns: 'datasetDocuments' }))
     }
     catch (e: unknown) {
       toast.error((e as Error)?.message || t('sensitiveDetection.taskStartFailed', { ns: 'datasetDocuments' }))
       setRunningTaskId(null)
     }
-  }, [taskDetail, datasetId, t, selectedTaskIsMasking])
+  }, [taskDetail, datasetId, t, selectedTaskIsMasking, refetchTaskList])
 
   const handleStopTask = useCallback(async () => {
     if (!taskDetail)
@@ -829,12 +854,35 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         : await stopDetectionTask(datasetId, taskDetail.id)
       setTaskDetail(updated)
       setRunningTaskId(null)
+      // 停止后立即同步左行状态（检测中 → 已中断），不等详情轮询的下一个周期
+      refetchTaskList()
       toast.success(t('sensitiveDetection.taskStopped', { ns: 'datasetDocuments' }))
     }
     catch (e: unknown) {
       toast.error((e as Error)?.message || t('sensitiveDetection.stopTaskFailed', { ns: 'datasetDocuments' }))
+      return
     }
-  }, [taskDetail, datasetId, t, selectedTaskIsMasking])
+    // 停止后详情轮询随即停止（状态已非 running/pending），文件行会停留在
+    // 停止前的旧快照；补拉一次文件列表让其立即呈现收尾状态（脱敏任务的
+    // 未完成文件已由后端置为 已中断）。补拉失败静默，不影响停止结果。
+    try {
+      if (selectedTaskIsMasking) {
+        const data = await getDocMaskingTask(datasetId, taskDetail.id)
+        const all = (data.files ?? []).map(adaptMaskingFile)
+        const start = (filePage - 1) * filePageSize
+        setTaskFiles(all.slice(start, start + filePageSize))
+        setFilePagination({ total: all.length, page: filePage, limit: filePageSize })
+      }
+      else {
+        const data = await getDetectionTask(datasetId, taskDetail.id, { page: filePage, limit: filePageSize })
+        setTaskFiles(data.files ?? [])
+        setFilePagination(data.file_pagination ?? null)
+      }
+    }
+    catch {
+      // 静默忽略：下次进入页面时会重新拉取
+    }
+  }, [taskDetail, datasetId, t, selectedTaskIsMasking, refetchTaskList, filePage, filePageSize])
 
   const handleViewDocument = useCallback((documentId: string) => {
     router.push(`/datasets/${datasetId}/documents/${documentId}`)
@@ -1083,6 +1131,12 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         text: 'text-util-colors-red-red-600',
         label: t('sensitiveDetection.fileFailed', { ns: 'datasetDocuments' }),
       },
+      interrupted: {
+        // 与任务级「已中断」徽章同款（红色停止图标），复用同一 i18n 文案
+        icon: 'i-ri-stop-circle-fill text-util-colors-red-red-500',
+        text: 'text-util-colors-red-red-600',
+        label: t('sensitiveDetection.taskStatus.interrupted', { ns: 'datasetDocuments' }),
+      },
       uploading: {
         icon: 'i-ri-loader-2-line animate-spin text-text-accent',
         text: 'text-text-accent',
@@ -1140,10 +1194,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         ? Math.max(0, Math.round((Date.now() - startedAt.getTime()) / 1000))
         : null
     // 文件级速度：完成时 = total_tokens / max(elapsed,1)；RaNER 模式 = N/A；进行中 = 进行中；否则 -
-    // 文档禁传检测（kind=3）与脱敏一样不采集 token/延迟
+    // 脱敏与检测同口径（masker 里已按文件累计 token/延迟）；文档禁传检测（kind=3）不采集
     let fileRateText: string = '—'
     const fIsRaner = String(taskDetail?.mode) === '1'
-    if (taskDetail?.kind === TASK_KIND_MASKING || taskDetail?.kind === TASK_KIND_OFFLINE_BATCH) {
+    if (taskDetail?.kind === TASK_KIND_OFFLINE_BATCH) {
       fileRateText = '—'
     }
     else if (fIsRaner) {
@@ -1284,8 +1338,14 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
             <Select
               value={String(selectedTaskKind)}
               onValueChange={(value) => {
-                if (value != null)
-                  setSelectedTaskKind(Number(value))
+                if (value != null) {
+                  const kind = Number(value)
+                  setSelectedTaskKind(kind)
+                  try {
+                    localStorage.setItem(TASK_KIND_FILTER_KEY, String(kind))
+                  }
+                  catch {}
+                }
               }}
             >
               <SelectTrigger
@@ -1788,6 +1848,18 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                       {/* rate: running → instant tok/s / estimating; completed → avg tok/s using processing_started_at to skip queuing */}
                       <TaskRate taskDetail={taskDetail} instantRate={instantRate} t={t} />
                     </div>
+                    {taskDetail.created_at && (
+                      <div className="mt-1 flex items-center gap-3 text-xs text-text-tertiary">
+                        {/* 占位：与上一行的状态徽章等宽，让“建立”与“文件进度”左对齐 */}
+                        <span className="invisible">{statusBadge(taskDetail.status, taskDetail.kind)}</span>
+                        <span>
+                          {t('detectionTasks.detail.createdAt', {
+                            ns: 'dataset',
+                            time: new Date(taskDetail.created_at).toLocaleString('zh-CN'),
+                          })}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     {/* 脱敏任务 queued（适配后显示为 pending）也允许停止：

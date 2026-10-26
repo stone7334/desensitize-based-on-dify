@@ -502,61 +502,6 @@ def _filter_blank_cells(
     return out
 
 
-def _count_filtered_text_rows(
-    ws: Worksheet,
-    settings: XlsxSegmentSettings,
-) -> int:
-    """Count data rows that survive the same filter chain the second pass
-    uses for actual detection.
-
-    The first pass previously only checked whether any cell had a non-empty
-    string — it did **not** apply ``header_rows``, ``text_only``,
-    ``skip_formula_number``, or ``skip_blank``.  That made the progress
-    denominator and the actual processing path diverge from reality.
-    This helper mirrors the second-pass filter chain exactly so both
-    passes agree on which rows are actual work units.
-    """
-    n = 0
-    for row_index_0based, row in enumerate(ws.iter_rows()):
-        row_num = row_index_0based + 1
-        if row_index_0based < settings.header_rows:
-            logger.info("  [%s] row %d: SKIP header", ws.title, row_num)
-            continue
-        cells_raw = [(col, c) for col, c in enumerate(row) if c is not None]
-        preview_before = [(col, repr(c.value)[:30], getattr(c, "data_type", None)) for col, c in cells_raw[:5]]
-        if settings.text_only:
-            cells_raw = [(col, c) for col, c in cells_raw if isinstance(c.value, str)]
-        if settings.skip_formula_number:
-            cells_raw = [
-                (col, c) for col, c in cells_raw
-                if getattr(c, "data_type", None) != "f"
-            ]
-        cells_raw = _filter_blank_cells(cells_raw, settings.skip_blank)
-        if not cells_raw:
-            logger.info(
-                "  [%s] row %d: SKIP (no cells left after filters) — before=%s "
-                "text_only=%s skip_formula=%s skip_blank=%s",
-                ws.title, row_num, preview_before,
-                settings.text_only, settings.skip_formula_number, settings.skip_blank,
-            )
-            continue
-        n += 1
-        preview = " | ".join(
-            f"c{col}={repr(c.value)[:40]}" for col, c in cells_raw[:4]
-        )
-        if len(cells_raw) > 4:
-            preview += f" ... (+{len(cells_raw) - 4} more)"
-        logger.info(
-            "  [%s] row %d: COUNTED (%d cells) %s",
-            ws.title, row_num, len(cells_raw), preview,
-        )
-    logger.info(
-        "  [%s] filtered_text_rows=%d header_rows=%d text_only=%s skip_blank=%s skip_formula=%s",
-        ws.title, n, settings.header_rows, settings.text_only, settings.skip_blank, settings.skip_formula_number,
-    )
-    return n
-
-
 def _collect_filtered_row_info(
     ws: Worksheet,
     settings: XlsxSegmentSettings,
@@ -565,16 +510,21 @@ def _collect_filtered_row_info(
 
     Returns a dict with:
       - ``filtered_rows``: number of rows surviving the filter chain.
-      - ``row_char_counts``: estimated character count for each surviving
-        row (all cells' text joined by delimiter).
+      - ``row_char_counts``: character count for each surviving row,
+        measured on the exact unit texts the second pass feeds to
+        :class:`_RowBatcher` — header-name prefixes included.
       - ``images``: number of images anchored in this sheet.
 
-    The character count intentionally mirrors what :class:`_RowBatcher`
-    uses so the simulated batch count below matches reality closely
-    enough for progress-bar purposes.
+    ``filtered_rows`` is the non-batch denominator: the second pass ticks
+    once per surviving row even when its units are empty.  The batcher,
+    however, never sees rows with empty units (``add_row`` returns early),
+    so they are excluded from ``row_char_counts`` — feeding them in would
+    fabricate phantom flush boundaries around oversize rows.
     """
+    filtered_rows = 0
     row_char_counts: list[int] = []
     cell_sep = settings.delimiter
+    header_names = _build_header_names(ws, settings)
 
     for row_index_0based, row in enumerate(ws.iter_rows()):
         if row_index_0based < settings.header_rows:
@@ -590,19 +540,19 @@ def _collect_filtered_row_info(
         cells_raw = _filter_blank_cells(cells_raw, settings.skip_blank)
         if not cells_raw:
             continue
-        # Estimate row char count (same formula _RowBatcher._row_chars uses).
-        # _coerce_cell_text returns the same text _build_row_units puts in
-        # each TextUnit; we sum all cell texts + delimiters between them.
-        row_chars = 0
-        for _, cell in cells_raw:
-            text = _coerce_cell_text(cell, settings)
-            if text is not None:
-                row_chars += len(text) + len(cell_sep)
-        row_char_counts.append(row_chars)
+        filtered_rows += 1
+        # Measure the row on the real units so the char count matches
+        # ``_RowBatcher._row_chars`` exactly — unit texts carry the
+        # header-name prefix (``列名\n值``) the detector actually sees.
+        # Masking rewrites cells with equal-length text, so lengths
+        # measured here still hold during the second pass.
+        units = _build_row_units(row_index_0based, cells_raw, settings, header_names)
+        if units:
+            row_char_counts.append(sum(len(unit[3]) + len(cell_sep) for unit in units))
 
     images = len(getattr(ws, "_images", []))
     return {
-        "filtered_rows": len(row_char_counts),
+        "filtered_rows": filtered_rows,
         "row_char_counts": row_char_counts,
         "images": images,
     }
@@ -612,29 +562,27 @@ def _simulate_batcher_batches(
     row_char_counts: list[int],
     settings: XlsxSegmentSettings,
 ) -> int:
-    """Simulate :class:`_RowBatcher` accumulation to get batch count.
+    """Simulate :class:`_RowBatcher` accumulation to get the batch count.
 
-    This is a pure arithmetic pass — no model calls, no openpyxl access —
-    so it's cheap enough to run during the first pass.  Its result is
-    an estimate of how many model-call batches the second pass will
-    actually emit; oversize rows (exceeding ``batch_max_chars`` alone)
-    each count as one batch.
+    Pure arithmetic mirror of ``add_row`` + the sheet-end ``flush`` — same
+    flush condition, same accumulation, same tail flush — so the result
+    always equals the number of model calls the second pass emits.
+    Oversize rows need no special case: they never merge, so the flush
+    before their successor (or the tail flush) gives them a batch of
+    their own, exactly like the real batcher.
     """
     max_chars = settings.batch_max_chars
     pending_chars = 0
+    has_pending = False
     batches = 0
 
     for row_chars in row_char_counts:
-        if pending_chars + row_chars > max_chars:
+        if has_pending and pending_chars + row_chars > max_chars:
             batches += 1
             pending_chars = 0
-        if row_chars > max_chars:
-            # Oversize row never merges — emit its own batch.
-            batches += 1
-            pending_chars = 0
-        else:
-            pending_chars += row_chars
-    if pending_chars > 0:
+        pending_chars += row_chars
+        has_pending = True
+    if has_pending:
         batches += 1
     return batches
 

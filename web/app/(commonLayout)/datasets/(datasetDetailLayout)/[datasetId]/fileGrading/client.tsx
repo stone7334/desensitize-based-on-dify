@@ -145,7 +145,7 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
       series: [{
         type: 'bar',
         data: entries.map(e => e.count),
-        barWidth: 14,
+        barWidth: 10,
         itemStyle: {
           borderRadius: [0, 6, 6, 0],
           color: { type: 'linear', x: 0, y: 0, x2: 1, y2: 0, colorStops: [{ offset: 0, color: '#93c5fd' }, { offset: 1, color: '#3b82f6' }] },
@@ -154,6 +154,101 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
       }],
     }
   }, [summary])
+
+  // Grade composition per file type (stacked bar) — same chart as the
+  // analysis page, fed by the summary's ext_grade_distribution.
+  const extOption: EChartsOption = useMemo(() => {
+    const rows = summary?.ext_grade_distribution ?? []
+    if (rows.length === 0)
+      return {}
+    return {
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      legend: {
+        top: 0,
+        itemWidth: 10,
+        itemHeight: 10,
+        textStyle: { fontSize: 12, color: '#6b7280' },
+      },
+      grid: { left: 10, right: 20, top: 40, bottom: 10, containLabel: true },
+      xAxis: {
+        type: 'category',
+        data: rows.map(r => `.${r.ext}`),
+        axisLabel: { fontSize: 11, color: '#6b7280' },
+        axisLine: { lineStyle: { color: '#e5e7eb' } },
+        axisTick: { show: false },
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: { fontSize: 11, color: '#9ca3af' },
+        splitLine: { lineStyle: { color: '#f3f4f6' } },
+      },
+      series: (['PL4', 'PL3-3', 'PL3-2', 'PL3-1', 'PL2'] as FileGrade[]).map(g => ({
+        name: t(`grade.${g}`, { ns: 'fileGrading' }),
+        type: 'bar' as const,
+        stack: 'total',
+        barWidth: 26,
+        itemStyle: { color: GRADE_DONUT_COLORS[g] },
+        emphasis: { focus: 'series' as const },
+        data: rows.map(r => r[g as 'PL4']),
+      })),
+    }
+  }, [summary, t])
+
+  // 14-day grading trend (line) — same chart as the analysis page, fed by
+  // the summary's trend_14d (PL3 sub-grades merged server-side).
+  const trendOption: EChartsOption = useMemo(() => {
+    const rows = summary?.trend_14d ?? []
+    if (rows.length === 0)
+      return {}
+    return {
+      tooltip: { trigger: 'axis' },
+      legend: {
+        top: 0,
+        itemWidth: 12,
+        itemHeight: 8,
+        textStyle: { fontSize: 12, color: '#6b7280' },
+      },
+      grid: { left: 10, right: 20, top: 40, bottom: 10, containLabel: true },
+      xAxis: {
+        type: 'category',
+        boundaryGap: false,
+        data: rows.map(r => r.date),
+        axisLabel: { fontSize: 11, color: '#9ca3af' },
+        axisLine: { lineStyle: { color: '#e5e7eb' } },
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: { fontSize: 11, color: '#9ca3af' },
+        splitLine: { lineStyle: { color: '#f3f4f6' } },
+      },
+      series: [
+        {
+          name: t('grade.PL4', { ns: 'fileGrading' }),
+          type: 'line',
+          smooth: true,
+          symbolSize: 5,
+          itemStyle: { color: GRADE_DONUT_COLORS.PL4 },
+          data: rows.map(r => r.PL4),
+        },
+        {
+          name: t('analysis.trendPL3', { ns: 'fileGrading' }),
+          type: 'line',
+          smooth: true,
+          symbolSize: 5,
+          itemStyle: { color: GRADE_DONUT_COLORS['PL3-2'] },
+          data: rows.map(r => r.PL3),
+        },
+        {
+          name: t('grade.PL2', { ns: 'fileGrading' }),
+          type: 'line',
+          smooth: true,
+          symbolSize: 5,
+          itemStyle: { color: GRADE_DONUT_COLORS.PL2 },
+          data: rows.map(r => r.PL2),
+        },
+      ],
+    }
+  }, [summary, t])
 
   const selectGrade = (grade: FileGrade | '') => {
     setSelectedGrade(grade)
@@ -209,7 +304,7 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
               : (
                   <>
                     {/* Top stat cards */}
-                    <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                    <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
                       <StatCard
                         label={t('stats.totalFiles', { ns: 'fileGrading' })}
                         value={formatNumber(summary.total_files)}
@@ -234,16 +329,24 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                         accent="bg-amber-100 text-amber-600"
                         icon={<span className="i-ri-pie-chart-2-line size-5" />}
                       />
+                      <StatCard
+                        label={t('analysis.avgPerFile', { ns: 'fileGrading' })}
+                        value={summary.total_files > 0 ? (summary.total_entities / summary.total_files).toFixed(2) : '0.00'}
+                        accent="bg-violet-100 text-violet-600"
+                        icon={<span className="i-ri-bar-chart-box-line size-5" />}
+                      />
                     </div>
 
-                    {/* Charts row */}
-                    <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
+                    {/* Six dashboard panels in two consecutive 3-column rows:
+                        charts (same set as the 文件定级分析 page) + grading
+                        rules + risk coverage */}
+                    <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-3">
                       <div className="rounded-xl border border-divider-subtle bg-components-panel-bg p-4 shadow-sm">
                         <SectionTitle
                           icon={<span className="i-ri-pie-chart-2-line size-4" />}
                           title={t('gradeDistribution', { ns: 'fileGrading' })}
                         />
-                        <ReactECharts option={donutOption} style={{ height: 240 }} />
+                        <ReactECharts option={donutOption} style={{ height: 200 }} />
                       </div>
                       <div className="rounded-xl border border-divider-subtle bg-components-panel-bg p-4 shadow-sm">
                         <SectionTitle
@@ -252,11 +355,104 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                         />
                         {summary.entity_type_distribution.length === 0
                           ? (
-                              <div className="flex h-[240px] items-center justify-center system-sm-regular text-text-tertiary">
+                              <div className="flex h-[200px] items-center justify-center system-sm-regular text-text-tertiary">
                                 {t('noTypeData', { ns: 'fileGrading' })}
                               </div>
                             )
-                          : <ReactECharts option={typeOption} style={{ height: 240 }} />}
+                          : <ReactECharts option={typeOption} style={{ height: 200 }} />}
+                      </div>
+                      <div className="rounded-xl border border-divider-subtle bg-components-panel-bg p-4 shadow-sm">
+                        <SectionTitle
+                          icon={<span className="i-ri-stack-line size-4" />}
+                          title={t('analysis.gradeByExt', { ns: 'fileGrading' })}
+                        />
+                        {(summary.ext_grade_distribution ?? []).length === 0
+                          ? (
+                              <div className="flex h-[220px] items-center justify-center system-sm-regular text-text-tertiary">
+                                {t('noTypeData', { ns: 'fileGrading' })}
+                              </div>
+                            )
+                          : <ReactECharts option={extOption} style={{ height: 220 }} />}
+                      </div>
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-3">
+                      <div className="rounded-xl border border-divider-subtle bg-components-panel-bg p-4 shadow-sm">
+                        <SectionTitle
+                          icon={<span className="i-ri-line-chart-line size-4" />}
+                          title={t('analysis.trend', { ns: 'fileGrading' })}
+                        />
+                        {(summary.trend_14d ?? []).length === 0
+                          ? (
+                              <div className="flex h-[220px] items-center justify-center system-sm-regular text-text-tertiary">
+                                {t('noTypeData', { ns: 'fileGrading' })}
+                              </div>
+                            )
+                          : <ReactECharts option={trendOption} style={{ height: 220 }} />}
+                      </div>
+                      <div className="rounded-xl border border-divider-subtle bg-components-panel-bg p-4 shadow-sm">
+                        <SectionTitle
+                          icon={<span className="i-ri-scales-3-line size-4" />}
+                          title={t('analysis.ruleTitle', { ns: 'fileGrading' })}
+                        />
+                        <div className="rounded-lg border border-divider-subtle">
+                          <table className="w-full table-fixed text-left">
+                            <thead className="bg-background-default-subtle">
+                              <tr className="system-xs-semibold-uppercase text-text-tertiary">
+                                <th className="w-[40%] px-2 py-2 font-medium whitespace-nowrap">{t('analysis.ruleGrade', { ns: 'fileGrading' })}</th>
+                                <th className="px-2 py-2 font-medium whitespace-nowrap">{t('analysis.ruleCondition', { ns: 'fileGrading' })}</th>
+                                <th className="w-12 px-2 py-2 text-right font-medium whitespace-nowrap">{t('analysis.ruleCount', { ns: 'fileGrading' })}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-divider-subtle">
+                              {FILE_GRADES.filter(g => g !== 'PL1').map(g => (
+                                <tr key={g}>
+                                  <td className="px-2 py-1.5">
+                                    <span className={cn(
+                                      'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 system-xs-regular whitespace-nowrap',
+                                      GRADE_BADGE[g].bg,
+                                      GRADE_BADGE[g].text,
+                                    )}
+                                    >
+                                      <span className={cn('h-1.5 w-1.5 rounded-full', GRADE_BADGE[g].dot)} />
+                                      {gradeLabel(g)}
+                                    </span>
+                                  </td>
+                                  <td className="px-2 py-1.5 system-xs-regular text-text-tertiary">{gradeRule(g)}</td>
+                                  <td className="px-2 py-1.5 text-right system-sm-medium text-text-secondary">
+                                    {formatNumber(gradeCounts?.[g] ?? 0)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-divider-subtle bg-components-panel-bg p-4 shadow-sm">
+                        <SectionTitle
+                          icon={<span className="i-ri-shield-check-line size-4" />}
+                          title={t('analysis.coverageTitle', { ns: 'fileGrading' })}
+                        />
+                        <div className="space-y-3">
+                          {([
+                            { label: t('analysis.coverageHigh', { ns: 'fileGrading' }), value: (gradeCounts?.PL4 ?? 0) + (gradeCounts?.['PL3-3'] ?? 0) + (gradeCounts?.['PL3-2'] ?? 0), color: 'bg-red-500' },
+                            { label: t('analysis.coverageMid', { ns: 'fileGrading' }), value: gradeCounts?.['PL3-1'] ?? 0, color: 'bg-blue-500' },
+                            { label: t('analysis.coverageLow', { ns: 'fileGrading' }), value: gradeCounts?.PL2 ?? 0, color: 'bg-green-500' },
+                          ]).map(row => (
+                            <div key={row.label}>
+                              <div className="mb-1 flex items-center justify-between system-xs-regular">
+                                <span className="text-text-tertiary">{row.label}</span>
+                                <span className="text-text-secondary">{formatNumber(row.value)}</span>
+                              </div>
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-background-default-subtle">
+                                <div
+                                  className={cn('h-full rounded-full', row.color)}
+                                  style={{ width: `${summary.total_files > 0 ? Math.round(row.value / summary.total_files * 100) : 0}%` }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     </div>
 

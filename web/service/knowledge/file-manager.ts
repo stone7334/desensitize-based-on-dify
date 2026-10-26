@@ -34,6 +34,21 @@ export type FolderNode = {
 // 敏感文档（用户库） (kind 'system') stays a normal upload target.
 export const RESTRICTED_SYSTEM_FOLDER_KINDS: readonly string[] = ['system_quick', 'system_masked']
 
+// Return a copy of the tree without folders whose kind is in `hiddenKinds`
+// (recursively). Used by the 批次 pages' read-only left panel, which only
+// exposes 01 敏感文档（用户库）: 02/03 are pipeline-maintained libraries the
+// user never picks a folder from there. Never mutates the cached tree.
+export function filterFolderTree(tree: FolderNode[], hiddenKinds: readonly string[]): FolderNode[] {
+  if (!hiddenKinds.length)
+    return tree
+  const walk = (nodes: FolderNode[]): FolderNode[] => nodes
+    .filter(node => !hiddenKinds.includes(node.kind))
+    .map(node => (node.children.length
+      ? { ...node, children: walk(node.children) }
+      : node))
+  return walk(tree)
+}
+
 export type UserUploadFile = {
   id: string
   folder_id: string | null

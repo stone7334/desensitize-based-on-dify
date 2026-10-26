@@ -20,8 +20,12 @@ logger = logging.getLogger(__name__)
 
 _CODE_TYPE_FACE_MASK = "imgfacemask"
 _CODE_TYPE_FACE_CONFIDENCE = "imgfaceconf"
+_CODE_TYPE_FACE_TILED_CONFIDENCE = "imgfacetiledconf"
 # 人脸检测置信度默认阈值：设置页未配置/配置非法时使用
 _DEFAULT_MIN_CONFIDENCE = 0.3
+# 分块检测置信度默认阈值：分块放大 tile 内容，文字块易被误判为人脸（实测扫描
+# 身份证虚警 ≤0.52、真人脸高分检测 ≥0.89），故分块路径门槛高于整图路径
+_DEFAULT_TILED_MIN_SCORE = 0.6
 
 
 def is_face_mask_enabled() -> bool:
@@ -41,16 +45,16 @@ def is_face_mask_enabled() -> bool:
     return (entry.code_name or "").strip().lower() == "true"
 
 
-def _parse_confidence(value: str | None) -> float:
-    """解析置信度配置；缺失/非法/越界（不在 0~1 开区间）时回退默认值。"""
+def _parse_confidence(value: str | None, default: float = _DEFAULT_MIN_CONFIDENCE) -> float:
+    """解析置信度配置；缺失/非法/越界（不在 0~1 开区间）时回退 default。"""
     if value is None:
-        return _DEFAULT_MIN_CONFIDENCE
+        return default
     try:
         conf = float(value.strip())
     except (ValueError, AttributeError):
-        return _DEFAULT_MIN_CONFIDENCE
+        return default
     if not 0.0 < conf < 1.0:
-        return _DEFAULT_MIN_CONFIDENCE
+        return default
     return conf
 
 
@@ -71,23 +75,47 @@ def load_face_min_confidence() -> float:
     return _parse_confidence(entry.code_name)
 
 
-def process_pil_image_inplace(image: Image.Image) -> bool:
+def load_face_tiled_min_score() -> float:
+    """读取 ``imgfacetiledconf`` 分块检测置信度阈值；无记录/读取失败/值非法时回退 0.6。
+
+    仅 PDF 大图分块路径使用；docx 等整图单跑路径用 :func:`load_face_min_confidence`。
+    """
+    try:
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == _CODE_TYPE_FACE_TILED_CONFIDENCE)
+        )
+    except Exception:
+        logger.exception("failed to read imgfacetiledconf dictionary")
+        return _DEFAULT_TILED_MIN_SCORE
+    if not entry:
+        return _DEFAULT_TILED_MIN_SCORE
+    return _parse_confidence(entry.code_name, default=_DEFAULT_TILED_MIN_SCORE)
+
+
+def process_pil_image_inplace(image: Image.Image, *, tiled: bool = False) -> bool:
     """对 PIL 图片就地做人脸马赛克（直接修改传入图片）。
 
     要求传入 RGB 模式图片（调用方先 ``convert("RGB")``）。
     检出人脸并完成马赛克返回 ``True``；无人脸/检测失败返回 ``False``，
     所有异常消化为 warning 日志，绝不向上抛。
+
+    ``tiled=True`` 时按 640px 分块检测：整页扫描图里人脸占比很小，
+    BlazeFace 单跑会漏检或产生大尺寸虚警；分块后效果与 docx 嵌入图一致。
     """
-    from internal.face_mask.detector import detect_face_boxes
-    from internal.face_mask.mosaic import pixelate_region
+    from internal.face_mask.detector import detect_face_boxes, detect_face_boxes_tiled
 
     try:
-        boxes = detect_face_boxes(image)
+        boxes = detect_face_boxes_tiled(image) if tiled else detect_face_boxes(image)
     except Exception:
         logger.warning("face mask: face detection failed, skipped", exc_info=True)
         return False
     if not boxes:
         return False
+    from internal.face_mask.mosaic import pixelate_region
+
     for box in boxes:
         pixelate_region(image, box)
     return True

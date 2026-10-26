@@ -442,6 +442,7 @@ def mask_pdf_file(
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
+    file_ext: str | None = None,
 ) -> tuple[PdfMaskedOutput, dict]:
     """Mask one PDF in memory. See module docstring for the flow.
 
@@ -768,10 +769,13 @@ def _mask_image_page(
             draw.rectangle(box, fill="black")
 
         # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）：
-        # 无敏感命中但有人脸时同样回写替换图片对象
+        # 无敏感命中但有人脸时同样回写替换图片对象。
+        # 扫描型 PDF 的整页位图里人脸占比很小，BlazeFace 单跑会漏检或
+        # 在文字区产生大尺寸虚警；长边 > 640px 时改走分块检测，与
+        # docx 嵌入图的检测效果对齐。
         face_touched = False
         if face_mask_enabled:
-            face_touched = process_pil_image_inplace(pixel_image)
+            face_touched = process_pil_image_inplace(pixel_image, tiled=max(pixel_image.size) > 640)
 
         if local_boxes or face_touched:
             new_bitmap = pdfium.PdfBitmap.from_pil(pixel_image)
@@ -914,12 +918,14 @@ def _mask_embedded_images(
                 draw.rectangle(box, fill="black")
 
         # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）：
-        # 无敏感命中但有人脸时同样回写替换图片对象
+        # 无敏感命中但有人脸时同样回写替换图片对象。
+        # 嵌入图若本身较大（如整页扫描嵌入图），人脸占比同样偏小，
+        # 长边 > 640px 时走分块检测；小图保持单跑，行为与 docx 一致。
         face_touched = False
         if face_mask_enabled:
             if pixel_image.mode != "RGB":
                 pixel_image = pixel_image.convert("RGB")
-            face_touched = process_pil_image_inplace(pixel_image)
+            face_touched = process_pil_image_inplace(pixel_image, tiled=max(pixel_image.size) > 640)
 
         if local_boxes or face_touched:
             new_bitmap = pdfium.PdfBitmap.from_pil(pixel_image)

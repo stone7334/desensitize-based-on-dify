@@ -33,6 +33,14 @@ export type DocMaskingTaskFile = {
   text_entities_count: number
   image_entities_count: number
   images_masked_count: number
+  // LLM usage collected while masking this file (same口径 as detection task
+  // files): Tokens = prompt + completion, 生成速率 = completion_tokens /
+  // summed per-call latency. 0/NULL for rows masked before this was
+  // collected and for RaNER (mode "1"), which calls no LLM.
+  total_tokens: number
+  completion_tokens: number | null
+  llm_latency: number | null
+  generation_rate: number | null
   progress_history?: MaskingProgressHistoryEntry[] | null
   error_message: string | null
   masked_at: string | null
@@ -66,6 +74,9 @@ export type DocMaskingTask = {
   created_by: string
   created_at: string | null
   updated_at: string | null
+  total_tokens?: number
+  total_completion_tokens?: number | null
+  total_llm_latency?: number | null
 }
 
 export type DocMaskingTaskDetail = DocMaskingTask & {

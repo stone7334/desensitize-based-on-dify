@@ -32,12 +32,13 @@ reflects the current state of each file.
 
 import logging
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, TypedDict
 
 from sqlalchemy import select
 
 from extensions.ext_database import db
+from libs.datetime_utils import beijing_now
 from models.detection_task import DetectionTaskFile, TaskFileStatus
 
 logger = logging.getLogger(__name__)
@@ -122,6 +123,31 @@ class TopRiskFile(TypedDict):
     top_types: list[dict[str, Any]]
 
 
+# Per-extension grade composition row for the stacked-bar chart. Grade keys
+# contain "-" (not valid in class-based TypedDict syntax), so the functional
+# form is required.
+ExtGradeRow = TypedDict(
+    "ExtGradeRow",
+    {
+        "ext": str,
+        "PL4": int,
+        "PL3-3": int,
+        "PL3-2": int,
+        "PL3-1": int,
+        "PL2": int,
+    },
+)
+
+
+class TrendDayRow(TypedDict):
+    """One day of the 14-day grading trend (PL3 sub-grades merged)."""
+
+    date: str  # MM-DD
+    PL4: int
+    PL3: int
+    PL2: int
+
+
 class FileGradingSummary(TypedDict):
     total_files: int
     grade_counts: dict[str, int]
@@ -129,6 +155,8 @@ class FileGradingSummary(TypedDict):
     high_risk_ratio: int  # PL3 及以上文件占比（百分比整数）
     entity_type_distribution: list[dict[str, Any]]
     top_risk_files: list[TopRiskFile]
+    ext_grade_distribution: list[ExtGradeRow]
+    trend_14d: list[TrendDayRow]
 
 
 def resolve_entity_level(entity: dict[str, Any]) -> str:
@@ -258,6 +286,12 @@ def get_file_grading_summary(tenant_id: str, dataset_id: str) -> FileGradingSumm
     total_entities = 0
     type_counter: Counter[str] = Counter()
     graded_rows: list[TopRiskFile] = []
+    # Per-extension grade composition (ext chart) and per-day detection
+    # bucketing (14-day trend) — both aggregate from the same loop; the
+    # trend reflects each file's latest detection date (the only history
+    # kept by ``_load_latest_detections``), not per-day activity.
+    ext_grade_counts: dict[str, Counter[str]] = {}
+    trend_by_day: dict[datetime.date, Counter[str]] = {}
 
     for row in latest.values():
         entities = _collect_entities(row)
@@ -266,12 +300,17 @@ def get_file_grading_summary(tenant_id: str, dataset_id: str) -> FileGradingSumm
         total_entities += info["entity_count"]
         file_types = Counter(_entity_type_key(entity) for entity in entities)
         type_counter.update(file_types)
+        ext = _file_ext(row.file_name)
+        if info["grade"] != GRADE_PL1:
+            ext_grade_counts.setdefault(ext, Counter())[info["grade"]] += 1
+        if row.detected_at is not None:
+            trend_by_day.setdefault(row.detected_at.date(), Counter())[info["grade"]] += 1
         graded_rows.append(
             TopRiskFile(
                 id=row.id,
                 file_name=row.file_name,
                 file_path=row.file_path,
-                ext=_file_ext(row.file_name),
+                ext=ext,
                 grade=info["grade"],
                 entity_count=info["entity_count"],
                 pl4_count=info["pl4_count"],
@@ -300,6 +339,38 @@ def get_file_grading_summary(tenant_id: str, dataset_id: str) -> FileGradingSumm
         key=lambda r: (grade_rank.get(r["grade"], len(ALL_GRADES)), -r["entity_count"]),
     )[:8]
 
+    # Stacked-bar rows: busiest extensions first (total count desc, then ext).
+    ext_grade_distribution: list[ExtGradeRow] = sorted(
+        (
+            {
+                "ext": ext,
+                "PL4": counter.get(GRADE_PL4, 0),
+                "PL3-3": counter.get(GRADE_PL3_3, 0),
+                "PL3-2": counter.get(GRADE_PL3_2, 0),
+                "PL3-1": counter.get(GRADE_PL3_1, 0),
+                "PL2": counter.get(GRADE_PL2, 0),
+            }
+            for ext, counter in ext_grade_counts.items()
+        ),
+        key=lambda r: -(r["PL4"] + r["PL3-3"] + r["PL3-2"] + r["PL3-1"] + r["PL2"]),
+    )
+
+    # 14-day trend: fixed window ending today (Beijing), zero-filled so the
+    # line chart shows the full two weeks even for quiet days.
+    today = beijing_now().date()
+    trend_14d: list[TrendDayRow] = []
+    for offset in range(13, -1, -1):
+        day = today - timedelta(days=offset)
+        counter = trend_by_day.get(day)
+        trend_14d.append(
+            TrendDayRow(
+                date=day.strftime("%m-%d"),
+                PL4=counter.get(GRADE_PL4, 0) if counter else 0,
+                PL3=sum(counter.get(g, 0) for g in (GRADE_PL3_3, GRADE_PL3_2, GRADE_PL3_1)) if counter else 0,
+                PL2=counter.get(GRADE_PL2, 0) if counter else 0,
+            )
+        )
+
     return FileGradingSummary(
         total_files=graded_total,
         grade_counts=grade_counts,
@@ -307,6 +378,8 @@ def get_file_grading_summary(tenant_id: str, dataset_id: str) -> FileGradingSumm
         high_risk_ratio=high_risk_ratio,
         entity_type_distribution=distribution,
         top_risk_files=top_risk,
+        ext_grade_distribution=ext_grade_distribution,
+        trend_14d=trend_14d,
     )
 
 

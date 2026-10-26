@@ -308,6 +308,7 @@ def mask_txt_file(
     scope_ctx=None,
     progress_cb: Callable[[int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
+    file_ext: str | None = None,
 ) -> tuple[TxtMaskedOutput, dict]:
     """Mask one ``.txt`` file in memory and return its output object + stats.
 

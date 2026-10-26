@@ -169,6 +169,17 @@ class DocMaskingTaskFile(TypeBase):
 
     # Default-initialised fields follow
     file_size: Mapped[int | None] = mapped_column(sa.Integer, nullable=True, default=None)
+    # Aggregated LLM usage of the detection calls made while masking THIS
+    # file. Mirrors ``DetectionTaskFile`` so the task-file table can show
+    # Tokens / 速率 / 生成速率 for masking tasks with the detection口径:
+    # 速率 = total_tokens / 文件耗时, 生成速率 = completion_tokens / llm_latency.
+    # Latency (not eval_duration) is used because it is the only per-call
+    # wall clock the MemPrivacy client reports. Left at 0/NULL for rows
+    # masked before these columns existed and for RaNER (mode "1"), which
+    # calls no LLM — same as the detection pipeline.
+    total_tokens: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    completion_tokens: Mapped[int | None] = mapped_column(sa.Integer, nullable=True, default=None)
+    llm_latency: Mapped[float | None] = mapped_column(sa.Float, nullable=True, default=None)
     status: Mapped[str] = mapped_column(
         sa.String(50),
         nullable=False,

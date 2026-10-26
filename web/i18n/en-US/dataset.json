@@ -78,6 +78,7 @@
   "detectionTasks.col.taskName": "Task Name",
   "detectionTasks.col.tokens": "Tokens",
   "detectionTasks.detail.completedAt": "End: {{time}}",
+  "detectionTasks.detail.createdAt": "Created: {{time}}",
   "detectionTasks.detail.delete": "Delete",
   "detectionTasks.detail.failedFiles": "Failed files: {{failed}}",
   "detectionTasks.detail.fileProgress": "File progress: {{progress}}",

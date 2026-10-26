@@ -276,13 +276,25 @@ def _mark_task_failed_globally(task_id: str, exc: Exception) -> None:
     """Last-resort failure marker so the UI never sticks on RUNNING/QUEUED."""
     logger.exception("Doc masking task %s failed globally: %s", task_id, exc)
     try:
+        # Derive started_at from the files (first file's actual start) so a
+        # task that failed after queueing doesn't report the queue time as
+        # its start (mirrors the abort path in tasks/detection_task.py).
+        earliest_started = db.session.scalar(
+            select(func.min(DocMaskingTaskFile.started_at)).where(
+                DocMaskingTaskFile.task_id == task_id,
+                DocMaskingTaskFile.started_at.isnot(None),
+            )
+        )
+        fail_update: dict = {"status": DocMaskingTaskStatus.FAILED, "completed_at": beijing_now()}
+        if earliest_started is not None:
+            fail_update["started_at"] = earliest_started
         db.session.execute(
             DocMaskingTask.__table__.update()
             .where(
                 DocMaskingTask.id == task_id,
                 DocMaskingTask.status.in_([DocMaskingTaskStatus.RUNNING, DocMaskingTaskStatus.QUEUED]),
             )
-            .values(status=DocMaskingTaskStatus.FAILED, completed_at=beijing_now())
+            .values(**fail_update)
         )
         db.session.execute(
             DocMaskingTaskFile.__table__.update()
@@ -325,8 +337,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
         # Reset in-flight / previously-failed / interrupted files back to
         # PENDING so a restart retries everything that has not succeeded
         # yet; MASKED rows are never re-processed.  Their progress_history
-        # is cleared alongside — a re-run writes a fresh trail when the
-        # file reaches its next terminal state.
+        # and collected usage totals are cleared alongside — a re-run writes
+        # a fresh trail and fresh totals when the file reaches its next
+        # terminal state.
         db.session.execute(
             DocMaskingTaskFile.__table__.update()
             .where(
@@ -337,7 +350,13 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     DocMaskingTaskFileStatus.INTERRUPTED,
                 ]),
             )
-            .values(status=DocMaskingTaskFileStatus.PENDING, progress_history=None)
+            .values(
+                status=DocMaskingTaskFileStatus.PENDING,
+                progress_history=None,
+                total_tokens=0,
+                completion_tokens=None,
+                llm_latency=None,
+            )
         )
 
         completed_count = (
@@ -358,6 +377,15 @@ def _run_doc_masking_task_impl(self, task_id: str):
             )
             or 0
         )
+        # File rows keep their original started_at across re-runs, so this
+        # preserves the first-ever execution start; NULL when nothing has
+        # started yet (queue wait must not count as execution time).
+        earliest_started = db.session.scalar(
+            select(func.min(DocMaskingTaskFile.started_at)).where(
+                DocMaskingTaskFile.task_id == task_id,
+                DocMaskingTaskFile.started_at.isnot(None),
+            )
+        )
 
         task_update = {
             "status": DocMaskingTaskStatus.RUNNING,
@@ -373,6 +401,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
             "completed_files": completed_count,
             "failed_files": failed_count,
             "processing_started_at": beijing_now(),
+            "started_at": earliest_started,
         }
         db.session.execute(DocMaskingTask.__table__.update().where(DocMaskingTask.id == task_id).values(**task_update))
         db.session.commit()
@@ -457,6 +486,11 @@ def _run_doc_masking_task_impl(self, task_id: str):
     from internal.pdf_mask.masker import mask_pdf_file
     from internal.pptx_mask.masker import build_masked_output_path as build_pptx_path
     from internal.pptx_mask.masker import mask_pptx_file
+
+    # Detection-call usage collector for the per-file token/latency totals.
+    # Imported lazily here (same place as the maskers) so importing this task
+    # module does not pull torch/modelscope at worker startup.
+    from internal.raner_local.raner_infer import collect_detection_usage
     from internal.txt_mask.masker import build_masked_output_path as build_txt_path
     from internal.txt_mask.masker import mask_txt_file
     from internal.video_mask.masker import VIDEO_EXTENSIONS as VIDEO_EXTS
@@ -715,6 +749,10 @@ def _run_doc_masking_task_impl(self, task_id: str):
         # means every stage finished and the save/DB step after the masker
         # is at fault, so no stage gets the "failed" marker.
         mask_returned = False
+        # Detection-call usage of THIS file (reset every iteration so a
+        # failure before the mask call never inherits the previous file's
+        # totals). Filled by ``collect_detection_usage`` below.
+        detection_usage: list[dict] = []
         try:
             build_path, mask_file = _masker_for(task_file.file_name)
 
@@ -737,18 +775,25 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     "should_stop_cb": should_stop,
                     "file_ext": file_ext,
                 }
-                if file_ext in AUDIO_EXTS or file_ext in VIDEO_EXTS:
-                    masked_obj, stats = mask_file(
-                        progress_cb=None,
-                        stage_cb=report_stage,
-                        **common_kwargs,
-                    )
-                else:
-                    masked_obj, stats = mask_file(
-                        progress_cb=report_paragraph_progress,
-                        **common_kwargs,
-                    )
+                # Masking itself: every detection call the masker (or its
+                # nested OCR / ASR paths) makes is recorded here so the file
+                # row can report Tokens / 速率 / 生成速率 like 文档速检 does.
+                with collect_detection_usage() as detection_usage:
+                    if file_ext in AUDIO_EXTS or file_ext in VIDEO_EXTS:
+                        masked_obj, stats = mask_file(
+                            progress_cb=None,
+                            stage_cb=report_stage,
+                            **common_kwargs,
+                        )
+                    else:
+                        masked_obj, stats = mask_file(
+                            progress_cb=report_paragraph_progress,
+                            **common_kwargs,
+                        )
                 mask_returned = True
+                file_total_tokens, file_completion_tokens, file_llm_latency = _sum_detection_usage(
+                    detection_usage
+                )
 
                 # ---- 输出端 -------------------------------------------------
                 # 按来源扩展名分流：.doc/.xls 要走完整的 .docx→.doc / .xlsx→.xls
@@ -797,6 +842,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
                         transcript_segments=stats.get("transcript_segments") or None,
                         frame_ocr_segments=stats.get("frame_ocr_segments") or None,
                         progress_history=build_progress_history(None),
+                        total_tokens=file_total_tokens,
+                        completion_tokens=file_completion_tokens,
+                        llm_latency=file_llm_latency,
                         error_message=None,
                         masked_at=beijing_now(),
                         completed_at=beijing_now(),
@@ -810,6 +858,12 @@ def _run_doc_masking_task_impl(self, task_id: str):
             # current file as INTERRUPTED, set the task status accordingly,
             # and bail out of the while loop.
             logger.info("Doc masking task %s interrupted mid-file %s", task_id, task_file.file_name)
+            # Persist the usage consumed before the stop request: the
+            # collector keeps every completed call's metadata even though
+            # the masker aborted.
+            interrupted_tokens, interrupted_completion, interrupted_latency = _sum_detection_usage(
+                detection_usage
+            )
             db.session.execute(
                 DocMaskingTaskFile.__table__.update()
                 .where(DocMaskingTaskFile.id == task_file.id)
@@ -817,6 +871,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     status=DocMaskingTaskFileStatus.INTERRUPTED,
                     error_message="Task interrupted by user",
                     progress_history=build_progress_history("interrupted"),
+                    total_tokens=interrupted_tokens,
+                    completion_tokens=interrupted_completion,
+                    llm_latency=interrupted_latency,
                     completed_at=beijing_now(),
                 )
             )
@@ -861,6 +918,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     "Failed to clean up orphan masked output for %s", task_file.file_name
                 )
             total_failed += 1
+            # Persist the usage consumed before the failure so a failed file
+            # does not look like it made no model calls at all.
+            failed_tokens, failed_completion, failed_latency = _sum_detection_usage(detection_usage)
             db.session.execute(
                 DocMaskingTaskFile.__table__.update()
                 .where(DocMaskingTaskFile.id == task_file.id)
@@ -868,6 +928,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     status=DocMaskingTaskFileStatus.FAILED,
                     error_message=str(e),
                     progress_history=build_progress_history(None if mask_returned else "failed"),
+                    total_tokens=failed_tokens,
+                    completion_tokens=failed_completion,
+                    llm_latency=failed_latency,
                     completed_at=beijing_now(),
                 )
             )
@@ -922,19 +985,34 @@ def _run_doc_masking_task_impl(self, task_id: str):
         if final_failed == 0
         else DocMaskingTaskStatus.FAILED
     )
-    db.session.execute(
-        DocMaskingTask.__table__.update()
-        .where(DocMaskingTask.id == task_id)
-        .values(
-            status=final_status,
-            completed_files=final_completed,
-            failed_files=final_failed,
-            current_file_name=None,
-            current_paragraph_index=0,
-            current_paragraph_total=0,
-            completed_at=beijing_now(),
+    # Task-level timing is derived from the files — first file's start and
+    # last file's finish — so queue wait time never inflates the task's
+    # displayed duration (mirrors tasks/detection_task.py).
+    earliest_started = db.session.scalar(
+        select(func.min(DocMaskingTaskFile.started_at)).where(
+            DocMaskingTaskFile.task_id == task_id,
+            DocMaskingTaskFile.started_at.isnot(None),
         )
     )
+    latest_completed = db.session.scalar(
+        select(func.max(DocMaskingTaskFile.completed_at)).where(
+            DocMaskingTaskFile.task_id == task_id,
+            DocMaskingTaskFile.completed_at.isnot(None),
+        )
+    )
+    final_update: dict = {
+        "status": final_status,
+        "completed_files": final_completed,
+        "failed_files": final_failed,
+        "current_file_name": None,
+        "current_paragraph_index": 0,
+        "current_paragraph_total": 0,
+        # Zero-file edge case (e.g. all files vanished) falls back to now.
+        "completed_at": latest_completed or beijing_now(),
+    }
+    if earliest_started is not None:
+        final_update["started_at"] = earliest_started
+    db.session.execute(DocMaskingTask.__table__.update().where(DocMaskingTask.id == task_id).values(**final_update))
     db.session.commit()
     logger.info(
         "Doc masking task %s finished: status=%s completed=%d failed=%d",
@@ -943,6 +1021,25 @@ def _run_doc_masking_task_impl(self, task_id: str):
         final_completed,
         final_failed,
     )
+
+
+def _sum_detection_usage(entries: list[dict]) -> tuple[int, int | None, float | None]:
+    """Sum the per-call metadata collected while masking one file.
+
+    Mirrors the detection pipeline's per-file aggregation: ``total_tokens``
+    is prompt + completion, ``completion_tokens`` and ``llm_latency`` feed
+    the 生成速率 column (completion / latency). The latter two stay ``None``
+    when no call reported them (RaNER mode or a file that failed before its
+    first LLM call), rendered as "-" exactly like the detection pipeline.
+    """
+    total_tokens = 0
+    completion_tokens = 0
+    llm_latency = 0.0
+    for entry in entries:
+        total_tokens += int(entry.get("total_tokens", 0) or 0)
+        completion_tokens += int(entry.get("completion_tokens", 0) or 0)
+        llm_latency += float(entry.get("latency", 0) or 0)
+    return total_tokens, (completion_tokens or None), (llm_latency or None)
 
 
 @worker_init.connect

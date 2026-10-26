@@ -184,7 +184,6 @@ const DocMaskingSidebar: FC<DocMaskingSidebarProps> = ({
   const currentFileName = task?.current_file_name ?? ''
   const isTaskRunning = taskStatus === 'running'
   const totalFiles = task?.total_files ?? 0
-  const currentFileIndex = task?.current_file_index ?? 0
   const completedFiles = task?.completed_files ?? 0
   const progressPercent = taskStatus === 'completed'
     ? 100
@@ -210,16 +209,14 @@ const DocMaskingSidebar: FC<DocMaskingSidebarProps> = ({
     <div className={`flex h-full min-h-0 w-[320px] shrink-0 flex-col gap-y-3 overflow-hidden pr-2 ${className || ''}`}>
       {hasTask && (
         <div className="rounded-xl bg-linear-to-r from-workflow-workflow-progress-bg-1 to-workflow-workflow-progress-bg-2 p-4 pt-3">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="text-sm font-semibold text-text-primary">
-              {taskName}
-            </div>
-            <div className="flex items-center gap-1">
-              {isTaskRunning && <span className="size-1.5 animate-pulse rounded-full bg-text-accent" />}
-              <span className="system-xs-medium text-text-tertiary">
-                {statusLabel(taskStatus, t)}
-              </span>
-            </div>
+          <div className="mb-1 truncate text-sm font-semibold text-text-primary" title={taskName}>
+            {taskName}
+          </div>
+          <div className="mb-3 flex items-center gap-1">
+            {isTaskRunning && <span className="size-1.5 animate-pulse rounded-full bg-text-accent" />}
+            <span className="system-xs-medium text-text-tertiary">
+              {statusLabel(taskStatus, t)}
+            </span>
           </div>
 
           {taskDescription && (
@@ -236,9 +233,9 @@ const DocMaskingSidebar: FC<DocMaskingSidebarProps> = ({
                   {t('docMasking.progressFile', { ns: 'datasetDocuments' })}
                   :
                   {' '}
-                  {isTaskRunning
-                    ? `${currentFileIndex + 1}/${totalFiles}`
-                    : `${completedFiles}/${totalFiles}`}
+                  {completedFiles}
+                  /
+                  {totalFiles}
                 </span>
                 <span className="text-text-tertiary">
                   {progressPercent}

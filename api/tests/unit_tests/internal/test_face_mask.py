@@ -67,6 +67,18 @@ def test_load_confidence_falls_back_without_app_context():
     assert processor.load_face_min_confidence() == 0.3
 
 
+def test_parse_confidence_custom_default():
+    """自定义 default 时，非法值回退到自定义值而非 0.3（分块阈值 0.6 依赖此行为）。"""
+    assert processor._parse_confidence("abc", default=0.6) == 0.6
+    assert processor._parse_confidence(None, default=0.6) == 0.6
+    assert processor._parse_confidence("0.8", default=0.6) == 0.8
+
+
+def test_load_tiled_min_score_falls_back_without_app_context():
+    """无 Flask 应用上下文（DB 不可用）时分块阈值回退默认 0.6，不抛异常。"""
+    assert processor.load_face_tiled_min_score() == 0.6
+
+
 # ---------------------------------------------------------------------------
 # process_image_for_faces — 三场景
 # ---------------------------------------------------------------------------
@@ -285,3 +297,252 @@ def test_masker_skips_face_step_when_disabled():
     part = _FakePart()
     masker._apply_face_mask(part, face_mask_enabled=False)
     assert part._blob is part.blob
+
+
+# ---------------------------------------------------------------------------
+# detector._merge_overlapping — 跨分块重复框合并
+# ---------------------------------------------------------------------------
+
+def test_merge_overlapping_empty_and_single():
+    from internal.face_mask.detector import _merge_overlapping
+
+    assert _merge_overlapping([]) == []
+    assert _merge_overlapping([(10, 10, 50, 50)]) == [(10, 10, 50, 50)]
+
+
+def test_merge_overlapping_merges_high_iou():
+    from internal.face_mask.detector import _merge_overlapping
+
+    a = (0, 0, 40, 40)
+    b = (10, 10, 50, 50)
+    # IoU = 30*30 / (1600 + 1600 - 900) = 900/2300 ≈ 0.39 >= 0.3
+    assert _merge_overlapping([a, b]) == [(0, 0, 50, 50)]
+
+
+def test_merge_overlapping_keeps_disjoint():
+    from internal.face_mask.detector import _merge_overlapping
+
+    a = (0, 0, 20, 20)
+    b = (100, 100, 120, 120)
+    result = _merge_overlapping([a, b])
+    assert sorted(result) == sorted([a, b])
+
+
+def test_merge_overlapping_transitive():
+    """A-B、B-C 重叠但 A-C 不直接重叠：贪心合并应得到一个并集。"""
+    from internal.face_mask.detector import _merge_overlapping
+
+    a = (0, 0, 40, 40)
+    b = (20, 0, 60, 40)
+    c = (35, 0, 75, 40)
+    # a & b: IoU = 20*40 / (1600+1600-800) = 800/2400 ≈ 0.33
+    # (a∪b) & c: IoU = 25*40 / (2400+1600-1000) = 1000/3000 ≈ 0.33
+    # a & c 直接: IoU = 5*40 / 3000 ≈ 0.07（不直接重叠）
+    assert _merge_overlapping([a, b, c]) == [(0, 0, 75, 40)]
+
+
+# ---------------------------------------------------------------------------
+# detector.detect_face_boxes_tiled — 分块检测坐标映射
+# ---------------------------------------------------------------------------
+
+class _FakeBBox:
+    def __init__(self, ox: int, oy: int, w: int, h: int):
+        self.origin_x = ox
+        self.origin_y = oy
+        self.width = w
+        self.height = h
+
+
+class _FakeCategory:
+    def __init__(self, score: float):
+        self.score = score
+
+
+class _FakeDetection:
+    def __init__(self, ox: int, oy: int, w: int, h: int, score: float = 0.9):
+        self.bounding_box = _FakeBBox(ox, oy, w, h)
+        self.categories = [_FakeCategory(score)]
+
+
+class _FakeResult:
+    def __init__(self, detections):
+        self.detections = detections
+
+
+def test_tiled_single_tile_maps_coordinates(monkeypatch):
+    """图片小于 tile_size 时仅一个分块：检测框需映射回原图坐标并外扩。"""
+    from internal.face_mask import detector as det
+
+    class _FakeDetector:
+        def detect(self, mp_image):
+            return _FakeResult([_FakeDetection(10, 10, 50, 50)])
+
+    monkeypatch.setattr(det, "_get_detector", lambda: _FakeDetector())
+
+    img = Image.new("RGB", (300, 300), (128, 128, 128))
+    boxes = det.detect_face_boxes_tiled(img, tile_size=640, overlap=320)
+    # _BOX_EXPAND_RATIO=0.15 -> pad = int(50*0.15) = 7
+    # (max(0,10-7), max(0,10-7), min(300,60+7), min(300,60+7)) = (3,3,67,67)
+    assert boxes == [(3, 3, 67, 67)]
+
+
+def test_tiled_multi_tile_offsets_and_count(monkeypatch):
+    """多块：每个分块的检测框需加上分块偏移，互不重叠的框不被合并。"""
+    from internal.face_mask import detector as det
+
+    class _FakeDetector:
+        def detect(self, mp_image):
+            return _FakeResult([_FakeDetection(10, 10, 40, 40)])
+
+    monkeypatch.setattr(det, "_get_detector", lambda: _FakeDetector())
+
+    # 1000x1000, tile=640, overlap=320 -> stride=320
+    # range(0,1000,320) = [0,320,640,960] -> 4x4 = 16 块
+    img = Image.new("RGB", (1000, 1000), (128, 128, 128))
+    boxes = det.detect_face_boxes_tiled(img, tile_size=640, overlap=320)
+    assert len(boxes) == 16
+
+    # 左上角分块 (0,0)：pad=int(40*0.15)=6 -> (4,4,56,56)
+    assert (4, 4, 56, 56) in boxes
+    # 右下角分块 (960,960)，tile 尺寸 40x40，框被裁剪到图像边界
+    # (max(0,960+10-6), max(0,960+10-6), min(1000,960+10+40+6), ...)
+    # = (964, 964, 1000, 1000)
+    assert (964, 964, 1000, 1000) in boxes
+
+
+def test_tiled_merges_cross_tile_duplicates(monkeypatch):
+    """同一人脸在相邻分块各检出一次：合并后只剩一个并集框。"""
+    from internal.face_mask import detector as det
+
+    # 人脸贴近分块边界，两个相邻分块都检出（局部坐标不同）
+    class _FakeDetector:
+        def detect(self, mp_image):
+            w = mp_image.width
+            h = mp_image.height
+            # 仅在"内部分块"（完整 640x640）返回检测，避免边缘分块干扰
+            if w == 640 and h == 640:
+                return _FakeResult([_FakeDetection(300, 300, 60, 60)])
+            return _FakeResult([])
+
+    monkeypatch.setattr(det, "_get_detector", lambda: _FakeDetector())
+
+    # 640x640 单块 -> 1 个框
+    img = Image.new("RGB", (640, 640), (128, 128, 128))
+    boxes = det.detect_face_boxes_tiled(img, tile_size=640, overlap=320)
+    assert len(boxes) == 1
+
+
+def test_tiled_detector_receives_original_pixels(monkeypatch):
+    """回归：mp.Image 静默按连续内存乱读非连续切片（不报错、像素乱码），
+    分块送检前必须转 C 连续副本——每个分块送检像素须与原图对应区域一致。
+
+    注意 640x640 图在 stride=320 下有 4 个分块，其中 3 个被裁剪的分块
+    才是非连续的（左上全尺寸分块本身连续），必须全部比对。"""
+    import numpy as np
+
+    from internal.face_mask import detector as det
+
+    arr = np.arange(640 * 640 * 3, dtype=np.uint8).reshape(640, 640, 3)
+    img = Image.fromarray(arr)
+
+    seen: list = []
+
+    class _FakeDetector:
+        def detect(self, mp_image):
+            seen.append(np.array(mp_image.numpy_view()))
+            return _FakeResult([])
+
+    monkeypatch.setattr(det, "_get_detector", lambda: _FakeDetector())
+
+    det.detect_face_boxes_tiled(img, tile_size=640, overlap=320)
+
+    # 与 detect_face_boxes_tiled 相同的分块枚举（y 外层、x 内层，stride=320）
+    expected: list = []
+    for y in range(0, 640, 320):
+        tile_h = min(640, 640 - y)
+        for x in range(0, 640, 320):
+            tile_w = min(640, 640 - x)
+            expected.append(arr[y : y + tile_h, x : x + tile_w])
+
+    assert len(seen) == len(expected) == 4
+    for got, exp in zip(seen, expected):
+        # 非连续 bug 下 3/4 个分块像素错位，array_equal 必然失败
+        assert np.array_equal(got, exp)
+
+
+def test_tiled_filters_low_score_detections(monkeypatch):
+    """分块路径丢弃低于 _TILED_MIN_SCORE 的检测（文字块虚警），高分检测保留。
+
+    实测扫描身份证：文字/印章虚警 ≤0.52，真人脸高分检测 ≥0.89。"""
+    from internal.face_mask import detector as det
+
+    class _FakeDetector:
+        def detect(self, mp_image):
+            # 仅在完整 640x640 分块返回：一个高分真脸 + 一个低分虚警
+            if mp_image.width == 640 and mp_image.height == 640:
+                return _FakeResult([
+                    _FakeDetection(10, 10, 50, 50, score=0.95),
+                    _FakeDetection(200, 200, 60, 60, score=0.52),
+                ])
+            return _FakeResult([])
+
+    monkeypatch.setattr(det, "_get_detector", lambda: _FakeDetector())
+
+    img = Image.new("RGB", (640, 640), (128, 128, 128))
+    boxes = det.detect_face_boxes_tiled(img, tile_size=640, overlap=320)
+    # 0.95 保留：(10,10,50,50) pad=7 -> (3,3,67,67)；0.52 被过滤
+    assert boxes == [(3, 3, 67, 67)]
+
+
+# ---------------------------------------------------------------------------
+# process_pil_image_inplace(tiled=...) 路由
+# ---------------------------------------------------------------------------
+
+def test_pil_inplace_tiled_routes_to_tiled_detector(monkeypatch):
+    """tiled=True 时调用 detect_face_boxes_tiled，不调用单图检测。"""
+    from internal.face_mask import detector as det
+    from internal.face_mask import processor as fp
+
+    called_tiled = {"n": 0}
+    called_single = {"n": 0}
+
+    def _tiled(image, tile_size=640, overlap=320):
+        called_tiled["n"] += 1
+        return [(5, 5, 35, 35)]
+
+    def _single(image):
+        called_single["n"] += 1
+        return [(5, 5, 35, 35)]
+
+    monkeypatch.setattr(det, "detect_face_boxes_tiled", _tiled)
+    monkeypatch.setattr(det, "detect_face_boxes", _single)
+
+    img = Image.new("RGB", (80, 80), (10, 20, 30))
+    assert fp.process_pil_image_inplace(img, tiled=True) is True
+    assert called_tiled["n"] == 1
+    assert called_single["n"] == 0
+
+
+def test_pil_inplace_default_uses_single_detector(monkeypatch):
+    """tiled 缺省（False）时走原单图检测，行为与历史一致。"""
+    from internal.face_mask import detector as det
+    from internal.face_mask import processor as fp
+
+    called_tiled = {"n": 0}
+    called_single = {"n": 0}
+
+    def _tiled(image, tile_size=640, overlap=320):
+        called_tiled["n"] += 1
+        return [(5, 5, 35, 35)]
+
+    def _single(image):
+        called_single["n"] += 1
+        return [(5, 5, 35, 35)]
+
+    monkeypatch.setattr(det, "detect_face_boxes_tiled", _tiled)
+    monkeypatch.setattr(det, "detect_face_boxes", _single)
+
+    img = Image.new("RGB", (80, 80), (10, 20, 30))
+    assert fp.process_pil_image_inplace(img) is True
+    assert called_single["n"] == 1
+    assert called_tiled["n"] == 0

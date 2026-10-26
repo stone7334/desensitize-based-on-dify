@@ -37,7 +37,6 @@ from core.rag.extractor.doc_converter import (
 )
 from extensions.ext_database import db
 from internal.txt_mask.text_encoding import read_text_file
-from libs.datetime_utils import beijing_now
 from libs.login import current_account_with_tenant, login_required
 from models.account import TenantAccountJoin, TenantAccountRole
 from models.dataset import Dataset
@@ -177,6 +176,16 @@ def _serialize_task_file(f: DocMaskingTaskFile) -> dict:
         "text_entities_count": f.text_entities_count,
         "image_entities_count": f.image_entities_count,
         "images_masked_count": f.images_masked_count,
+        # LLM usage collected while masking this file (same口径 as the
+        # detection task files): Tokens = prompt + completion, 速率 is derived
+        # client-side from total_tokens / file elapsed, and 生成速率 is the
+        # conservative lower bound completion_tokens / summed per-call latency.
+        "total_tokens": f.total_tokens,
+        "completion_tokens": f.completion_tokens,
+        "llm_latency": f.llm_latency,
+        "generation_rate": (
+            round(f.completion_tokens / f.llm_latency, 2) if f.completion_tokens and f.llm_latency else None
+        ),
         "progress_history": f.progress_history,
         "error_message": f.error_message,
         "masked_at": f.masked_at.isoformat() if f.masked_at else None,
@@ -187,7 +196,12 @@ def _serialize_task_file(f: DocMaskingTaskFile) -> dict:
     }
 
 
-def _serialize_task(task: DocMaskingTask, include_files: bool = False, files: list | None = None) -> dict:
+def _serialize_task(
+    task: DocMaskingTask,
+    include_files: bool = False,
+    files: list | None = None,
+    usage_totals: dict[str, Any] | None = None,
+) -> dict:
     """Convert a DocMaskingTask row to a JSON-serialisable dict."""
     result: dict[str, Any] = {}
     try:
@@ -217,22 +231,46 @@ def _serialize_task(task: DocMaskingTask, include_files: bool = False, files: li
         logger.exception("[_serialize_task] Error serializing doc masking task %s", task.id)
         return {"id": getattr(task, "id", "unknown"), "error": "Serialization failed"}
 
-    if include_files:
+    # Resolve file rows (used both for `files` output and for LLM-usage totals).
+    resolved_files: list[DocMaskingTaskFile] | None = files
+    if include_files and resolved_files is None:
         try:
-            if files is None:
-                rows = db.session.scalars(
-                    select(DocMaskingTaskFile)
-                    .where(DocMaskingTaskFile.task_id == task.id)
-                    .order_by(DocMaskingTaskFile.created_at.asc(), DocMaskingTaskFile.id.asc())
-                ).all()
-                result["files"] = [_serialize_task_file(f) for f in rows]
-            else:
-                result["files"] = [_serialize_task_file(f) for f in files]
+            resolved_files = db.session.scalars(
+                select(DocMaskingTaskFile)
+                .where(DocMaskingTaskFile.task_id == task.id)
+                .order_by(DocMaskingTaskFile.created_at.asc(), DocMaskingTaskFile.id.asc())
+            ).all()
         except Exception:
             logger.exception("[_serialize_task] Failed to load files for doc masking task %s", task.id)
-            result["files"] = []
+            resolved_files = []
+
+    # Task-level LLM usage = sum of per-file metrics (mirrors detection task serializer).
+    if usage_totals is None and resolved_files is not None:
+        usage_totals = _sum_file_usage(resolved_files)
+    result["total_tokens"] = (usage_totals or {}).get("total_tokens", 0)
+    result["total_completion_tokens"] = (usage_totals or {}).get("total_completion_tokens")
+    result["total_llm_latency"] = (usage_totals or {}).get("total_llm_latency")
+
+    if include_files:
+        result["files"] = [_serialize_task_file(f) for f in (resolved_files or [])]
 
     return result
+
+
+def _sum_file_usage(files: list[DocMaskingTaskFile]) -> dict[str, Any]:
+    """Aggregate per-file LLM-usage metrics into task-level totals."""
+    total_tokens = 0
+    completion_tokens = 0.0
+    llm_latency = 0.0
+    for f in files:
+        total_tokens += f.total_tokens or 0
+        completion_tokens += f.completion_tokens or 0
+        llm_latency += f.llm_latency or 0
+    return {
+        "total_tokens": int(total_tokens),
+        "total_completion_tokens": completion_tokens or None,
+        "total_llm_latency": llm_latency or None,
+    }
 
 
 def _validate_docx_file_paths(paths: list[str]) -> list[tuple[str, str]]:
@@ -441,8 +479,29 @@ class DocMaskingTaskListApi(Resource):
             query.order_by(DocMaskingTask.created_at.desc()).offset((page - 1) * limit).limit(limit)
         ).all()
 
+        # One grouped aggregate query for task-level LLM usage across the page.
+        usage_by_task: dict[str, dict[str, Any]] = {}
+        if tasks:
+            task_ids = [t.id for t in tasks]
+            agg_rows = db.session.execute(
+                select(
+                    DocMaskingTaskFile.task_id,
+                    func.coalesce(func.sum(DocMaskingTaskFile.total_tokens), 0).label("total_tokens"),
+                    func.sum(DocMaskingTaskFile.completion_tokens).label("completion_tokens"),
+                    func.sum(DocMaskingTaskFile.llm_latency).label("llm_latency"),
+                )
+                .where(DocMaskingTaskFile.task_id.in_(task_ids))
+                .group_by(DocMaskingTaskFile.task_id)
+            ).all()
+            for task_id, total_tokens, completion_tokens, llm_latency in agg_rows:
+                usage_by_task[str(task_id)] = {
+                    "total_tokens": int(total_tokens or 0),
+                    "total_completion_tokens": completion_tokens or None,
+                    "total_llm_latency": llm_latency or None,
+                }
+
         return {
-            "tasks": [_serialize_task(t) for t in tasks],
+            "tasks": [_serialize_task(t, usage_totals=usage_by_task.get(str(t.id))) for t in tasks],
             "total": total_count,
             "page": page,
             "limit": limit,
@@ -720,6 +779,19 @@ class DocMaskingTaskRunApi(Resource):
             elif first_ext in VIDEO_EXTS:
                 stage_seed = "v_decode"
 
+        # Task-level started_at comes from the files (first file's actual
+        # start), never from the queue time: a task waiting behind an
+        # executing one must not count the wait as execution time. File rows
+        # keep their original started_at across re-runs, so a resume keeps
+        # the first-ever start; a fresh task stays NULL until the worker
+        # derives the real value once files finish.
+        earliest_started = db.session.scalar(
+            select(func.min(DocMaskingTaskFile.started_at)).where(
+                DocMaskingTaskFile.task_id == task_id_str,
+                DocMaskingTaskFile.started_at.isnot(None),
+            )
+        )
+
         db.session.execute(
             DocMaskingTask.__table__.update()
             .where(DocMaskingTask.id == task_id_str)
@@ -735,7 +807,7 @@ class DocMaskingTaskRunApi(Resource):
                 current_stage=stage_seed,
                 completed_files=completed_count,
                 failed_files=failed_count,
-                started_at=beijing_now(),
+                started_at=earliest_started,
                 completed_at=None,
             )
         )
@@ -772,7 +844,7 @@ class DocMaskingTaskProgressApi(Resource):
         ).all()
 
         return {
-            "task": _serialize_task(task),
+            "task": _serialize_task(task, files=files),
             "files": [_serialize_task_file(f) for f in files],
         }, 200
 
@@ -1084,6 +1156,22 @@ class DocMaskingTaskStopApi(Resource):
             return {"error": "Task is not running."}, 400
 
         task.status = DocMaskingTaskStatus.INTERRUPTED
+        # Settle unfinished files to INTERRUPTED in the same transaction: the
+        # worker polls the interrupt flag only at file boundaries and returns
+        # without touching file rows, so the in-flight MASKING row and queued
+        # PENDING rows would otherwise render as 脱敏中/排队中 forever (even
+        # after page reloads) until a re-run resets them — the re-run reset
+        # already covers INTERRUPTED rows.  If the worker is mid-file when
+        # the flag lands, it still completes that file and truthfully marks
+        # it MASKED, overwriting this settle.
+        db.session.execute(
+            DocMaskingTaskFile.__table__.update()
+            .where(
+                DocMaskingTaskFile.task_id == task.id,
+                DocMaskingTaskFile.status.in_([DocMaskingTaskFileStatus.PENDING, DocMaskingTaskFileStatus.MASKING]),
+            )
+            .values(status=DocMaskingTaskFileStatus.INTERRUPTED)
+        )
         db.session.commit()
 
         return _serialize_task(task), 200

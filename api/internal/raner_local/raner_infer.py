@@ -48,6 +48,9 @@ if "transformers.onnx" not in sys.modules:
     sys.modules["transformers.onnx"] = _onnx_mod
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -461,6 +464,37 @@ def regex_pii_extract(text: str):
     return res
 
 
+_detection_usage_sink: ContextVar[list[dict[str, Any]] | None] = ContextVar(
+    "detection_usage_sink", default=None
+)
+"""Per-context collector of detection-call usage metadata.
+
+Set only by :func:`collect_detection_usage`. Masking tasks use it to
+aggregate token/latency metrics per file: the per-format maskers call
+:func:`get_all_sensitive_info` without asking for metadata, so a parameter
+would have to be threaded through every masker. A ContextVar keeps those
+pipelines untouched and is safe because all maskers run detection
+synchronously in the worker's own context (no thread pools involved).
+"""
+
+
+@contextmanager
+def collect_detection_usage() -> Iterator[list[dict[str, Any]]]:
+    """Collect usage metadata of every detection call made in this context.
+
+    Yields a list that :func:`get_all_sensitive_info` appends one metadata
+    dict to per call (``prompt_tokens`` / ``completion_tokens`` /
+    ``total_tokens`` / ``latency``). Callers sum the entries into per-file
+    totals; with no active collector the detection path is unchanged.
+    """
+    sink: list[dict[str, Any]] = []
+    token = _detection_usage_sink.set(sink)
+    try:
+        yield sink
+    finally:
+        _detection_usage_sink.reset(token)
+
+
 def get_all_sensitive_info(
     text: str,
     mode: str = "1",
@@ -493,19 +527,31 @@ def get_all_sensitive_info(
     ``privacy_level`` 字段（``"PL1"``–``"PL4"``）。
 
     当 ``return_metadata=True`` 时返回 ``(entities, metadata)`` 元组。
+    若当前上下文开启了 :func:`collect_detection_usage`，即使
+    ``return_metadata=False`` 也会向引擎索取 metadata 并追加到收集器。
     """
+    # Masking tasks wrap each file in ``collect_detection_usage`` so the
+    # per-format maskers record usage without passing a parameter down.
+    sink = _detection_usage_sink.get()
+    want_metadata = return_metadata or sink is not None
+
     if mode in {"2", "3"}:
         _logger.info("Routing to MemPrivacy mode=%s (tenant_id=%s)", mode, tenant_id)
         from internal.memprivacy.memprivacy_infer import memprivacy_predict
 
-        return memprivacy_predict(
-            text, tenant_id=tenant_id or "", mode=mode, return_metadata=return_metadata, scope_ctx=scope_ctx
+        result = memprivacy_predict(
+            text, tenant_id=tenant_id or "", mode=mode, return_metadata=want_metadata, scope_ctx=scope_ctx
         )
+        entities, metadata = result if want_metadata else (result, None)
+    else:
+        _logger.info("Routing to RaNER+regex mode")
+        ner_ents = raner_predict(text)
+        reg_ents = regex_pii_extract(text)
+        entities = ner_ents + reg_ents
+        metadata = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0} if want_metadata else None
 
-    _logger.info("Routing to RaNER+regex mode")
-    ner_ents = raner_predict(text)
-    reg_ents = regex_pii_extract(text)
-    entities = ner_ents + reg_ents
+    if sink is not None and metadata:
+        sink.append(metadata)
     if return_metadata:
-        return entities, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        return entities, metadata
     return entities

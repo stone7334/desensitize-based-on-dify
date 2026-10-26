@@ -309,3 +309,40 @@ def test_split_off_keeps_one_call_per_row(monkeypatch):
     _details, _ticks = _run(wb, _make_settings(batch_split=False))
 
     assert len(calls) == 3
+
+
+# ---------------------------------------------------------------------------
+# Progress denominator must equal the actual batch count
+# ---------------------------------------------------------------------------
+
+
+def test_progress_total_matches_batches_with_header_prefix(monkeypatch):
+    # header_rows=1 makes every data cell carry a ``列名\n值`` prefix; the
+    # first-pass denominator must measure those prefixed texts, otherwise
+    # real batches exceed the simulated total (e.g. 32/30).
+    calls = _install_fake_detector(monkeypatch, lambda text, n: _phone_entities(text))
+    header = ["姓名", "电话", "备注"]
+    rows = [[f"text-{i}", f"138{i:08d}", "x" * 900] for i in range(6)]
+    wb = _make_workbook([[header, *rows]])
+
+    _details, ticks = _run(wb, _make_settings(header_rows=1, batch_max_chars=1000))
+
+    assert len(calls) > 1  # the 1000-char cap really splits batches here
+    assert ticks[0] == (0, len(calls))
+    assert ticks[-1] == (len(calls), len(calls))
+    assert all(done <= total for done, total in ticks)
+
+
+def test_progress_total_matches_batches_with_oversize_first_row(monkeypatch):
+    # An oversize first row must occupy exactly one batch in both the
+    # simulation and the real batcher (no phantom flush of empty pending).
+    calls = _install_fake_detector(monkeypatch, lambda text, n: _phone_entities(text))
+    big = "13811111111" + "x" * 6000
+    wb = _make_workbook([[[big], ["13822222222"], ["13833333333"]]])
+
+    _details, ticks = _run(wb, _make_settings(batch_max_chars=1000))
+
+    assert len(calls) == 2  # [big], [row2 + row3]
+    assert ticks[0] == (0, 2)
+    assert ticks[-1] == (2, 2)
+    assert all(done <= total for done, total in ticks)

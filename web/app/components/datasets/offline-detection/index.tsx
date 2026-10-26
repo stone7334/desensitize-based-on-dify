@@ -2,6 +2,7 @@
 import type { FC } from 'react'
 import type { LocalFileDetectionTime, LocalFilePerStage, LocalFileSortDir, LocalFileSortField, LocalFileStage } from '../sensitive-detection/components/local-file-list'
 import type { DetectionTask, DetectionTaskFile } from '@/service/knowledge/detection-tasks'
+import type { FolderNode } from '@/service/knowledge/file-manager'
 import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
 import { Button } from '@langgenius/dify-ui/button'
 import { cn } from '@langgenius/dify-ui/cn'
@@ -33,6 +34,8 @@ import {
 import {
   fetchFiles,
   fetchFolderTree,
+  filterFolderTree,
+  RESTRICTED_SYSTEM_FOLDER_KINDS,
 } from '@/service/knowledge/file-manager'
 import { fetchSensitiveEntitiesSummary } from '@/service/knowledge/sensitive-detection'
 import { useInvalidDocumentList } from '@/service/knowledge/use-document'
@@ -313,7 +316,30 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
     queryFn: () => fetchFolderTree(datasetId),
     staleTime: 30_000,
   })
-  const tree = treeRes?.tree ?? []
+  const rawTree = useMemo(() => treeRes?.tree ?? [], [treeRes])
+  // 批次页左栏只展示 01 敏感文档（用户库）：02 速检文档 / 03 脱敏后文档
+  // 由流水线维护，用户不会在这里选它们。
+  const tree = useMemo(() => filterFolderTree(rawTree, RESTRICTED_SYSTEM_FOLDER_KINDS), [rawTree])
+
+  // 上次记住的目录若正好是被隐藏的系统库，清空选择，避免右栏继续展示它。
+  useEffect(() => {
+    if (!currentPath || !rawTree.length)
+      return
+    const findKind = (nodes: FolderNode[]): string | undefined => {
+      for (const node of nodes) {
+        if (node.id === currentPath)
+          return node.kind
+        const hit = node.children.length ? findKind(node.children) : undefined
+        if (hit)
+          return hit
+      }
+      return undefined
+    }
+    const kind = findKind(rawTree)
+    if (kind && RESTRICTED_SYSTEM_FOLDER_KINDS.includes(kind))
+      // eslint-disable-next-line react/set-state-in-effect -- 清理指向已隐藏目录的历史选择
+      setCurrentPath('')
+  }, [currentPath, rawTree, setCurrentPath])
 
   // Right panel: files directly under the selected folder. The tree/folder
   // UI is folder-scoped exactly like 文档管理 (no "all files" root view).

@@ -25,6 +25,24 @@ export type TopRiskFile = {
   top_types: FileTypeDistributionItem[]
 }
 
+// Per-extension grade composition (stacked bar, mirrors the analysis page).
+export type ExtGradeRow = {
+  'ext': string
+  'PL4': number
+  'PL3-3': number
+  'PL3-2': number
+  'PL3-1': number
+  'PL2': number
+}
+
+// One day of the 14-day grading trend (PL3 sub-grades merged server-side).
+export type TrendDayRow = {
+  date: string
+  PL4: number
+  PL3: number
+  PL2: number
+}
+
 export type FileGradingSummaryResponse = {
   total_files: number
   grade_counts: Record<FileGrade, number>
@@ -32,6 +50,8 @@ export type FileGradingSummaryResponse = {
   high_risk_ratio: number
   entity_type_distribution: FileTypeDistributionItem[]
   top_risk_files: TopRiskFile[]
+  ext_grade_distribution: ExtGradeRow[]
+  trend_14d: TrendDayRow[]
 }
 
 export type GradedFile = {

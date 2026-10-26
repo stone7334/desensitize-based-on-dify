@@ -78,6 +78,7 @@
   "detectionTasks.col.taskName": "任务名称",
   "detectionTasks.col.tokens": "Tokens",
   "detectionTasks.detail.completedAt": "完成: {{time}}",
+  "detectionTasks.detail.createdAt": "建立: {{time}}",
   "detectionTasks.detail.delete": "删除",
   "detectionTasks.detail.failedFiles": "失败文件: {{failed}}",
   "detectionTasks.detail.fileProgress": "文件进度: {{progress}}",
