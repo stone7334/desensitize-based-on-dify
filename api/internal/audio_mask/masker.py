@@ -791,20 +791,32 @@ class AudioMaskedOutput:
 
         ``.wav`` is written directly by soundfile (16-bit PCM); every other
         container is encoded by one ffmpeg call from a temp wav.
+
+        ``_saved`` is flipped **only after** the write succeeds so that a
+        caller whose first attempt fails (e.g. ``_masked_obj_to_bytes``
+        tries ``save(BytesIO())`` and the type mismatch surfaces before
+        anything is written) can retry with a real disk path — the outer
+        fallback expects to be able to call ``save(tmp_path)`` after a
+        failed in-memory probe.
         """
         if self._saved:
             raise RuntimeError("AudioMaskedOutput.save() must be called exactly once")
-        self._saved = True
         try:
             import soundfile as sf
 
             if self._source_ext == "wav":
                 sf.write(output_path, self._samples, self._sample_rate, subtype="PCM_16")
-                return
-            ffmpeg = _require_ffmpeg()
-            tmp_wav = os.path.join(self._tmp_dir, "masked_16k.wav")
-            sf.write(tmp_wav, self._samples, self._sample_rate, subtype="PCM_16")
-            _encode_from_wav(ffmpeg, tmp_wav, output_path)
+            else:
+                ffmpeg = _require_ffmpeg()
+                tmp_wav = os.path.join(self._tmp_dir, "masked_16k.wav")
+                sf.write(tmp_wav, self._samples, self._sample_rate, subtype="PCM_16")
+                _encode_from_wav(ffmpeg, tmp_wav, output_path)
+        except Exception:
+            # Leave ``_saved`` as False so the caller can retry (notably the
+            # doc-masking task's disk fallback in ``_upload_output_to_storage``).
+            raise
+        else:
+            self._saved = True
         finally:
             shutil.rmtree(self._tmp_dir, ignore_errors=True)
 
@@ -852,7 +864,7 @@ def mask_audio_file(
     if _bytes is not None:
         _tmp_prep_dir = tempfile.mkdtemp(prefix="dify_mask_audio_prep_")
         _tmp_input_to_cleanup = os.path.join(_tmp_prep_dir, f"input.{file_ext or 'wav'}")
-        pathlib.Path(_tmp_input_to_cleanup).write_bytes(_bytes)
+        Path(_tmp_input_to_cleanup).write_bytes(_bytes)
         file_path = _tmp_input_to_cleanup
 
     import numpy as np

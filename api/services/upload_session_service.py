@@ -115,6 +115,15 @@ def _list_uploaded_chunk_indexes(*, session_id: str) -> list[int]:
     return [int(r) for r in rows]
 
 
+def _delete_storage_objects(keys: list[str]) -> None:
+    """Best-effort delete of final-file objects (overwritten by a new upload)."""
+    for key in keys:
+        try:
+            storage.delete(key)
+        except Exception:
+            logger.exception("cleanup: failed to delete stale object %s", key)
+
+
 def _delete_chunk_storage_objects(*, session_id: str) -> None:
     """Best-effort delete of every temp chunk object for the session.
 
@@ -154,6 +163,7 @@ class UploadSessionService:
         ext: str,
         content: bytes,
         file_hash: str,
+        conflict_policy: str = "rename",
     ) -> tuple[UserUploadSession, UserUploadFile]:
         """Persist a small file in one go.
 
@@ -172,6 +182,14 @@ class UploadSessionService:
             dataset_id=dataset_id,
             owner_id=owner_id,
             incoming_bytes=size_bytes,
+        )
+        original_name, stale_keys = FileManagerService.resolve_name_conflict(
+            tenant_id=tenant_id,
+            dataset_id=dataset_id,
+            owner_id=owner_id,
+            folder_id=folder_id,
+            name=original_name,
+            policy=conflict_policy,
         )
 
         storage_key = FileManagerService.make_file_storage_key(
@@ -210,6 +228,7 @@ class UploadSessionService:
         db.session.commit()
         db.session.refresh(file_row)
         db.session.refresh(session_row)
+        _delete_storage_objects(stale_keys)
         return session_row, file_row
 
     # ------------------------------------------------------------------
@@ -434,6 +453,7 @@ class UploadSessionService:
         dataset_id: str,
         owner_id: str,
         session_id: str,
+        conflict_policy: str = "rename",
     ) -> UserUploadFile:
         """Concatenate all chunks into the final storage object.
 
@@ -508,11 +528,20 @@ class UploadSessionService:
             raise ValueError(session_row.error_message)
         storage.save(final_key, merged)
 
+        final_name, stale_keys = FileManagerService.resolve_name_conflict(
+            tenant_id=tenant_id,
+            dataset_id=dataset_id,
+            owner_id=owner_id,
+            folder_id=session_row.folder_id,
+            name=session_row.original_name,
+            policy=conflict_policy,
+        )
+
         file_row = UserUploadFile(
             tenant_id=tenant_id,
             dataset_id=dataset_id,
             owner_id=owner_id,
-            original_name=session_row.original_name,
+            original_name=final_name,
             ext=session_row.ext,
             size_bytes=session_row.size_bytes,
             storage_key=final_key,
@@ -527,12 +556,14 @@ class UploadSessionService:
         )
         session_row.status = UploadSessionStatus.SUCCESS
         session_row.storage_key = final_key
+        session_row.original_name = final_name
         session_row.uploaded_count = session_row.total_chunks
         db.session.add(session_row)
         db.session.commit()
 
         # Best-effort temp storage cleanup *after* the commit.
         _delete_chunk_storage_objects(session_id=session_id)
+        _delete_storage_objects(stale_keys)
 
         db.session.refresh(file_row)
         return file_row

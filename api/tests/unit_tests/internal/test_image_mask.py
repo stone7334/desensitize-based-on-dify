@@ -8,6 +8,7 @@ multi-page TIFF guard, and interrupt/error propagation.
 """
 
 import io
+import json
 import os
 
 import pytest
@@ -146,6 +147,35 @@ def test_mask_returns_stats_and_entity_details(tmp_path, monkeypatch):
     out_path = str(tmp_path / "pic_masked.png")
     output.save(out_path)
     assert Image.open(out_path).format == "PNG"
+
+
+def test_mask_bytes_input_uses_json_safe_image_label(monkeypatch):
+    """Bytes input must never leak raw file bytes into the entity details.
+
+    The doc-masking task always hands this masker in-memory bytes, and the
+    resulting entities are persisted as JSONB — so every entity field,
+    including the image label, has to be JSON-serialisable. Regression: the
+    label used to be ``file_path`` itself (bytes), which made the JSONB
+    update fail with "Object of type bytes is not JSON serializable".
+    """
+    _patch_engines(monkeypatch, burned=_png_bytes((0, 0, 0)))
+    captured: dict[str, object] = {}
+
+    def _fake_detect(img_bytes, image_url, *args, **kwargs):
+        captured["image_url"] = image_url
+        return [_sample_entity()]
+
+    monkeypatch.setattr(image_masker, "detect_image_entities", _fake_detect)
+
+    _, stats = image_masker.mask_image_file(_png_bytes(), "tenant", "1", file_ext="png")
+
+    # The label handed to the engine (copied into every entity's
+    # ``image_url``) and the detail's ``image_part`` must both be strings.
+    assert isinstance(captured["image_url"], str)
+    detail = stats["image_entities"][0]
+    assert isinstance(detail["image_part"], str)
+    # The whole entity list must survive the JSONB write unchanged.
+    json.dumps(stats["image_entities"])
 
 
 def test_mask_no_entities_returns_original_copy(tmp_path, monkeypatch):

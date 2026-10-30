@@ -121,7 +121,7 @@ _limits_cache: dict[str, Any] = {"expires_at": 0.0, "values": dict(_DEFAULT_LIMI
 # Grouped for the Settings tab UI; the flat set is what upload enforcement
 # checks against.  Kept in sync with DOC_MASKING_ALLOWED_EXTENSIONS.
 PROCESSABLE_EXTENSION_GROUPS: dict[str, list[str]] = {
-    "document": ["docx", "doc", "xlsx", "xls", "pdf", "pptx", "txt", "csv", "html", "htm"],
+    "document": ["docx", "doc", "xlsx", "xls", "pdf", "pptx", "txt", "csv", "html", "htm", "xml", "js", "css"],
     "image": ["jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff"],
     "audio": ["wav", "mp3", "flac", "m4a", "aac", "ogg", "opus", "amr"],
     "video": ["mp4", "mov", "m4v", "mkv", "avi", "webm", "flv", "wmv", "mpg", "mpeg", "ts"],
@@ -130,6 +130,12 @@ PROCESSABLE_EXTENSION_GROUPS: dict[str, list[str]] = {
 PROCESSABLE_EXTENSIONS: frozenset[str] = frozenset(
     ext for exts in PROCESSABLE_EXTENSION_GROUPS.values() for ext in exts
 )
+
+# Same-name handling when a file lands in a folder that already has one with
+# the same name: ``reject`` fails the upload, ``overwrite`` replaces the old
+# file, ``rename`` appends `` (1)``, `` (2)`` …  Chosen by the user in the
+# upload conflict dialog; ``rename`` is the safe default.
+CONFLICT_POLICIES: frozenset[str] = frozenset({"reject", "overwrite", "rename"})
 
 _allowed_exts_cache: dict[str, Any] = {"expires_at": 0.0, "values": set(PROCESSABLE_EXTENSIONS)}
 
@@ -271,6 +277,26 @@ def update_allowed_extensions(exts: list[str]) -> set[str]:
     get_enabled_extensions(force_refresh=True)
     get_gate_status(force_refresh=True)
     return get_enabled_extensions()
+
+
+def normalize_double_suffix_ext(filename: str, fallback_ext: str) -> str:
+    """Return the real extension when the browser has stamped a trailing
+    download marker onto the file name (``foo.js.下载`` / ``bar.js.download``).
+
+    Only ``.js`` is normalised right now — keeps the rule tight so legitimate
+    double extensions elsewhere are untouched.  Extend the ``if`` list when
+    another suffix hits the same Chrome/Edge rename behaviour.
+
+    Args:
+        filename: ``original_name`` from the upload request — the full file
+            name the user picked in their OS file picker.
+        fallback_ext: extension derived via ``os.path.splitext`` or supplied
+            by the front-end, used verbatim when the filename doesn't match a
+            known double-suffix pattern.
+    """
+    if ".js." in filename.lower():
+        return "js"
+    return fallback_ext.lower()
 
 
 def enforce_extension_allowed(ext: str) -> None:
@@ -1094,6 +1120,84 @@ class FileManagerService:
             db.session.delete(row)
         db.session.commit()
         return len(rows), storage_keys
+
+    # ------------------------------------------------------------------
+    # Same-name conflicts (same folder, same owner)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def find_name_conflicts(
+        *,
+        tenant_id: str,
+        dataset_id: str,
+        owner_id: str,
+        folder_id: str | None,
+        names: list[str],
+    ) -> list[str]:
+        """Return the distinct names among ``names`` already present in the folder."""
+        if not names:
+            return []
+        stmt = select(UserUploadFile.original_name).where(
+            UserUploadFile.tenant_id == tenant_id,
+            UserUploadFile.dataset_id == dataset_id,
+            UserUploadFile.owner_id == owner_id,
+            UserUploadFile.original_name.in_(list(set(names))),
+        )
+        if folder_id is None:
+            stmt = stmt.where(UserUploadFile.folder_id.is_(None))
+        else:
+            stmt = stmt.where(UserUploadFile.folder_id == folder_id)
+        existing = set(db.session.scalars(stmt).all())
+        return list(dict.fromkeys(name for name in names if name in existing))
+
+    @staticmethod
+    def resolve_name_conflict(
+        *,
+        tenant_id: str,
+        dataset_id: str,
+        owner_id: str,
+        folder_id: str | None,
+        name: str,
+        policy: str,
+    ) -> tuple[str, list[str]]:
+        """Apply ``policy`` to a same-name collision right before inserting.
+
+        Returns ``(final_name, stale_storage_keys)``.  For ``overwrite`` the
+        existing rows are deleted in the caller's transaction and their storage
+        objects must be removed by the caller *after* the commit — a failed
+        insert then leaves the old file intact instead of losing both.
+        """
+        if policy not in CONFLICT_POLICIES:
+            raise ValueError(f"未知的同名文件处理策略：{policy}")
+
+        base = (
+            UserUploadFile.tenant_id == tenant_id,
+            UserUploadFile.dataset_id == dataset_id,
+            UserUploadFile.owner_id == owner_id,
+        )
+        folder = (
+            UserUploadFile.folder_id.is_(None) if folder_id is None else UserUploadFile.folder_id == folder_id
+        )
+
+        all_names = set(db.session.scalars(select(UserUploadFile.original_name).where(*base, folder)).all())
+        if name not in all_names:
+            return name, []
+        if policy == "reject":
+            raise ValueError(f"同名文件已存在：{name}")
+
+        if policy == "overwrite":
+            rows = db.session.scalars(
+                select(UserUploadFile).where(*base, folder, UserUploadFile.original_name == name)
+            ).all()
+            for row in rows:
+                db.session.delete(row)
+            return name, [row.storage_key for row in rows]
+
+        stem, suffix = os.path.splitext(name)
+        index = 1
+        while f"{stem} ({index}){suffix}" in all_names:
+            index += 1
+        return f"{stem} ({index}){suffix}", []
 
     # ------------------------------------------------------------------
     # Quota

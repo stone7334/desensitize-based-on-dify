@@ -1444,6 +1444,18 @@ def _html_resource_dir_for(html_path: str) -> str | None:
     Accepts both ``<stem>.files`` (dot) and ``<stem>_files`` (underscore,
     the browser "save complete webpage" convention); ``.files`` wins when
     both exist.
+
+    NOTE (future): this helper walks the local file system — it is specific
+    to the masking pipeline, which writes masked copies next to originals
+    on disk.  When masking is migrated to the file-manager / UploadFolder
+    model (sibling ``.files`` folders represented as UserUploadFolder rows,
+    not physical directories), replace both ``html-preview`` and
+    ``html-resource`` endpoints here with the UUID-based
+    ``controllers.console.raner.file_manager.FileManagerHtmlResourceApi``
+    and its folder-tree-based helpers.  The three pure-logic helpers below
+    (``_rewrite_html_refs_to_api`` / ``_is_html_resource_ref`` /
+    ``_html_rel_path``) are shared and stay — only the resource lookup
+    source swaps from ``os.path.join`` + ``realpath`` to the folder tree.
     """
     directory = os.path.dirname(html_path)
     stem = os.path.splitext(os.path.basename(html_path))[0]
@@ -1533,7 +1545,7 @@ class DocMaskingHtmlPreviewApi(Resource):
     @console_ns.doc(description="Serve an HTML file with resource refs rewritten to API URLs")
     @console_ns.doc(params={
         "dataset_id": "Dataset ID",
-        "path": "Absolute local html file path",
+        "path": "Local absolute path, filemanager://<file_id>/<name> identifier, or masked storage key",
         "task_file_id": "Optional: masked task file id whose entities to highlight",
         "panel": "Optional: 'original' (default) or 'masked' — controls highlight bg",
     })
@@ -1546,25 +1558,96 @@ class DocMaskingHtmlPreviewApi(Resource):
         _check_dataset_permission(dataset_id_str, current_user)
 
         raw_path = request.args.get("path") or ""
-        normalized = _validate_local_file_path(raw_path, {"html", "htm"})
         panel = request.args.get("panel") or "original"
         task_file_id = request.args.get("task_file_id")
 
         from lxml import html as lxml_html
+        from werkzeug.exceptions import Forbidden, NotFound
 
+        from extensions.ext_storage import storage as _storage
         from internal.html_mask.masker import highlight_html_entities, tag_html_image_entities
 
-        raw = pathlib.Path(normalized).read_bytes()
+        from .file_manager import _find_html_resource_dir_row
+        from .file_manager import _rewrite_html_refs_to_api as _rewrite_html_refs_to_fm_api
+
+        # Three sources, resolved to ``(raw_bytes, file_name, html_row)``:
+        # * ``filemanager://<id>/<name>`` — 批次页左栏（文档库），内容在 storage，
+        #   同名 ``.files`` 子目录是 UserUploadFolder 行，不是磁盘目录。
+        # * 脱敏副本 storage key — 右栏；产物只写 storage，不带 ``.files``，
+        #   资源仍挂在原文件旁，用 ``task_file_id`` 回查原标识。
+        # * 本地绝对路径 — 旧的浏览目录链路，保持磁盘实现不变。
+        html_row = None
+        normalized = ""
+        if raw_path.startswith(LIBRARY_FILE_PREFIX):
+            file_id = _parse_library_file_ref(raw_path)
+            if not file_id:
+                return {"error": "Invalid filemanager:// identifier"}, 400
+            html_row = FileManagerService.get_file(
+                tenant_id=str(current_user.current_tenant_id),
+                dataset_id=dataset_id_str,
+                owner_id=current_user.id,
+                file_id=file_id,
+            )
+            if html_row is None:
+                raise NotFound("File not found")
+            ext = (html_row.ext or "").lower().lstrip(".")
+            if ext not in ("html", "htm"):
+                raise Forbidden(f"Unsupported file extension .{ext}")
+            try:
+                raw = _storage.load_once(html_row.storage_key)
+            except Exception:
+                raise NotFound("File content missing from storage")
+            file_name = html_row.original_name
+        elif _looks_like_storage_key(raw_path):
+            if not _storage.exists(raw_path):
+                raise NotFound("File not found")
+            try:
+                raw = _storage.load_once(raw_path)
+            except Exception:
+                raise NotFound("File content missing from storage")
+            file_name = os.path.basename(raw_path)
+            if task_file_id:
+                row = db.session.scalar(
+                    select(DocMaskingTaskFile).where(DocMaskingTaskFile.id == task_file_id).limit(1)
+                )
+                if row is not None and row.file_path.startswith(LIBRARY_FILE_PREFIX):
+                    orig_id = _parse_library_file_ref(row.file_path)
+                    html_row = (
+                        FileManagerService.get_file(
+                            tenant_id=str(current_user.current_tenant_id),
+                            dataset_id=dataset_id_str,
+                            owner_id=current_user.id,
+                            file_id=orig_id,
+                        )
+                        if orig_id
+                        else None
+                    )
+        else:
+            normalized = _validate_local_file_path(raw_path, {"html", "htm"})
+            file_name = os.path.basename(normalized)
+            raw = pathlib.Path(normalized).read_bytes()
+
         parser = lxml_html.HTMLParser(encoding=None)
         tree = lxml_html.fromstring(raw, parser=parser)
 
-        stem = os.path.splitext(os.path.basename(normalized))[0]
-        for suffix in (".files", "_files"):
-            candidate_name = f"{stem}{suffix}"
-            candidate_dir = os.path.join(os.path.dirname(normalized), candidate_name)
-            if os.path.isdir(candidate_dir):
-                _rewrite_html_refs_to_api(tree, candidate_name, dataset_id_str, normalized)
-                break
+        if html_row is not None:
+            # 文档库来源：把 ``.files/xxx`` 引用改写到 file-manager 的
+            # html-resource 接口（UUID 寻址，folder 树找 sibling ``.files``）。
+            resource_dir_row = _find_html_resource_dir_row(
+                tenant_id=html_row.tenant_id,
+                dataset_id=dataset_id_str,
+                html_file_row=html_row,
+            )
+            if resource_dir_row is not None:
+                _rewrite_html_refs_to_fm_api(tree, resource_dir_row.name, dataset_id_str, html_row.id)
+        else:
+            stem = os.path.splitext(file_name)[0]
+            for suffix in (".files", "_files"):
+                candidate_name = f"{stem}{suffix}"
+                candidate_dir = os.path.join(os.path.dirname(normalized), candidate_name)
+                if os.path.isdir(candidate_dir):
+                    _rewrite_html_refs_to_api(tree, candidate_name, dataset_id_str, normalized)
+                    break
 
         if task_file_id:
             row = db.session.scalar(
@@ -1581,7 +1664,7 @@ class DocMaskingHtmlPreviewApi(Resource):
             io.BytesIO(out_bytes),
             mimetype="text/html; charset=utf-8",
             as_attachment=False,
-            download_name=os.path.basename(normalized),
+            download_name=file_name,
         )
 
 

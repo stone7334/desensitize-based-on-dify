@@ -13,8 +13,10 @@
  *  • The pump re-syncs with the backend (resume) before sending chunks, so
  *    stale local entries self-heal instead of erroring.
  */
+import type { NameConflictItem, NameConflictPolicy } from '@/service/knowledge/file-manager'
 import { toast } from '@langgenius/dify-ui/toast'
 import {
+  checkNameConflicts,
   ensureFolderPath,
   failUpload,
   fetchAllowedExtensions,
@@ -37,6 +39,8 @@ type PoolEntry = {
   totalChunks: number
   fileHash: string
   paused: boolean
+  /** Same-name handling chosen for this batch, applied at merge time. */
+  conflictPolicy: NameConflictPolicy
 }
 
 // ---------------------------------------------------------------------------
@@ -91,6 +95,21 @@ async function sha256(file: File): Promise<string> {
 function getExt(filename: string): string {
   const idx = filename.lastIndexOf('.')
   return idx >= 0 ? filename.slice(idx + 1).toLowerCase() : ''
+}
+
+/**
+ * Same as getExt, but fixes browser-added double suffixes like `foo.js.下载`
+ * or `bar.js.download` — the real extension is `.js` and the trailing tail
+ * is just a download marker that Chrome/Edge stamp on renamed files.
+ *
+ * Only normalises `.js` for now (keep the rule tight so legitimate double
+ * extensions elsewhere are untouched); extend the `if` list when another
+ * suffix hits the same issue.
+ */
+function normalizeExt(filename: string): string {
+  if (/\.js\./i.test(filename))
+    return 'js'
+  return getExt(filename)
 }
 
 /**
@@ -237,7 +256,7 @@ async function uploadOne(sessionId: string, entry: PoolEntry): Promise<void> {
 
   abortController = null
   try {
-    await mergeUpload(datasetId, sessionId)
+    await mergeUpload(datasetId, sessionId, entry.conflictPolicy)
   }
   catch (e: unknown) {
     const msg = (e as Error)?.message || ''
@@ -294,6 +313,7 @@ export async function resumePumpedSession(
     totalChunks: existing?.totalChunks ?? Math.max(Math.ceil(useFile.size / CHUNK_SIZE), 1),
     fileHash: existing?.fileHash ?? await sha256(useFile),
     paused: false,
+    conflictPolicy: existing?.conflictPolicy ?? 'rename',
   })
   updateBeforeunload()
   notify()
@@ -311,6 +331,21 @@ export function cancelPumpedSession(sessionId: string): void {
   notify()
 }
 
+/**
+ * Finish a session whose chunks are already all on the server (e.g. the merge
+ * step failed).  No local bytes are needed: flip FAILED -> UPLOADING and retry
+ * the merge.  The target folder comes from the stored session, so the file
+ * still lands where the user originally uploaded it.
+ */
+export async function retryMergePumpedSession(
+  datasetId: string,
+  sessionId: string,
+  conflictPolicy: NameConflictPolicy = 'rename',
+): Promise<void> {
+  await resumeUpload(datasetId, sessionId)
+  await mergeUpload(datasetId, sessionId, conflictPolicy)
+}
+
 export function hasPumpFile(sessionId: string): boolean {
   return pool.has(sessionId)
 }
@@ -323,6 +358,20 @@ export type SubmitResult = {
   picked: number
   queued: number
   skippedType: number
+  /** Files dropped because the user chose 全部跳过 in the conflict dialog. */
+  skippedConflict: number
+}
+
+/** What the user decided when same-name files were detected. */
+export type ConflictDecision = NameConflictPolicy | 'skip'
+
+export type SubmitOptions = {
+  /**
+   * Called once per batch when files already exist under the same name in
+   * their target folder.  Resolve with 'overwrite' / 'rename' / 'skip'.
+   * Omitted -> every conflict falls back to 'rename' (keep both copies).
+   */
+  resolveConflicts?: (conflicts: NameConflictItem[]) => Promise<ConflictDecision>
 }
 
 /**
@@ -336,8 +385,9 @@ export async function submitUploadFiles(
   files: File[],
   folderId: string | null,
   extraEmptyDirs?: string[][],
+  options?: SubmitOptions,
 ): Promise<SubmitResult> {
-  const result: SubmitResult = { picked: files.length, queued: 0, skippedType: 0 }
+  const result: SubmitResult = { picked: files.length, queued: 0, skippedType: 0, skippedConflict: 0 }
   if (files.length === 0)
     return result
   if (submitting) {
@@ -371,7 +421,7 @@ export async function submitUploadFiles(
     let accepted = incoming
     if (allowedExts) {
       accepted = incoming.filter((f) => {
-        const ext = getExt(f.name)
+        const ext = normalizeExt(f.name)
         return ext !== '' && allowedExts!.has(ext)
       })
       result.skippedType = incoming.length - accepted.length
@@ -412,12 +462,41 @@ export async function submitUploadFiles(
     // Step 3 — resolve each file's target folder: a directory upload mirrors
     // its relative sub-path under the currently selected folder.
     type Candidate = { file: File, folderId: string | null }
-    const candidates: Candidate[] = accepted.map(file => ({
+    let candidates: Candidate[] = accepted.map(file => ({
       file,
       folderId: pathToFolderId.get(pathKey(extractSubFolderParts(file))) ?? folderId,
     }))
     if (candidates.length === 0)
       return result
+
+    // Step 3.5 — same-name check.  Folder ids are resolved by now, so the
+    // batch can be checked in one request and the user asked once for the
+    // whole batch instead of per file.
+    let conflictPolicy: NameConflictPolicy = 'rename'
+    if (options?.resolveConflicts) {
+      try {
+        const items = candidates.map(c => ({ folder_id: c.folderId, name: c.file.name }))
+        const { conflicts } = await checkNameConflicts(datasetId, items)
+        if (conflicts.length > 0) {
+          const decision = await options.resolveConflicts(conflicts)
+          if (decision === 'skip') {
+            const keys = new Set(conflicts.map(c => `${c.folder_id ?? ''}::${c.name}`))
+            const before = candidates.length
+            candidates = candidates.filter(c => !keys.has(`${c.folderId ?? ''}::${c.file.name}`))
+            result.skippedConflict = before - candidates.length
+            if (candidates.length === 0)
+              return result
+          }
+          else {
+            conflictPolicy = decision
+          }
+        }
+      }
+      catch (err) {
+        // Permissive on failure — the backend still applies the safe default.
+        console.warn('[upload-pump] conflict check failed', err)
+      }
+    }
 
     // Step 4 — pre-create backend sessions (8 at a time) so 上传历史 shows
     // 排队中 rows immediately.  ``init`` is idempotent on ``file_hash``: a
@@ -431,7 +510,7 @@ export async function submitUploadFiles(
           const totalChunks = Math.max(Math.ceil(candidate.file.size / CHUNK_SIZE), 1)
           const initRes = await initUpload(datasetId, {
             original_name: candidate.file.name,
-            ext: getExt(candidate.file.name) ?? '',
+            ext: normalizeExt(candidate.file.name) ?? '',
             size_bytes: candidate.file.size,
             file_hash: fileHash,
             total_chunks: totalChunks,
@@ -449,6 +528,7 @@ export async function submitUploadFiles(
             totalChunks,
             fileHash,
             paused: false,
+            conflictPolicy,
           })
           result.queued += 1
         }
@@ -503,4 +583,6 @@ async function cleanupOrphans(datasetId: string): Promise<void> {
 export function reportSubmitResult(t: (key: string, opts?: Record<string, unknown>) => string, result: SubmitResult): void {
   if (result.skippedType > 0)
     toast.warning(t('fileManager.uploadTypeSkipped', { ns: 'datasetDocuments', count: result.skippedType }))
+  if (result.skippedConflict > 0)
+    toast.warning(t('fileManager.uploadConflictSkipped', { ns: 'datasetDocuments', count: result.skippedConflict }))
 }

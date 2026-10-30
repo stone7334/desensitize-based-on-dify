@@ -390,9 +390,32 @@ export function uploadChunk(
 export function mergeUpload(
   datasetId: string,
   sessionId: string,
+  conflictPolicy: NameConflictPolicy = 'rename',
 ): Promise<{ file: UserUploadFile }> {
   return post(`/datasets/${datasetId}/file-manager/uploads/merge`, {
-    body: { session_id: sessionId },
+    body: { session_id: sessionId, conflict_policy: conflictPolicy },
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Same-name conflicts
+// ---------------------------------------------------------------------------
+
+/** Same-name handling chosen by the user in the upload conflict dialog. */
+export type NameConflictPolicy = 'reject' | 'overwrite' | 'rename'
+
+export type NameConflictItem = {
+  folder_id: string | null
+  name: string
+}
+
+/** Ask the backend which of these names already exist in their target folders. */
+export function checkNameConflicts(
+  datasetId: string,
+  items: NameConflictItem[],
+): Promise<{ conflicts: NameConflictItem[] }> {
+  return post(`/datasets/${datasetId}/file-manager/files:checkConflicts`, {
+    body: { items },
   })
 }
 

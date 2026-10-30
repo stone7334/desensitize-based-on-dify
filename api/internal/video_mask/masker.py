@@ -1378,10 +1378,17 @@ class VideoMaskedOutput:
         3. 无音轨 → copy every stream 不变。
 
         Temp 目录（抽帧、音轨、可能的重编码临时文件）在 finally 里清理。
+
+        ``_saved`` is flipped **only after** every ffmpeg call and the
+        final file-existence check succeeds — exactly the same rationale as
+        :class:`AudioMaskedOutput.save`: the doc-masking task's in-memory
+        probe (``_masked_obj_to_bytes``) calls ``save(BytesIO())`` which
+        surfaces a type mismatch before any I/O happens.  If we flipped
+        ``_saved`` upfront, the subsequent disk-path retry in
+        ``_upload_output_to_storage`` would be rejected.
         """
         if self._saved:
             raise RuntimeError("VideoMaskedOutput.save() must be called exactly once")
-        self._saved = True
         try:
             ffmpeg = _require_ffmpeg()
 
@@ -1480,6 +1487,10 @@ class VideoMaskedOutput:
                     raise MaskingDetectionError(f"ffmpeg 混流未生成文件：{output_path}")
                 if self._stage_cb is not None:
                     self._stage_cb("v_remux", 1, 1)
+        except Exception:
+            raise
+        else:
+            self._saved = True
         finally:
             shutil.rmtree(self._tmp_dir, ignore_errors=True)
 
@@ -1524,7 +1535,7 @@ def mask_video_file(
     if _bytes is not None:
         _tmp_prep_dir = tempfile.mkdtemp(prefix="dify_mask_video_prep_")
         file_path = os.path.join(_tmp_prep_dir, f"input.{file_ext or 'mp4'}")
-        pathlib.Path(file_path).write_bytes(_bytes)
+        Path(file_path).write_bytes(_bytes)
 
     source_ext = file_ext or os.path.splitext(file_path)[1].lower().lstrip(".")
     if source_ext not in VIDEO_EXTENSIONS:

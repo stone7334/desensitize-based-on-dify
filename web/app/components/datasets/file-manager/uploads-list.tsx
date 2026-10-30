@@ -35,6 +35,7 @@ import {
   hasPumpFile,
   pausePumpedSession,
   resumePumpedSession,
+  retryMergePumpedSession,
 } from './hooks/upload-pump'
 
 function formatFileSize(bytes: number): string {
@@ -169,7 +170,23 @@ const UploadsList: FC<UploadsListProps> = memo(({ datasetId }) => {
         })
       return
     }
-    // Otherwise the bytes are gone (page refresh) — ask the user to re-pick.
+    // All chunks already reached the server (only the merge failed) — retry
+    // it directly.  The target folder is stored on the session, so no local
+    // bytes (and no folder re-selection) are required.
+    if (session.uploaded_count >= session.total_chunks) {
+      retryMergePumpedSession(datasetId, session.id)
+        .then(() => {
+          toast.success(t('fileManager.sessionResumed', { ns: 'datasetDocuments' }))
+          refetch()
+        })
+        .catch((e: unknown) => {
+          toast.error((e as Error)?.message || t('fileManager.sessionResumeFailed', { ns: 'datasetDocuments' }))
+        })
+      return
+    }
+    // Bytes are still missing locally (page refresh) — the browser cannot
+    // read them again by itself, so the user must re-pick the same file.
+    toast.info(t('fileManager.resumeNeedFile', { ns: 'datasetDocuments' }))
     setResumeTarget(session)
     // Reset file input so the same file can be re-selected
     if (fileInputRef.current)
@@ -480,7 +497,14 @@ const UploadsList: FC<UploadsListProps> = memo(({ datasetId }) => {
               {sessions.length === 0 && (
                 <tr>
                   <td colSpan={7} className="h-32 text-center text-sm text-text-tertiary">
-                    {t('fileManager.noSessions', { ns: 'datasetDocuments' })}
+                    {isFetching
+                      ? (
+                          <span className="inline-flex items-center gap-2">
+                            <span className="i-ri-loader-4-line size-4 animate-spin" />
+                            {t('fileManager.sessionsLoading', { ns: 'datasetDocuments' })}
+                          </span>
+                        )
+                      : t('fileManager.noSessions', { ns: 'datasetDocuments' })}
                   </td>
                 </tr>
               )}

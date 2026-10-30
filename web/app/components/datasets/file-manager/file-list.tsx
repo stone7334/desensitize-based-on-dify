@@ -77,12 +77,19 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / GB).toFixed(2)} GB`
 }
 
-// Extensions the preview page can actually render: docx-preview (docx only),
-// Univer (xlsx only), PdfLoader (pdf), plain text (txt/csv), iframe (html),
-// <img> (browser-native raster), <audio>/<video> (browser-native media).
-// Excluded on purpose: doc/xls/pptx (need server-side conversion the
-// file-manager preview endpoint does not do), tif/tiff/amr and
-// mkv/avi/flv/wmv/mpg/mpeg/ts (no browser-native playback).
+// Extensions the preview page can actually render.
+//
+// 直出 file-manager preview 接口（原路径）：
+//   docx-preview (docx) / Univer (xlsx) / PdfLoader (pdf) /
+//   plain text (txt/csv) / iframe (html) / <img> (raster) /
+//   <audio>/<video> (browser-native media)
+//
+// 走 doc-masking 的 local-file-download 通道做服务端转换（新增）：
+//   pptx → 后端 LibreOffice 转 PDF，前端复用 PdfFileCompare 渲染
+//
+// 仍然不可预览的格式：
+//   doc/xls（需另一种转换、暂未接入 filemanager 路径）、
+//   tif/tiff/amr、mkv/avi/flv/wmv/mpg/mpeg/ts（浏览器原生不支持）。
 const PREVIEWABLE_EXTS = new Set([
   'docx',
   'xlsx',
@@ -91,6 +98,7 @@ const PREVIEWABLE_EXTS = new Set([
   'csv',
   'html',
   'htm',
+  'pptx',
   'jpg',
   'jpeg',
   'png',

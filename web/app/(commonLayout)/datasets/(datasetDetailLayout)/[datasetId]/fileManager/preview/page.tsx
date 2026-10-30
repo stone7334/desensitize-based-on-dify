@@ -10,6 +10,7 @@ import ImagePreview from '@/app/components/datasets/file-manager/image-preview'
 import MediaPreview from '@/app/components/datasets/file-manager/media-preview'
 import { useRouter, useSearchParams } from '@/next/navigation'
 import { fetchFileManagerPreviewArrayBuffer, fetchFileManagerPreviewText } from '@/service/knowledge/file-manager'
+import { fetchLocalDocxArrayBuffer } from '@/service/knowledge/sensitive-detection'
 
 type IProps = {
   params: Promise<{ datasetId: string }>
@@ -22,11 +23,18 @@ const VIDEO_EXTS = ['mp4', 'mov', 'm4v', 'webm']
 /**
  * 文档上传管理 file preview. Dispatch by extension, mirroring the doc-masking
  * preview page: document formats reuse the doc-masking compare renderers in
- * detectionOnly mode, fed bytes through their optional ``dataLoader`` prop
- * (fileId-based file-manager preview endpoint instead of the path-based
- * local-file-download endpoint — same renderers, different fetch). Images /
- * audio / video use thin dedicated previews because the doc-masking media
- * compare views have no detectionOnly mode.
+ * detectionOnly mode, fed bytes through their optional ``dataLoader`` prop.
+ *
+ * 两条取数通道：
+ * - fileId 通道（原路径）：docx / xlsx / pdf / txt / csv / html，
+ *   走 file-manager 的 preview 接口直出。
+ * - path 通道（走 doc-masking 的 local-file-download，后端可做格式转换）：
+ *   pptx → 后端 LibreOffice 转 PDF，前端复用 PdfFileCompare 渲染。
+ *   path 用 `filemanager://<fileId>/<name>` 标识指向文档库存储对象——
+ *   与 doc-masking 批次页预览文档库文件完全同构。
+ *
+ * Images / audio / video use thin dedicated previews because the doc-masking
+ * media compare views have no detectionOnly mode.
  *
  * ``key={fileId}`` remounts a renderer when navigating between files, and the
  * loaders are useCallback-stable so the panels never refetch on re-render.
@@ -53,6 +61,14 @@ const FileManagerPreviewPage = (props: IProps) => {
     (getAbortController?: (controller: AbortController) => void) =>
       fetchFileManagerPreviewText(datasetId, fileId, getAbortController),
     [datasetId, fileId],
+  )
+  // pptx 走 doc-masking 的 local-file-download 通道：后端用 LibreOffice 即时
+  // 把 pptx 转成 PDF（slide N → page N），前端复用 PdfFileCompare 渲染。
+  // path 用 filemanager://<fileId>/<name> 标识指向文档库存储对象。
+  const pptxLoader = useCallback(
+    (getAbortController?: (controller: AbortController) => void) =>
+      fetchLocalDocxArrayBuffer(datasetId, `filemanager://${fileId}/${name}`, getAbortController),
+    [datasetId, fileId, name],
   )
 
   if (!fileId || !name) {
@@ -85,6 +101,19 @@ const FileManagerPreviewPage = (props: IProps) => {
         onBack={handleBack}
         detectionOnly
         dataLoader={arrayBufferLoader}
+        cacheKey={fileId}
+      />
+    )
+  }
+  if (extension === 'pptx') {
+    return (
+      <PdfFileCompare
+        key={fileId}
+        datasetId={datasetId}
+        filePath={name}
+        onBack={handleBack}
+        detectionOnly
+        dataLoader={pptxLoader}
         cacheKey={fileId}
       />
     )

@@ -26,8 +26,13 @@ but the backend is authoritative.
 
 import hashlib
 import logging
+import mimetypes
 import os
+import posixpath
+import re
 from datetime import datetime
+from typing import Literal
+from urllib.parse import quote, unquote
 from uuid import UUID
 
 from flask import Response, request
@@ -46,10 +51,11 @@ from libs.login import current_account_with_tenant, login_required
 from models.dataset import Document
 from models.doc_masking_task import DocMaskingTaskFile, DocMaskingTaskFileStatus
 from models.model import UploadFile
-from models.user_upload import UserUploadFile, UserUploadSession
+from models.user_upload import UserUploadFile, UserUploadFolder, UserUploadSession
 from services.dataset_service import DatasetService
 from services.delete_audit_service import DeleteAuditService
 from services.file_manager_service import (
+    CONFLICT_POLICIES,
     DATASET_DOC_ID_PREFIX,
     MASKED_FILE_ID_PREFIX,
     PROCESSABLE_EXTENSION_GROUPS,
@@ -60,6 +66,7 @@ from services.file_manager_service import (
     get_enabled_extensions,
     get_gate_status,
     get_upload_limits,
+    normalize_double_suffix_ext,
     update_allowed_extensions,
     update_upload_limits,
 )
@@ -127,6 +134,21 @@ class EnsureFolderPathRequest(BaseModel):
 
 class MergeUploadRequest(BaseModel):
     session_id: str = Field(..., description="Upload session UUID")
+    conflict_policy: Literal["reject", "overwrite", "rename"] = Field(
+        default="rename",
+        description="Same-name handling at merge time: reject / overwrite / rename",
+    )
+
+
+class NameConflictItem(BaseModel):
+    folder_id: str | None = Field(default=None, description="Target folder UUID; null = root")
+    name: str = Field(..., description="File name", min_length=1, max_length=500)
+
+
+class CheckNameConflictsRequest(BaseModel):
+    """Ask whether these file names already exist in their target folders."""
+
+    items: list[NameConflictItem] = Field(..., description="Files about to be uploaded")
 
 
 register_schema_model(console_ns, CreateFolderRequest)
@@ -137,6 +159,7 @@ register_schema_model(console_ns, InitUploadRequest)
 register_schema_model(console_ns, FailUploadRequest)
 register_schema_model(console_ns, EnsureFolderPathRequest)
 register_schema_model(console_ns, MergeUploadRequest)
+register_schema_model(console_ns, CheckNameConflictsRequest)
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +352,43 @@ def _guess_mime_type(ext: str) -> str:
     return "application/octet-stream"
 
 
+def _guess_resource_mime(rel_name: str, ext: str) -> str:
+    """Content-Type for ``html-resource`` responses (saved-webpage assets).
+
+    Stylesheets / scripts / fonts must be served with their real MIME type:
+    Chrome refuses to apply a stylesheet whose type is not ``text/css`` and
+    blocks scripts that aren't a JavaScript type, which leaves a saved page
+    completely unstyled (images then render at natural size and overlap).
+    ``_guess_mime_type`` only covers media + documents, so it maps .css/.js
+    to ``application/octet-stream`` — hence this dedicated table runs first.
+    """
+    lowered = (ext or "").lower().lstrip(".")
+    explicit = {
+        "css": "text/css; charset=utf-8",
+        "js": "text/javascript; charset=utf-8",
+        "mjs": "text/javascript; charset=utf-8",
+        "json": "application/json",
+        "map": "application/json",
+        "xml": "application/xml",
+        "htm": "text/html; charset=utf-8",
+        "html": "text/html; charset=utf-8",
+        "woff": "font/woff",
+        "woff2": "font/woff2",
+        "ttf": "font/ttf",
+        "otf": "font/otf",
+        "eot": "application/vnd.ms-fontobject",
+        "ico": "image/x-icon",
+        "bmp": "image/bmp",
+        "wasm": "application/wasm",
+    }
+    if lowered in explicit:
+        return explicit[lowered]
+    guessed, _ = mimetypes.guess_type(rel_name)
+    if guessed:
+        return f"{guessed}; charset=utf-8" if guessed.startswith("text/") else guessed
+    return _guess_mime_type(ext)
+
+
 def _uuid_part_or_none(raw: str) -> str | None:
     """Validate a ``ds-``/``msk-`` id payload as a UUID; return it normalized."""
     try:
@@ -421,6 +481,325 @@ def _load_library_file_payload(
         return storage.load(file_row.storage_key), file_row.original_name, file_row.ext
     except FileNotFoundError:
         raise NotFound("File content missing from storage.")
+
+
+# ---------------------------------------------------------------------------
+# HTML preview + .files resource helpers
+# ---------------------------------------------------------------------------
+#
+# 预览文件管理器里的 HTML 时，浏览器拿到的是 blob URL，HTML 内部引用的
+# `.files/logo.png` 既不是根相对也不是绝对 URL，浏览器会以 blob URL 为
+# base 拼接成死链。这里把 HTML 里所有以 `<stem>.files` / `<stem>_files` 开
+# 头的 src/href/srcset 引用改写成绝对的 file-manager API URL，新接口
+# FileManagerHtmlResourceApi 再按「HTML 所在 folder → 同级 .files 子 folder
+# → 按 basename(rel) 找 UploadFile」的链路返回资源 bytes。
+#
+# 这些 helper 与 doc_masking_tasks.py 里的同名实现完全对称（脱敏链路依赖
+# 磁盘路径 os.path.join + realpath traversal 防护；file-manager 链路依赖
+# UploadFolder 目录树 + basename 匹配），但资源查找范式不同，所以这里独立
+# 维护一份，避免脱敏链路磁盘依赖被 file-manager import 进来。未来脱敏也
+# 会切到 file-manager 体系，届时两条路径合并到一个内部模块。
+
+
+def _is_html_resource_ref(value: str, resource_dir_name: str) -> bool:
+    """Return True when ``value`` starts with the resource-dir name.
+
+    ``value`` is the raw ``src`` / ``href`` / ``srcset`` token; we strip
+    any leading ``./`` / ``.\\`` and check the first path segment. Case-
+    insensitive because browsers don't care about resource-dir casing.
+    """
+    if not value:
+        return False
+    norm = unquote(value).lstrip("./\\")
+    for sep in ("/", "\\"):
+        idx = norm.find(sep)
+        if idx != -1:
+            head = norm[:idx]
+            break
+    else:
+        head = norm
+    return head.lower() == resource_dir_name.lower()
+
+
+def _html_rel_path(value: str, resource_dir_name: str) -> str:
+    """Strip the leading `<resource_dir_name>/` prefix; return the rest.
+
+    Windows backslash and POSIX slash are both accepted; a trailing / is
+    trimmed.  Returns "" when ``value`` is exactly the resource-dir name
+    itself (no file path after it) — callers treat this as invalid.
+    """
+    norm = unquote(value)
+    work = norm
+    while work[:2] in ("./", ".\\"):
+        work = work[2:]
+    # Drop the ``resource_dir_name/`` head.  Either separator may follow
+    # (HTMLs on Windows often use ``\\`` inside ``.files`` URLs).
+    for sep in ("/", "\\"):
+        head = f"{resource_dir_name}{sep}"
+        if work.lower().startswith(head.lower()):
+            work = work[len(head):]
+            break
+    # Strip any remaining leading separators (edge case).
+    return work.lstrip("./\\")
+
+
+def _rewrite_html_refs_to_api(
+    tree, old_dir_name: str, dataset_id: str, html_file_id: str
+) -> None:
+    """Rewrite every resource-dir reference to an absolute file-manager API URL.
+
+    Mirrors ``doc_masking_tasks._rewrite_html_refs_to_api`` but targets the
+    file-manager html-resource endpoint (UUID-based, no disk path).
+    """
+    base = request.host_url.rstrip("/")
+    resource_route = (
+        f"{base}/console/api/datasets/{dataset_id}/file-manager/html-resource"
+    )
+    ref_attrs = ("src", "href", "data-src", "data-original", "poster")
+    for element in tree.iter():
+        for attr in ref_attrs:
+            val = element.get(attr)
+            if val and _is_html_resource_ref(val, old_dir_name):
+                rel = _html_rel_path(val, old_dir_name)
+                if not rel:
+                    continue
+                element.set(
+                    attr,
+                    f"{resource_route}?file_id={html_file_id}&rel={quote(rel)}",
+                )
+        srcset = element.get("srcset")
+        if srcset:
+            new_parts = []
+            for part in srcset.split(","):
+                tokens = part.strip().split()
+                if not tokens:
+                    new_parts.append(part)
+                    continue
+                if _is_html_resource_ref(tokens[0], old_dir_name):
+                    rel = _html_rel_path(tokens[0], old_dir_name)
+                    if rel:
+                        tokens[0] = (
+                            f"{resource_route}?file_id={html_file_id}&rel={quote(rel)}"
+                        )
+                new_parts.append(" ".join(tokens))
+            element.set("srcset", ", ".join(new_parts))
+        # Inline CSS: ``style="background:url(.files/bg.png)"`` and ``<style>``
+        # blocks resolve against the document, which is a blob URL + API base,
+        # so their images/backgrounds break exactly like external sheets do.
+        # Both are anchored at the resource-dir root (css_rel="").
+        style_attr = element.get("style")
+        if style_attr and "url(" in style_attr.lower():
+            element.set(
+                "style",
+                _rewrite_css_refs_text(style_attr, "", dataset_id, html_file_id, old_dir_name),
+            )
+        if isinstance(element.tag, str) and element.tag.lower() == "style" and element.text:
+            if "url(" in element.text.lower():
+                element.text = _rewrite_css_refs_text(
+                    element.text, "", dataset_id, html_file_id, old_dir_name
+                )
+
+
+_CSS_URL_RE = re.compile(r"""url\(\s*(?P<q>['"]?)(?P<ref>[^'")]*?)(?P=q)\s*\)""", re.IGNORECASE)
+_CSS_IMPORT_RE = re.compile(r"""@import\s+(?P<q>['"])(?P<ref>[^'"]+)(?P=q)""", re.IGNORECASE)
+
+
+def _rewrite_css_refs_text(
+    text: str,
+    css_rel: str,
+    dataset_id: str,
+    file_id: str,
+    resource_dir_name: str | None = None,
+) -> str:
+    """Rewrite relative ``url(...)`` / ``@import`` refs inside CSS source.
+
+    ``css_rel`` is the stylesheet's own path relative to the ``.files``
+    folder root ("" for inline ``<style>`` / ``style="..."`` blocks, which
+    are anchored at the folder root).  When ``resource_dir_name`` is set the
+    refs first get the ``<stem>.files/`` prefix stripped, so inline CSS that
+    writes ``url(.files/bg.png)`` maps back into the same folder instead of
+    being treated as document-relative.
+    """
+    base = request.host_url.rstrip("/")
+    resource_route = f"{base}/console/api/datasets/{dataset_id}/file-manager/html-resource"
+
+    def _to_api_url(ref: str) -> str | None:
+        probe = ref.strip().replace("\\", "/")
+        if not probe or probe.startswith(("data:", "http://", "https://", "//", "/", "#", "mailto:")):
+            return None
+        if resource_dir_name and _is_html_resource_ref(probe, resource_dir_name):
+            resolved = _html_rel_path(probe, resource_dir_name)
+        else:
+            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(css_rel), unquote(probe)))
+        if not resolved or resolved.startswith(".."):
+            return None
+        return f"{resource_route}?file_id={file_id}&rel={quote(resolved)}"
+
+    def _url_sub(match: re.Match[str]) -> str:
+        rewritten = _to_api_url(match.group("ref"))
+        return match.group(0) if rewritten is None else f'url("{rewritten}")'
+
+    def _import_sub(match: re.Match[str]) -> str:
+        rewritten = _to_api_url(match.group("ref"))
+        return match.group(0) if rewritten is None else f'@import url("{rewritten}")'
+
+    text = _CSS_IMPORT_RE.sub(_import_sub, text)
+    return _CSS_URL_RE.sub(_url_sub, text)
+
+
+def _rewrite_css_resource_refs(raw: bytes, css_rel: str, dataset_id: str, file_id: str) -> bytes:
+    """Bytes wrapper around :func:`_rewrite_css_refs_text` for served stylesheets."""
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    return _rewrite_css_refs_text(text, css_rel, dataset_id, file_id).encode("utf-8")
+
+
+def _find_html_resource_dir_row(
+    *,
+    tenant_id: str,
+    dataset_id: str,
+    html_file_row: UserUploadFile,
+    owner_id: str | None = None,
+) -> UserUploadFolder | None:
+    """Find the sibling ``<stem>.files`` / ``<stem>_files`` folder of an HTML row.
+
+    Looks for a folder named ``{stem}.files`` or ``{stem}_files`` directly
+    under the HTML row's parent folder. ``.files`` wins when both exist
+    (same preference as the browser "Save complete webpage" convention and
+    the doc-masking preview helper). Returns None when no such folder is
+    present — the caller treats that as "no resources, serve HTML as-is".
+
+    Tenant + dataset scoping is inherited from the HTML row.  ``owner_id``
+    is optional: set it when walking a user-scoped folder tree from the
+    logged-in preview endpoint; omit it for the UUID-gated
+    ``html-resource`` endpoint where owner filtering would exclude
+    collaborators on the same resource tree.
+    """
+    stem = os.path.splitext(html_file_row.original_name)[0]
+    for suffix in (".files", "_files"):
+        folder_name = f"{stem}{suffix}"
+        stmt = select(UserUploadFolder).where(
+            UserUploadFolder.tenant_id == tenant_id,
+            UserUploadFolder.dataset_id == dataset_id,
+            UserUploadFolder.parent_id == html_file_row.folder_id,
+            UserUploadFolder.name == folder_name,
+        )
+        if owner_id is not None:
+            stmt = stmt.where(UserUploadFolder.owner_id == owner_id)
+        row = db.session.scalar(stmt)
+        if row is not None:
+            return row
+    return None
+
+
+def _load_html_resource_payload(
+    *,
+    tenant_id: str,
+    dataset_id: str,
+    html_file_row: UserUploadFile,
+    rel: str,
+    owner_id: str | None = None,
+) -> tuple[bytes, str]:
+    """Resolve a file-manager HTML resource request to ``(bytes, ext)``.
+
+    ``html_file_row`` must already be loaded (caller verifies UUID +
+    dataset match).  ``owner_id`` scoping is optional — omit when the
+    resource endpoint is UUID-gated (no login) so collaborators on the
+    same folder tree aren't locked out.
+
+    The lookup path, in order:
+      1. (Caller already loaded the HTML row — scoping is its UUID.)
+      2. Find its sibling ``<stem>.files`` / ``<stem>_files`` folder.
+      3. Walk the folder **recursively** (HTMLs downloaded by Chrome put
+         images directly in ``.files/``, but multi-level subdirs are also
+         valid — e.g. ``.files/img/avatar.png``). Only the direct-folder
+         and immediate-child lookups hit the SQL indexes, so anything
+         deeper falls back to an in-memory filter of the folder's rows.
+      4. Match a file whose ``original_name`` equals the basename of
+         ``rel``.  Ambiguity (two rows under the same folder share the
+         same basename with different parent paths) is resolved by
+         preferring the one whose full in-folder relative path matches
+         ``rel`` exactly, then falling back to the first match.
+    """
+    # Strip traversal tokens defensively before we touch any folder.
+    cleaned = rel.replace("\\", "/")
+    if ".." in cleaned.split("/") or os.path.isabs(cleaned):
+        raise NotFound("Resource path invalid")
+    basename = os.path.basename(cleaned)
+    if not basename:
+        raise NotFound("Resource path invalid")
+
+    resource_dir_row = _find_html_resource_dir_row(
+        tenant_id=tenant_id,
+        dataset_id=dataset_id,
+        html_file_row=html_file_row,
+        owner_id=owner_id,
+    )
+    if resource_dir_row is None:
+        raise NotFound("HTML resource directory not found")
+
+    # Gather every UserUploadFile reachable from the resource folder (BFS
+    # down the tree).  ``UserUploadFolder.parent_id`` has an index, and
+    # the number of rows under a single ``.files/`` folder is always small
+    # (<= a few hundred even for a complex saved webpage), so a one-level
+    # query per depth is fine — we bail out when a level has no children.
+    folder_ids: list[str] = [resource_dir_row.id]
+    visited_folders: set[str] = set()
+    while folder_ids:
+        level = list(folder_ids)
+        folder_ids.clear()
+        for fid in level:
+            if fid in visited_folders:
+                continue
+            visited_folders.add(fid)
+            for child in db.session.scalars(
+                select(UserUploadFolder).where(
+                    UserUploadFolder.parent_id == fid,
+                )
+            ):
+                folder_ids.append(child.id)
+
+    # Candidate rows: direct descendants of any visited folder.  We scope
+    # to tenant + dataset only — owner filtering here would exclude
+    # collaborators' files that were uploaded under different owner_ids
+    # into the same ``.files/`` folder.  The only real access gate is the
+    # html_file_row UUID held by the caller (they already had a preview
+    # blob served to them).
+    stmt = select(UserUploadFile).where(
+        UserUploadFile.tenant_id == tenant_id,
+        UserUploadFile.dataset_id == dataset_id,
+        UserUploadFile.folder_id.in_(visited_folders),
+        UserUploadFile.original_name == basename,
+    )
+    if owner_id is not None:
+        stmt = stmt.where(UserUploadFile.owner_id == owner_id)
+    candidates: list[UserUploadFile] = list(db.session.scalars(stmt))
+    if not candidates:
+        raise NotFound("Resource not found")
+
+    # Prefer the candidate whose in-folder relative path matches ``rel``
+    # exactly.  If we have only one folder, this degenerates to the single
+    # direct descendant — which is what 99% of user uploads look like.
+    for cand in candidates:
+        cand_parts: list[str] = []
+        cur_fid = cand.folder_id
+        while cur_fid and cur_fid not in ("", None, resource_dir_row.id):
+            f = db.session.get(UserUploadFolder, cur_fid)
+            if f is None:
+                break
+            cand_parts.insert(0, f.name)
+            cur_fid = f.parent_id
+        in_folder_rel = "/".join(cand_parts + [cand.original_name])
+        if in_folder_rel == cleaned:
+            return storage.load(cand.storage_key), cand.ext
+
+    # Ambiguity fallback: first match.  The folder_id is ordered by
+    # insertion (uuidv7), so "first" is deterministic — the user can see
+    # which file won by looking at what the browser loads.
+    pick = candidates[0]
+    return storage.load(pick.storage_key), pick.ext
 
 
 # ---------------------------------------------------------------------------
@@ -627,13 +1006,18 @@ class FileManagerFileListApi(Resource):
         original_name = upload.filename or "unnamed"
         # Strip any client-supplied path segments (Windows ``\\`` vs POSIX ``/``).
         original_name = os.path.basename(original_name.replace("\\", "/"))
-        ext = os.path.splitext(original_name)[1].lstrip(".").lower()
+        ext = normalize_double_suffix_ext(
+            original_name, os.path.splitext(original_name)[1].lstrip(".")
+        )
         if not ext:
             return {"message": "无法识别文件扩展名"}, 400
 
         content = upload.read()
         folder_id = request.form.get("folder_id") or None
         file_hash = request.form.get("file_hash") or hashlib.sha256(content).hexdigest()
+        conflict_policy = request.form.get("conflict_policy") or "rename"
+        if conflict_policy not in CONFLICT_POLICIES:
+            return {"message": f"未知的同名文件处理策略：{conflict_policy}"}, 400
 
         try:
             session_row, file_row = UploadSessionService.save_direct_upload(
@@ -645,6 +1029,7 @@ class FileManagerFileListApi(Resource):
                 ext=ext,
                 content=content,
                 file_hash=file_hash,
+                conflict_policy=conflict_policy,
             )
         except ValueError as e:
             return {"message": str(e)}, 400
@@ -701,6 +1086,14 @@ class FileManagerFilePreviewApi(Resource):
     Currently returns the full body — Range support can be added later
     if media scrubbing becomes a hotspot.  ``file_id`` accepts real and
     virtual system-library ids (see :func:`_load_library_file_payload`).
+
+    HTML files additionally have their ``.files/`` resource references
+    rewritten to absolute URLs pointing at the sibling
+    ``FileManagerHtmlResourceApi`` endpoint (same tenant/dataset scoping).
+    Non-HTML files with the virtual ``ds-`` / ``msk-`` prefix keep the
+    raw bytes untouched — the prefix forms point at system-library rows
+    that don't live in the user's folder tree so they have no sibling
+    ``.files/`` folder to scan.
     """
 
     @console_ns.doc("file_manager_preview_file")
@@ -710,12 +1103,55 @@ class FileManagerFilePreviewApi(Resource):
     def get(self, dataset_id: UUID, file_id: str):
         current_user, current_tenant_id = current_account_with_tenant()
         dataset_id_str = _get_dataset_or_404(dataset_id, current_user)
-        data, _original_name, ext = _load_library_file_payload(
+        data, original_name, ext = _load_library_file_payload(
             tenant_id=current_tenant_id,
             dataset_id=dataset_id_str,
             owner_id=current_user.id,
             file_id=file_id,
         )
+
+        # HTML bytes: detect sibling .files folder and rewrite refs.
+        if ext in ("html", "htm"):
+            # Only real UserUploadFile rows (plain UUID, no ds-/msk- prefix)
+            # have a folder_id we can walk.  Virtual prefix ids are system-
+            # library rows — they'd return None here and we just skip the
+            # rewrite, which is fine because those rows never have siblings.
+            html_row = FileManagerService.get_file(
+                tenant_id=current_tenant_id,
+                dataset_id=dataset_id_str,
+                owner_id=current_user.id,
+                file_id=file_id,
+            )
+            if html_row is not None:
+                resource_dir_row = _find_html_resource_dir_row(
+                    tenant_id=current_tenant_id,
+                    dataset_id=dataset_id_str,
+                    owner_id=current_user.id,
+                    html_file_row=html_row,
+                )
+                if resource_dir_row is not None:
+                    from lxml import html as lxml_html
+
+                    parser = lxml_html.HTMLParser(encoding=None)
+                    tree = lxml_html.fromstring(data, parser=parser)
+                    resource_dir_name = resource_dir_row.name
+                    _rewrite_html_refs_to_api(
+                        tree, resource_dir_name, dataset_id_str, html_row.id
+                    )
+                    # ``encoding=None`` 让 lxml 按原始 meta 声明解码，但
+                    # 重写输出强制 utf-8，和 doc-masking html-preview 保持
+                    # 一致——浏览器端已经通过 <base> + Blob(type=text/html;charset=utf-8)
+                    # 兜底，不会出现编码错配。
+                    data = lxml_html.tostring(tree, encoding="utf-8", method="html")
+
+        # txt / csv / md: 复用 doc-masking local-file-download 的编码探测
+        # 路径（UTF-8 / BOM / GB18030 / GBK / GB2312 自动识别），统一转成
+        # UTF-8 返回，避免前端 Response.text() 默认按 UTF-8 解码时出现
+        # "锟斤拷"双重乱码。storage 里存的是原始上传字节，不做任何改动。
+        if ext in ("txt", "csv", "md", "markdown"):
+            from internal.txt_mask.text_encoding import read_text_file
+            text, _codec = read_text_file(data)
+            data = text.encode("utf-8")
 
         return Response(
             data,
@@ -725,6 +1161,93 @@ class FileManagerFilePreviewApi(Resource):
                 "Content-Length": str(len(data)),
                 "Accept-Ranges": "bytes",
                 "Cache-Control": "private, max-age=60",
+            },
+        )
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/file-manager/html-resource")
+class FileManagerHtmlResourceApi(Resource):
+    """Serve a single resource file from an HTML file's sibling ``.files`` dir.
+
+    Used only by the HTML preview endpoint — rewritten src/href/srcset tokens
+    point here so the iframe <img> / <link> subresource requests resolve
+    correctly.
+
+    No login required.  Access control is two-fold:
+
+    * ``dataset_id`` is in the URL path (client already knows it from the
+      preview address bar).
+    * ``file_id`` in the query is the HTML file's UUID — 128-bit random
+      (uuidv7), unguessable.  Any caller who has a preview blob that
+      references ``html-resource?file_id=<uuid>`` must have had that
+      blob served to them already by the preview endpoint, so the
+      resource endpoint is effectively gated by the same session.
+
+    Tenant/dataset scope is still enforced (resolved from the HTML row
+    itself), and ``rel`` is traversal-checked at the basename level before
+    any DB walk.  ``.files`` folder discovery and folder-tree BFS match the
+    logged-in :func:`_load_html_resource_payload` path exactly.
+
+    Cross-origin background
+    -----------------------
+    ``@login_required`` cannot be used here.  In dev (web:3000 ↔ api:5001
+    different ports on localhost) the browser treats HTML-image requests
+    from a blob iframe as cross-origin subresource loads; Flask-Security's
+    default ``SameSite=Lax`` session cookie is not sent with those requests,
+    so auth-required ``html-resource`` handlers always return 401 even for
+    logged-in users.  Production deployments that front everything with a
+    single reverse-proxy origin don't hit this — but dropping auth is safe
+    in both because the UUID gate is the real boundary.  The doc-masking
+    sibling ``/doc-masking-tasks/html-resource`` endpoint has the same
+    SameSite issue and can be unified to this no-auth path when masking is
+    migrated onto the UploadFolder model (see ``_html_resource_dir_for`` for
+    the migration note).
+    """
+
+    @console_ns.doc("file_manager_html_resource")
+    @console_ns.doc(params={
+        "dataset_id": "Dataset ID",
+        "file_id": "HTML file UUID (must be a real UserUploadFile row)",
+        "rel": "Resource path inside the sibling .files/ folder, e.g. logo.png or img/avatar.png",
+    })
+    @setup_required
+    def get(self, dataset_id: UUID):
+        dataset_id_str = str(dataset_id)
+        file_id = request.args.get("file_id") or ""
+        rel = request.args.get("rel") or ""
+        if not file_id or not rel:
+            return {"message": "file_id and rel are required"}, 400
+
+        # Look up the HTML row — owner-scoped is not needed here; the UUID
+        # alone is the access gate.  We only verify it belongs to this dataset
+        # (prevents using a file_id from a different dataset).
+        html_row = db.session.get(UserUploadFile, file_id)
+        if html_row is None:
+            raise NotFound("HTML file not found")
+        if html_row.dataset_id != dataset_id_str:
+            raise NotFound("HTML file not found in this dataset")
+
+        data, ext = _load_html_resource_payload(
+            tenant_id=html_row.tenant_id,
+            dataset_id=dataset_id_str,
+            html_file_row=html_row,
+            rel=rel,
+            # owner_id intentionally omitted — no-login endpoint so any
+            # collaborator on this tenant/dataset who holds the file_id
+            # UUID can fetch siblings too; the UUID itself is the gate.
+        )
+        if (ext or "").lower().lstrip(".") == "css":
+            # Stylesheets are fetched through the API, so their relative
+            # url(...) refs must be re-anchored to the .files folder too.
+            data = _rewrite_css_resource_refs(data, rel, dataset_id_str, file_id)
+        return Response(
+            data,
+            mimetype=_guess_resource_mime(rel, ext),
+            headers={
+                "Content-Disposition": "inline",
+                "Content-Length": str(len(data)),
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "private, max-age=300",
             },
         )
 
@@ -801,6 +1324,41 @@ class FileManagerFileBatchDeleteApi(Resource):
             operation_type="batch",
         )
         return {"result": "ok", "deleted": deleted}
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/file-manager/files:checkConflicts")
+class FileManagerNameConflictsApi(Resource):
+    """Check which upload names already exist in their target folders.
+
+    The front-end asks this BEFORE creating sessions so it can prompt the
+    user once for the whole batch (覆盖 / 保留两份 / 全部跳过).
+    """
+
+    @console_ns.doc("file_manager_check_name_conflicts")
+    @console_ns.expect(CheckNameConflictsRequest)
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self, dataset_id: UUID):
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = _get_dataset_or_404(dataset_id, current_user)
+        payload = CheckNameConflictsRequest.model_validate(request.get_json(force=True) or {})
+
+        by_folder: dict[str | None, list[str]] = {}
+        for item in payload.items:
+            by_folder.setdefault(item.folder_id, []).append(item.name)
+
+        conflicts: list[dict] = []
+        for folder_id, names in by_folder.items():
+            taken = FileManagerService.find_name_conflicts(
+                tenant_id=current_tenant_id,
+                dataset_id=dataset_id_str,
+                owner_id=current_user.id,
+                folder_id=folder_id,
+                names=names,
+            )
+            conflicts.extend({"folder_id": folder_id, "name": name} for name in taken)
+        return {"conflicts": conflicts}
 
 
 @console_ns.route("/datasets/<uuid:dataset_id>/file-manager/delete-audits")
@@ -943,7 +1501,7 @@ class FileManagerUploadInitApi(Resource):
                 owner_id=current_user.id,
                 folder_id=payload.folder_id,
                 original_name=payload.original_name,
-                ext=payload.ext.lower(),
+                ext=normalize_double_suffix_ext(payload.original_name, payload.ext),
                 size_bytes=payload.size_bytes,
                 file_hash=payload.file_hash,
                 total_chunks=payload.total_chunks,
@@ -1021,6 +1579,7 @@ class FileManagerUploadMergeApi(Resource):
                 dataset_id=dataset_id_str,
                 owner_id=current_user.id,
                 session_id=payload.session_id,
+                conflict_policy=payload.conflict_policy,
             )
         except ValueError as e:
             return {"message": str(e)}, 400

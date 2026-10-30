@@ -202,7 +202,12 @@ def mask_image_file(
     if progress_cb:
         progress_cb(0, 1)
 
-    image_url = file_path
+    # Detection engines copy this label into every entity's ``image_url`` (and
+    # the entity details below also expose it as ``image_part``), and the task
+    # row persists those entities as JSONB — so it must be a JSON-safe string.
+    # The doc-masking pipeline passes raw file bytes (library and local mode
+    # alike), which is not serialisable; fall back to a single-image label.
+    image_url = file_path if isinstance(file_path, str) else "image:1"
     try:
         entities = detect_image_entities(
             original_bytes,

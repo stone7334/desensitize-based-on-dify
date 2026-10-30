@@ -1,6 +1,7 @@
 'use client'
 import type { FC } from 'react'
-import type { UserUploadFile } from '@/service/knowledge/file-manager'
+import type { ConflictDecision, SubmitOptions } from './hooks/upload-pump'
+import type { NameConflictItem, UserUploadFile } from '@/service/knowledge/file-manager'
 import { Button } from '@langgenius/dify-ui/button'
 import { cn } from '@langgenius/dify-ui/cn'
 import { Input } from '@langgenius/dify-ui/input'
@@ -18,6 +19,7 @@ import {
   fetchSummary,
   RESTRICTED_SYSTEM_FOLDER_KINDS,
 } from '@/service/knowledge/file-manager'
+import ConflictDialog from './conflict-dialog'
 import FileList from './file-list'
 import FolderTree from './folder-tree'
 import { onPumpChange, reportSubmitResult, submitUploadFiles } from './hooks/upload-pump'
@@ -329,23 +331,41 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
     return onPumpChange(handleRefresh)
   }, [handleRefresh])
 
+  // Same-name prompt: the pump calls back once per batch, we hold the promise
+  // open until the dialog resolves it.
+  const [conflictRequest, setConflictRequest] = useState<{
+    conflicts: NameConflictItem[]
+    resolve: (decision: ConflictDecision) => void
+  } | null>(null)
+
+  const submitOptions = useMemo<SubmitOptions>(() => ({
+    resolveConflicts: conflicts => new Promise<ConflictDecision>((resolve) => {
+      setConflictRequest({ conflicts, resolve })
+    }),
+  }), [])
+
+  const handleResolveConflict = useCallback((decision: ConflictDecision) => {
+    conflictRequest?.resolve(decision)
+    setConflictRequest(null)
+  }, [conflictRequest])
+
   const handleUploadFiles = useCallback((fileList: File[]) => {
-    submitUploadFiles(datasetId, fileList, selectedFolderId)
+    submitUploadFiles(datasetId, fileList, selectedFolderId, undefined, submitOptions)
       .then(res => reportSubmitResult(t, res))
-  }, [datasetId, selectedFolderId, t])
+  }, [datasetId, selectedFolderId, submitOptions, t])
 
   const handleUploadFolder = useCallback((fileList: File[]) => {
     // webkitdirectory fallback — no empty-dir info available, files still
     // carry webkitRelativePath which the pump uses to mirror sub-folders.
-    submitUploadFiles(datasetId, fileList, selectedFolderId)
+    submitUploadFiles(datasetId, fileList, selectedFolderId, undefined, submitOptions)
       .then(res => reportSubmitResult(t, res))
-  }, [datasetId, selectedFolderId, t])
+  }, [datasetId, selectedFolderId, submitOptions, t])
 
   const handleUploadFolderTree = useCallback((fileList: File[], emptyDirs: string[][]) => {
     // FSA path — we also have the explicit empty-directory list.
-    submitUploadFiles(datasetId, fileList, selectedFolderId, emptyDirs)
+    submitUploadFiles(datasetId, fileList, selectedFolderId, emptyDirs, submitOptions)
       .then(res => reportSubmitResult(t, res))
-  }, [datasetId, selectedFolderId, t])
+  }, [datasetId, selectedFolderId, submitOptions, t])
 
   const isLoading = isTreeFetching && tree.length === 0
 
@@ -536,6 +556,10 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
           </div>
         </div>
       </div>
+
+      {conflictRequest && (
+        <ConflictDialog conflicts={conflictRequest.conflicts} onResolve={handleResolveConflict} />
+      )}
     </div>
   )
 }

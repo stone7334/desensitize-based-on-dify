@@ -172,8 +172,19 @@ def _masked_obj_to_bytes(masked_obj, source_name_lower: str) -> bytes:
         # 有 ._text + ._codec 就是 TxtMaskedOutput
         if hasattr(masked_obj, "_text") and hasattr(masked_obj, "_codec"):
             return encode_text(masked_obj._text, masked_obj._codec)
-        # 其他（Document / Workbook / Presentation / 某些 Output 子类）
-        # 都有 .save(path_or_stream)
+        # ---- 提前跳过三种「save 只接 str」的 Output -----------------------
+        # AudioMaskedOutput / VideoMaskedOutput 都持有 ``_tmp_dir`` 和
+        # ``_source_ext``；HtmlMaskedOutput 持有 ``_original_resource_dir_name``。
+        # 这三者的 save 签名是 ``save(output_path: str)``，在内存里调
+        # ``save(BytesIO())`` 必然失败（ffmpeg 只认磁盘路径，HtmlMaskedOutput
+        # 还要在旁边建 ``<stem>.files`` 子目录）。早跳过免得先弄出一次
+        # TypeError 再捕获再 raise NotImplementedError，并且避免 save
+        # 内部若提前置 ``_saved=True`` 把自己"用过了"导致 fallback 也崩。
+        if hasattr(masked_obj, "_tmp_dir") and hasattr(masked_obj, "_source_ext"):
+            raise NotImplementedError(f"{type(masked_obj).__name__} needs disk save")
+        if hasattr(masked_obj, "_original_resource_dir_name"):
+            raise NotImplementedError(f"{type(masked_obj).__name__} needs disk save")
+        # ---- OOXML / python-docx / openpyxl / python-pptx 都接 BytesIO ----
         buf = _io.BytesIO()
         masked_obj.save(buf)
         return buf.getvalue()
