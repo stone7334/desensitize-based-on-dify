@@ -39,7 +39,8 @@ from extensions.ext_database import db
 from internal.txt_mask.text_encoding import read_text_file
 from libs.login import current_account_with_tenant, login_required
 from models.account import TenantAccountJoin, TenantAccountRole
-from models.dataset import Dataset
+from models.dataset import Dataset, Document
+from models.detection_task import DetectionTask, TaskStatus
 from models.doc_masking_task import (
     DocMaskingTask,
     DocMaskingTaskFile,
@@ -726,16 +727,36 @@ class DocMaskingTaskRunApi(Resource):
         if task.status in (DocMaskingTaskStatus.RUNNING, DocMaskingTaskStatus.QUEUED):
             return {"error": "Task is already running."}, 400
 
-        # Reset in-flight / previously-failed files back to PENDING so a
-        # restart retries everything that has not succeeded yet, while
-        # MASKED rows are preserved (already done).
+        # Reset in-flight / previously-failed / interrupted files back to
+        # PENDING so a restart retries everything that has not succeeded yet,
+        # while MASKED rows are preserved (already done). INTERRUPTED rows
+        # must be covered here too — not only in the worker's claim-time
+        # reset — because the task flips to QUEUED/RUNNING immediately below:
+        # without this the detail panel keeps rendering 已中断 plus the red
+        # "Task interrupted by user" bar for the whole wait. The stale error
+        # message, progress trail and usage totals are cleared alongside,
+        # mirroring the worker's claim-time reset, so a reset file renders as
+        # a fresh pending row.
         db.session.execute(
             DocMaskingTaskFile.__table__.update()
             .where(
                 DocMaskingTaskFile.task_id == task_id_str,
-                DocMaskingTaskFile.status.in_([DocMaskingTaskFileStatus.MASKING, DocMaskingTaskFileStatus.FAILED]),
+                DocMaskingTaskFile.status.in_(
+                    [
+                        DocMaskingTaskFileStatus.MASKING,
+                        DocMaskingTaskFileStatus.FAILED,
+                        DocMaskingTaskFileStatus.INTERRUPTED,
+                    ]
+                ),
             )
-            .values(status=DocMaskingTaskFileStatus.PENDING)
+            .values(
+                status=DocMaskingTaskFileStatus.PENDING,
+                error_message=None,
+                progress_history=None,
+                total_tokens=0,
+                completion_tokens=None,
+                llm_latency=None,
+            )
         )
 
         completed_count = (
@@ -792,14 +813,50 @@ class DocMaskingTaskRunApi(Resource):
             )
         )
 
+        # Unified busy check across the three task families sharing the
+        # ``dataset`` Celery queue (文档速检 / 文档敏感信息检测 / 文档敏感信息
+        # 脱敏): if any of them is executing, this dispatch waits behind it
+        # and must render 排队中 (QUEUED); when nothing is executing the
+        # worker claims the job almost immediately, so the task renders 脱敏中
+        # (RUNNING) right away. The worker re-writes RUNNING on claim, so both
+        # paths converge. A stale RUNNING row left by a crashed worker could
+        # produce a false 排队中 here; ``worker_init`` recovery clears those.
+        masking_running = (
+            db.session.scalar(
+                select(func.count(DocMaskingTask.id)).where(
+                    DocMaskingTask.id != task_id_str,
+                    DocMaskingTask.status == DocMaskingTaskStatus.RUNNING,
+                )
+            )
+            or 0
+        )
+        detection_running = (
+            db.session.scalar(select(func.count(DetectionTask.id)).where(DetectionTask.status == TaskStatus.RUNNING))
+            or 0
+        )
+        indexing_docs = (
+            db.session.scalar(
+                select(func.count(Document.id)).where(
+                    Document.indexing_status.in_(["parsing", "cleaning", "splitting", "indexing"]),
+                    Document.is_paused.is_not(True),
+                )
+            )
+            or 0
+        )
+        initial_status = (
+            DocMaskingTaskStatus.QUEUED
+            if (masking_running or detection_running or indexing_docs)
+            else DocMaskingTaskStatus.RUNNING
+        )
+
         db.session.execute(
             DocMaskingTask.__table__.update()
             .where(DocMaskingTask.id == task_id_str)
             .values(
-                # QUEUED (not RUNNING): the worker flips it to RUNNING only
-                # when it actually claims the job, so tasks waiting behind an
-                # executing one render as 排队中 instead of a false 脱敏中.
-                status=DocMaskingTaskStatus.QUEUED,
+                # QUEUED when another task occupies the shared dataset queue,
+                # RUNNING otherwise; the worker flips QUEUED → RUNNING when it
+                # actually claims the job.
+                status=initial_status,
                 current_file_index=0,
                 current_file_name=None,
                 current_paragraph_index=0,

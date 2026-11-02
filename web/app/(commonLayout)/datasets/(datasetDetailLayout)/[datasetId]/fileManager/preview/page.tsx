@@ -26,8 +26,8 @@ const VIDEO_EXTS = ['mp4', 'mov', 'm4v', 'webm']
  * detectionOnly mode, fed bytes through their optional ``dataLoader`` prop.
  *
  * 两条取数通道：
- * - fileId 通道（原路径）：docx / xlsx / pdf / txt / csv / html，
- *   走 file-manager 的 preview 接口直出。
+ * - fileId 通道（原路径）：docx / xlsx / csv / pdf / txt / html，
+ *   走 file-manager 的 preview 接口直出（csv 复用 xlsx 的 Univer 表格视图）。
  * - path 通道（走 doc-masking 的 local-file-download，后端可做格式转换）：
  *   pptx → 后端 LibreOffice 转 PDF，前端复用 PdfFileCompare 渲染。
  *   path 用 `filemanager://<fileId>/<name>` 标识指向文档库存储对象——
@@ -80,7 +80,9 @@ const FileManagerPreviewPage = (props: IProps) => {
   }
 
   const extension = name.split('.').pop()?.toLowerCase() ?? ''
-  if (extension === 'xlsx') {
+  // csv 复用 Univer 电子表格视图（univer-file-import 原生支持 csv），
+  // 比纯文本展示更直观。
+  if (extension === 'xlsx' || extension === 'csv') {
     return (
       <XlsxFileCompare
         key={fileId}
@@ -128,7 +130,7 @@ const FileManagerPreviewPage = (props: IProps) => {
       />
     )
   }
-  if (extension === 'txt' || extension === 'csv') {
+  if (extension === 'txt') {
     return (
       <TxtFileCompare
         key={fileId}

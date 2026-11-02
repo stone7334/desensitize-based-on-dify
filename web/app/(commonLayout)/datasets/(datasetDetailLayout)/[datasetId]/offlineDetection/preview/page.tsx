@@ -18,6 +18,7 @@ import {
   fetchFileManagerPreviewArrayBuffer,
   fetchFileManagerPreviewText,
 } from '@/service/knowledge/file-manager'
+import { fetchLocalDocxArrayBuffer } from '@/service/knowledge/sensitive-detection'
 
 type IProps = {
   params: Promise<{ datasetId: string }>
@@ -30,8 +31,8 @@ type XlsxLocationFields = { sheet_index?: number, row?: number, col?: number }
  * 文档禁传检测（批量任务）detection-result preview window.
  *
  * Mirrors the doc-masking preview page's extension dispatch (doc/docx →
- * docx-preview, pdf → react-pdf-highlighter, txt/csv → plain text,
- * xls/xlsx → Univer) but runs every compare component in its
+ * docx-preview, pdf → react-pdf-highlighter, txt → plain text,
+ * xls/xlsx/csv → Univer) but runs every compare component in its
  * `detectionOnly` single-panel mode: only the original file is rendered,
  * with the sensitive-entity highlights + type sidebar coming from the
  * offline pipeline's stored entities (by-file → entities). No masked
@@ -44,6 +45,8 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
   const { t } = useTranslation()
 
   const filePath = searchParams.get('path') || ''
+  // 扩展名提前解析，供下方 loader 选择转换通道。
+  const extension = filePath.split('.').pop()?.toLowerCase() ?? ''
 
   // 文档库文件标识 ``filemanager://<file_id>/<name>``：原文内容走文档管理
   // 现成的 preview 接口，不依赖本地磁盘路径。
@@ -51,13 +54,20 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
   const libraryFileId = filePath.startsWith(LIBRARY_FILE_PREFIX)
     ? filePath.slice(LIBRARY_FILE_PREFIX.length).split('/')[0]
     : null
-  const bufferLoader = useMemo(
-    () => libraryFileId
-      ? (getAbortController?: (controller: AbortController) => void) =>
-          fetchFileManagerPreviewArrayBuffer(datasetId, libraryFileId, getAbortController)
-      : undefined,
-    [datasetId, libraryFileId],
-  )
+  const bufferLoader = useMemo(() => {
+    if (!libraryFileId)
+      return undefined
+    // legacy .doc 必须复用 文档敏感信息脱敏(批次) 的 ``local-file-download``
+    // 通道：该接口用 convert_doc_to_docx 即时转成 .docx 再流式返回。
+    // file-manager 的原始 preview 接口会原样返回二进制 .doc，docx-preview
+    // 解析失败 → 预览空白、敏感信息高亮无法渲染。
+    if (extension === 'doc') {
+      return (getAbortController?: (controller: AbortController) => void) =>
+        fetchLocalDocxArrayBuffer(datasetId, filePath, getAbortController)
+    }
+    return (getAbortController?: (controller: AbortController) => void) =>
+      fetchFileManagerPreviewArrayBuffer(datasetId, libraryFileId, getAbortController)
+  }, [datasetId, libraryFileId, extension, filePath])
   const textLoader = useMemo(
     () => libraryFileId
       ? (getAbortController?: (controller: AbortController) => void) =>
@@ -103,7 +113,9 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
         privacy_level: e.privacy_level,
         kind: 'text' as const,
         location: e.location,
-        sheetIndex: loc?.sheet_index,
+        // csv 兜底与脱敏侧 XlsxFileCompare 内部映射一致：csv_mask 的实体
+        // 定位是 {row, col}（无 sheet_index），导入后是单 sheet，落到 sheet 0。
+        sheetIndex: loc?.sheet_index ?? (extension === 'csv' ? 0 : undefined),
         sheetRow: loc?.row,
         sheetCol: loc?.col,
         image_index: e.image_index,
@@ -123,7 +135,7 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
       sheetIndex: (e as MaskedImageEntity & XlsxLocationFields).sheet_index,
     }))
     return [...text, ...image]
-  }, [entitiesData])
+  }, [entitiesData, extension])
 
   const handleBack = () => {
     router.back()
@@ -141,8 +153,11 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
   // 空实体渲染纯原文（无高亮、侧边栏计数为 0）。
   // Extension dispatch mirrors docMasking/preview/page.tsx; every component
   // runs in detectionOnly single-panel mode with injected entities.
-  const extension = filePath.split('.').pop()?.toLowerCase() ?? ''
-  if (extension === 'xlsx' || extension === 'xls') {
+  // ``extension`` 已在函数开头解析（loader 选择需要它），此处直接复用。
+  // csv 也走 Univer 表格视图（univer-file-import 原生支持 csv）：csv_mask
+  // 的实体定位是 {row, col}（无 sheet_index），上方映射已兜底到 sheet 0，
+  // XlsxFileCompare 按单 sheet 处理，高亮/跳转与脱敏预览对齐。
+  if (extension === 'xlsx' || extension === 'xls' || extension === 'csv') {
     return (
       <XlsxFileCompare
         datasetId={datasetId}
@@ -168,7 +183,7 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
       />
     )
   }
-  if (extension === 'txt' || extension === 'csv') {
+  if (extension === 'txt') {
     return (
       <TxtFileCompare
         datasetId={datasetId}

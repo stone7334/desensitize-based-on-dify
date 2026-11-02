@@ -56,6 +56,7 @@ from .enums import (
     WorkflowTriggerStatus,
 )
 from .execution_extra_content import ExecutionExtraContent, HumanInputContent
+from .file_grading import FileGradingRecord
 from .human_input import HumanInputForm
 from .memprivacy_prompt_level import MemprivacyPromptLevel
 from .memprivacy_scope_type import MemprivacyScopeType
@@ -207,6 +208,7 @@ __all__ = [
     "ExporleBanner",
     "ExternalKnowledgeApis",
     "ExternalKnowledgeBindings",
+    "FileGradingRecord",
     "HumanInputContent",
     "HumanInputForm",
     "IconType",

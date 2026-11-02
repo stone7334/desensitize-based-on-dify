@@ -1253,6 +1253,10 @@ def _detect_frames_batch(
     # 去重——同一帧里真正出现在不同行的同名文字仍会各自保留（各自的 bbox
     # 都要涂黑）。
     emitted: set[tuple[int, str, str, int]] = set()
+    # 记录每个模型实体是否至少匹配到一行 OCR 文本；没匹配上的（所在行被
+    # _row_too_small 过滤、或 OCR 把字识错导致精确匹配失败）不能静默丢弃，
+    # 要以 frame_unmatched 标记保留在报告里，让侧边栏至少可见。
+    matched_entity_ids: set[int] = set()
     for ent in batch_entities:
         ent_text = ent.get("entity_text", "")
         if not ent_text:
@@ -1266,6 +1270,7 @@ def _detect_frames_batch(
                 # 同一实体在同一帧多行出现时只取第一条，避免重复。
                 continue
             matched_frames.add(frame_index)
+            matched_entity_ids.add(id(ent))
             dedup_key = (frame_index, ent_text, ent_type, id(line))
             if dedup_key in emitted:
                 continue
@@ -1306,6 +1311,50 @@ def _detect_frames_batch(
                     "frame_end_ms": end_ms,
                 }
             )
+
+    # ---- 未定位实体兜底：模型检出但一行 OCR 文本都没匹配上的实体 ----------
+    # 这些实体在画面里找不到归属行（行被过滤 / OCR 误识），没有时间锚点也
+    # 没有 bbox——永远不会被涂抹，但必须保留在报告里让侧边栏可见，否则
+    # 「模型明明检出了却整条消失」。按 (文本, 类型) 去重，模型对同一文本
+    # 重复返回的副本只保留一条。
+    unmatched_keys: set[tuple[str, str]] = set()
+    for ent in batch_entities:
+        if id(ent) in matched_entity_ids:
+            continue
+        ent_text = ent.get("entity_text", "")
+        if not ent_text:
+            continue
+        ent_type = ent.get("entity_type", "")
+        key = (ent_text, ent_type)
+        if key in unmatched_keys:
+            continue
+        unmatched_keys.add(key)
+        out.append(
+            {
+                "entity_text": ent_text,
+                "entity_type": ent_type,
+                "start": ent.get("start", 0),
+                "end": ent.get("end", 0),
+                "prob": ent.get("prob"),
+                "source": _SOURCE_TAG,
+                "image_url": file_path,
+                "image_bbox": None,
+                "image_char_bboxes": None,
+                "kind": "image",
+                "image_index": None,
+                "image_part": None,
+                "frame_start_ms": None,
+                "frame_end_ms": None,
+                # 未定位标记：前端侧边栏据此渲染「未定位」芯片，且不 seek。
+                "frame_unmatched": True,
+            }
+        )
+    if unmatched_keys:
+        logger.info(
+            "Frame detection unmatched entities kept for report: %d (texts=%s)",
+            len(unmatched_keys),
+            [k[0] for k in sorted(unmatched_keys)][:10],
+        )
     return out, ocr_segments
 
 

@@ -287,6 +287,7 @@
   "docMasking.unitSegment": "segments",
   "docMasking.versionBadge": "{{count}} versions",
   "docMasking.videoFrameEntity": "Frame {{time}}",
+  "docMasking.videoFrameUnmatched": "Frame · unlocated",
   "docMasking.xlsxEntitySheetCell": "Sheet {{sheet}} · R{{row}}C{{col}}",
   "docMasking.xlsxEntitySheetImage": "Sheet {{sheet}} · Img {{index}}",
   "embedding.automatic": "Automatic",

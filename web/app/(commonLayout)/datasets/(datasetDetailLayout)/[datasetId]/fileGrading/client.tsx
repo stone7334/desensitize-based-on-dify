@@ -338,8 +338,8 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                     </div>
 
                     {/* Six dashboard panels in two consecutive 3-column rows:
-                        charts (same set as the 文件定级分析 page) + grading
-                        rules + risk coverage */}
+                        grading-distribution charts + grading rules + risk
+                        coverage */}
                     <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-3">
                       <div className="rounded-xl border border-divider-subtle bg-components-panel-bg p-4 shadow-sm">
                         <SectionTitle

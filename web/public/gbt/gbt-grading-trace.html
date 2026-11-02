@@ -1,0 +1,1180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GB/T 42460—2023 个人信息去标识化效果评估 · 演示</title>
+<style>
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+:root{
+  --paper:#f5f1e8;--paper-2:#fbf8f1;--ink:#1b2130;--ink-2:#4b5265;--muted:#8a8477;
+  --line:#ded6c6;--line-2:#c9bfac;--red:#b83a2e;--red-soft:#f3e2de;--gold:#a67c2e;
+  --teal:#0f766e;--teal-soft:#e2f0ec;--blue:#2f5d8a;--violet:#6b4f9e;--orange:#c2661f;
+  --mono:"JetBrains Mono","Cascadia Code","SFMono-Regular",Consolas,monospace;
+  --serif:"Noto Serif SC","Songti SC","STSong",serif;
+  --sans:"PingFang SC","Microsoft YaHei","Helvetica Neue",Arial,sans-serif;
+}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);line-height:1.65;-webkit-font-smoothing:antialiased}
+body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.9;background-image:
+  radial-gradient(1200px 700px at 12% -10%,rgba(184,58,46,.07),transparent 60%),
+  radial-gradient(900px 600px at 100% 0%,rgba(47,93,138,.06),transparent 55%),
+  repeating-linear-gradient(0deg,rgba(27,33,48,.028) 0 1px,transparent 1px 28px),
+  repeating-linear-gradient(90deg,rgba(27,33,48,.018) 0 1px,transparent 1px 28px)}
+.watermark{position:fixed;right:-4vw;bottom:-6vw;font-family:var(--serif);font-size:20vw;font-weight:700;color:rgba(27,33,48,.035);transform:rotate(-12deg);z-index:0;pointer-events:none;user-select:none}
+.page{position:relative;z-index:1}
+.masthead{border-bottom:3px double var(--line-2);background:linear-gradient(180deg,rgba(255,253,247,.92),rgba(245,241,232,.75));backdrop-filter:blur(6px)}
+.masthead-inner{max-width:1480px;margin:0 auto;padding:26px 32px 18px}
+.mast-top{display:flex;align-items:center;gap:16px;flex-wrap:wrap;font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--ink-2);text-transform:uppercase}
+.std-code{background:var(--red);color:#fff;padding:5px 10px;border-radius:3px;font-weight:700;letter-spacing:.08em}
+.demo-badge{margin-left:auto;border:1px solid var(--gold);color:var(--gold);padding:3px 10px;border-radius:999px;letter-spacing:.18em;font-size:10px}
+.mast-main{display:flex;justify-content:space-between;gap:28px;align-items:flex-end;margin-top:18px;flex-wrap:wrap}
+.mast-title h1{font-family:var(--serif);font-size:clamp(28px,4vw,44px);line-height:1.15;margin:0;letter-spacing:.02em;font-weight:700}
+.mast-title h1 em{font-style:normal;color:var(--red)}
+.mast-en{font-family:var(--mono);font-size:10.5px;letter-spacing:.06em;color:var(--muted);margin:10px 0 0;max-width:760px}
+.file-card{min-width:280px;max-width:440px;border:1px solid var(--line-2);border-left:4px solid var(--red);background:var(--paper-2);padding:12px 16px;border-radius:6px;box-shadow:0 16px 40px -30px rgba(40,30,15,.55)}
+.file-card .fc-kicker{font-family:var(--mono);font-size:10px;letter-spacing:.18em;color:var(--muted)}
+.file-card .fc-name{font-family:var(--serif);font-size:19px;font-weight:700;margin:4px 0 2px;overflow-wrap:anywhere}
+.file-card .fc-meta{font-family:var(--mono);font-size:10.5px;color:var(--ink-2);display:flex;gap:14px;flex-wrap:wrap}
+.record-strip{margin-top:18px;border:1px solid var(--line-2);border-left:4px solid var(--gold);background:linear-gradient(180deg,#fbf8f1,#f7f2e6);border-radius:6px;padding:12px 16px}
+.record-strip[hidden]{display:none}
+.record-strip .rs-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.record-strip .rs-kicker{font-family:var(--mono);font-size:10px;letter-spacing:.18em;color:var(--muted)}
+.record-strip .rs-badge{font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.08em;padding:2px 8px;border-radius:4px;border:1px solid currentColor}
+.record-strip .rs-chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}
+.record-strip .rs-chip{font-family:var(--mono);font-size:11px;color:var(--ink-2);background:#fffefb;border:1px solid var(--line);border-radius:4px;padding:4px 9px}
+.record-strip .rs-chip b{color:var(--ink);font-weight:700}
+.record-strip .rs-note{font-size:11.5px;color:var(--muted);margin-top:9px;line-height:1.7;border-top:1px dashed var(--line);padding-top:8px}
+.scenario-bar{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px;padding-top:14px;border-top:1px solid var(--line)}
+.scenario-bar .sc-label{align-self:center;font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--muted);margin-right:6px}
+.sc-btn{appearance:none;border:1px solid var(--line-2);background:transparent;color:var(--ink-2);font-size:12px;padding:7px 13px;border-radius:999px;cursor:pointer;transition:.22s;font-family:var(--sans)}
+.sc-btn:hover{border-color:var(--ink-2);color:var(--ink)}
+.sc-btn.on{background:var(--ink);border-color:var(--ink);color:#fff;box-shadow:0 8px 18px -12px rgba(27,33,48,.8)}
+.shell{max-width:1480px;margin:0 auto;padding:26px 32px 50px;display:flex;gap:28px;align-items:flex-start}
+.rail{width:248px;flex:0 0 248px;position:sticky;top:18px}
+.rail-label{font-family:var(--mono);font-size:10px;letter-spacing:.18em;color:var(--muted);padding:0 6px 10px}
+.rail-nav{display:flex;flex-direction:column;gap:2px}
+.rail-item{display:flex;gap:10px;align-items:center;padding:9px 10px;border-radius:6px;text-decoration:none;color:var(--ink-2);font-size:12.5px;transition:.2s;border-left:2px solid transparent}
+.rail-item:hover{background:rgba(255,255,255,.45)}
+.rail-item .rno{font-family:var(--mono);font-size:10px;color:var(--muted);width:18px}
+.rail-item.active{background:var(--paper-2);border-left-color:var(--red);color:var(--ink);box-shadow:0 10px 24px -22px rgba(30,25,15,.8)}
+.rail-item.active .rno{color:var(--red)}
+.rail-grade{margin-top:16px;border:1px solid var(--line-2);background:var(--paper-2);border-radius:10px;padding:14px;text-align:center;box-shadow:0 18px 40px -36px rgba(30,25,15,.75)}
+.rail-grade .rg-kicker{font-family:var(--mono);font-size:9.5px;letter-spacing:.18em;color:var(--muted)}
+.mini-stamp{width:74px;height:74px;border:2px solid var(--stamp);border-radius:50%;margin:8px auto;display:flex;align-items:center;justify-content:center;color:var(--stamp);font-family:var(--serif);font-weight:700;font-size:30px;position:relative;transform:rotate(-7deg);box-shadow:inset 0 0 0 3px var(--paper-2),inset 0 0 0 4px var(--stamp)}
+.mini-stamp span{font-size:12px;margin-left:2px}
+.rg-line{font-family:var(--mono);font-size:11px;color:var(--ink-2);margin-top:4px}
+.rg-line b{color:var(--ink)}
+.rail-note{font-size:10.5px;color:var(--muted);line-height:1.7;padding:12px 8px 0;border-top:1px dashed var(--line);margin-top:14px}
+.main{flex:1;min-width:0}
+.sec{margin-bottom:30px;scroll-margin-top:20px;animation:rise .6s cubic-bezier(.2,.7,.3,1) both}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.sec-head{display:flex;align-items:flex-start;gap:16px;margin-bottom:14px}
+.clause{font-family:var(--mono);font-size:11px;letter-spacing:.08em;color:var(--red);border:1px solid rgba(184,58,46,.35);background:var(--red-soft);padding:4px 9px;border-radius:3px;white-space:nowrap;margin-top:5px}
+.sec-head h2{font-family:var(--serif);font-size:clamp(20px,2.4vw,27px);margin:0;line-height:1.3;font-weight:700}
+.sec-head h2 small{display:block;font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--muted);font-weight:400;margin-top:4px}
+.sec-quote{border-left:3px solid var(--gold);padding:2px 0 2px 14px;color:var(--ink-2);font-size:12.5px;margin:0 0 16px;max-width:980px}
+.sec-quote b{color:var(--red)}
+.card{border:1px solid var(--line);background:rgba(255,253,248,.78);border-radius:12px;padding:20px 22px;box-shadow:0 22px 50px -46px rgba(30,25,15,.8)}
+.card+.card{margin-top:14px}
+.card-head{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.card-head .ch-kicker{font-family:var(--mono);font-size:10px;letter-spacing:.16em;color:var(--muted)}
+.card-head .ch-title{font-family:var(--serif);font-size:16px;font-weight:700}
+.card-head .ch-line{flex:1;height:1px;background:var(--line)}
+.overview-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:14px}
+.stat{border:1px solid var(--line);background:var(--paper-2);border-radius:10px;padding:14px 16px;position:relative;overflow:hidden}
+.stat::after{content:"";position:absolute;right:-18px;top:-18px;width:54px;height:54px;border-radius:50%;background:rgba(184,58,46,.05)}
+.stat .s-k{font-family:var(--mono);font-size:9.5px;letter-spacing:.14em;color:var(--muted)}
+.stat .s-v{font-family:var(--serif);font-size:26px;font-weight:700;line-height:1.2;margin-top:4px;font-variant-numeric:tabular-nums}
+.stat .s-v small{font-size:12px;font-weight:400;color:var(--muted);font-family:var(--sans);margin-left:4px}
+.stat .s-note{font-size:10.5px;color:var(--muted)}
+.verdict{display:flex;align-items:center;gap:20px;border:1px solid var(--line-2);border-left:5px solid var(--vc);background:linear-gradient(100deg,rgba(255,253,248,.95),rgba(255,253,248,.72));border-radius:12px;padding:18px 22px;flex-wrap:wrap}
+.verdict .v-level{font-family:var(--serif);font-size:52px;line-height:1;font-weight:700;color:var(--vc);font-variant-numeric:tabular-nums}
+.verdict .v-level span{font-size:17px;margin-left:3px}
+.verdict .v-body{flex:1;min-width:240px}
+.verdict .v-title{font-family:var(--serif);font-size:18px;font-weight:700}
+.verdict .v-sub{font-size:12px;color:var(--ink-2);margin-top:2px}
+.verdict .v-path{font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-top:7px}
+.prep-grid{display:grid;grid-template-columns:1.15fr 1fr;gap:14px}
+.env-form{display:grid;grid-template-columns:1fr 1fr;gap:10px 12px}
+.field label{display:block;font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;color:var(--muted);margin-bottom:4px}
+.field select,.field input{width:100%;border:1px solid var(--line-2);background:var(--paper-2);color:var(--ink);font-size:12.5px;padding:7px 9px;border-radius:5px;font-family:var(--sans)}
+.field input{font-family:var(--mono)}
+.field select:focus,.field input:focus{outline:2px solid rgba(184,58,46,.25);border-color:var(--red)}
+.env-hint{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;flex-wrap:wrap}
+.btn{appearance:none;border:1px solid var(--ink);background:var(--ink);color:#fff;font-size:11.5px;padding:7px 13px;border-radius:999px;cursor:pointer;letter-spacing:.04em}
+.btn.ghost{background:transparent;color:var(--ink-2);border-color:var(--line-2)}
+.btn.ghost:hover{border-color:var(--ink);color:var(--ink)}
+.tiny-note{font-size:10.5px;color:var(--muted)}
+.scope-group{margin-bottom:12px}
+.scope-group .sg-title{font-family:var(--mono);font-size:9.5px;letter-spacing:.14em;color:var(--muted);margin-bottom:6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line-2);background:var(--paper-2);border-radius:4px;padding:5px 8px;font-size:11px;color:var(--ink-2)}
+.chip .code{font-family:var(--mono);font-size:9.5px;color:var(--red)}
+.chip .hit{font-family:var(--mono);font-size:9px;background:var(--teal-soft);color:var(--teal);border-radius:3px;padding:1px 5px}
+.chip .hit.zero{background:#eee9df;color:var(--muted)}
+.chip.off{opacity:.5;text-decoration:line-through}
+.chip.off .hit{text-decoration:none}
+.kind-dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+.kd-direct{background:var(--red)}.kd-quasi{background:var(--gold)}.kd-none{background:var(--muted)}
+.scope-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:10.5px;color:var(--muted);margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:rgba(255,253,248,.6)}
+table.data{width:100%;border-collapse:collapse;font-size:12px;min-width:560px}
+table.data th{font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;color:var(--muted);text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);background:rgba(245,241,232,.6);white-space:nowrap}
+table.data td{padding:8px 10px;border-bottom:1px solid rgba(222,214,198,.55);vertical-align:top}
+table.data tr:last-child td{border-bottom:0}
+table.data td.mono,table.data .mono{font-family:var(--mono);font-size:11px}
+table.data tr.row-alt td{background:rgba(255,255,255,.35)}
+.badge{display:inline-block;font-family:var(--mono);font-size:9.5px;padding:2px 7px;border-radius:3px;border:1px solid currentColor;letter-spacing:.04em}
+.b-direct{color:var(--red);background:var(--red-soft)}
+.b-quasi{color:var(--gold);background:#f7eeda}
+.b-none{color:var(--muted);background:#efece5}
+.b-teal{color:var(--teal);background:var(--teal-soft)}
+.b-gray{color:var(--muted);background:#efece5}
+.class-dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.formula{border:1px dashed var(--line-2);background:rgba(250,246,236,.85);border-radius:6px;padding:10px 13px;margin:8px 0;font-family:var(--mono);font-size:13px;overflow-x:auto;white-space:nowrap}
+.formula .fx-sym{color:var(--ink);letter-spacing:.01em}
+.formula .fx-sub{color:var(--ink-2);font-size:12px;margin-top:6px}
+.formula b{color:var(--red);font-weight:700}
+.frac{display:inline-flex;flex-direction:column;vertical-align:middle;text-align:center;line-height:1.15;margin:0 3px}
+.frac .num{padding:0 4px}
+.frac .den{border-top:1px solid currentColor;padding:1px 4px 0;margin-top:1px}
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.three-col{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.formula-card{border:1px solid var(--line);background:var(--paper-2);border-radius:8px;padding:14px}
+.formula-card .fc-label{font-family:var(--mono);font-size:9.5px;letter-spacing:.14em;color:var(--muted)}
+.formula-card .fc-value{font-family:var(--serif);font-size:32px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+.formula-card .fc-note{font-size:10.5px;color:var(--muted)}
+.flow{display:flex;align-items:stretch;gap:0;flex-wrap:wrap}
+.flow-node{flex:1;min-width:150px;border:1px solid var(--line);background:var(--paper-2);border-radius:8px;padding:12px 14px;position:relative}
+.flow-node .fn-k{font-family:var(--mono);font-size:9px;color:var(--muted);letter-spacing:.1em}
+.flow-node .fn-t{font-size:12.5px;font-weight:600;margin-top:3px}
+.flow-node .fn-r{font-family:var(--mono);font-size:10px;margin-top:6px;color:var(--ink-2)}
+.flow-node.active{border-color:var(--red);box-shadow:0 0 0 3px rgba(184,58,46,.08);background:#fffaf8}
+.flow-node.muted{opacity:.45}
+.flow-node.result{border-style:dashed}
+.flow-arrow{width:26px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:16px;flex:0 0 26px}
+.branch-note{margin-top:12px;font-size:11px;color:var(--ink-2);background:rgba(15,118,110,.06);border-left:3px solid var(--teal);padding:8px 12px;border-radius:4px}
+.branch-note.danger{background:rgba(184,58,46,.07);border-left-color:var(--red)}
+.theta-list{display:flex;flex-direction:column;gap:8px}
+.theta-row{display:grid;grid-template-columns:190px 1fr 74px;gap:10px;align-items:center}
+.theta-row .tr-label{font-family:var(--mono);font-size:10.5px;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.theta-track{height:12px;background:#eae4d8;border-radius:2px;overflow:hidden;position:relative}
+.theta-fill{height:100%;border-radius:2px;transition:width .7s cubic-bezier(.2,.7,.3,1)}
+.theta-row .tr-val{font-family:var(--mono);font-size:10.5px;text-align:right;color:var(--ink)}
+.prob-card{border:1px solid var(--line);background:var(--paper-2);border-radius:8px;padding:14px}
+.prob-card .pc-label{font-family:var(--mono);font-size:9px;letter-spacing:.12em;color:var(--muted)}
+.prob-card .pc-value{font-family:var(--serif);font-size:25px;font-weight:700;margin-top:3px;font-variant-numeric:tabular-nums}
+.prob-card .pc-detail{font-size:10.5px;color:var(--muted);margin-top:4px}
+.prob-card.win{border-color:var(--teal);box-shadow:0 0 0 3px rgba(15,118,110,.08);background:#f4fbf8}
+.max-line{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
+.max-line .mx-k{font-family:var(--mono);font-size:10px;letter-spacing:.12em;color:var(--muted)}
+.max-line .mx-v{font-family:var(--serif);font-size:24px;font-weight:700;color:var(--teal)}
+.gauge-wrap{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.gauge-wrap svg{max-width:340px;width:100%}
+.gauge-side{flex:1;min-width:220px}
+.threshold-strip{display:flex;align-items:center;gap:8px;margin:6px 0;font-family:var(--mono);font-size:10.5px}
+.ts-track{flex:1;height:8px;background:#eae4d8;border-radius:4px;position:relative}
+.ts-mark{position:absolute;top:-4px;width:2px;height:16px;background:var(--ink)}
+.ts-fill{position:absolute;top:0;left:0;height:8px;border-radius:4px;background:var(--teal)}
+.d2-table table.data td.hl{background:rgba(15,118,110,.08);font-weight:700;color:var(--teal)}
+.status-banner{border:1px dashed var(--line-2);background:rgba(245,241,232,.7);border-radius:8px;padding:18px 20px;text-align:center;color:var(--ink-2);font-size:12.5px}
+.status-banner b{display:block;font-family:var(--serif);font-size:20px;color:var(--ink);margin-bottom:6px}
+.stamp-wrap{display:flex;align-items:center;gap:22px;flex-wrap:wrap}
+.stamp-svg{width:190px;height:190px;flex:0 0 190px;filter:drop-shadow(0 10px 20px rgba(40,30,15,.12))}
+.conclusion-body{flex:1;min-width:260px}
+.reason-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.reason-list li{font-size:12px;color:var(--ink-2);display:flex;gap:8px}
+.reason-list li::before{content:"›";color:var(--red);font-family:var(--mono)}
+.pl-compare{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+.pl-box{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:var(--paper-2)}
+.pl-box .pl-k{font-family:var(--mono);font-size:9px;letter-spacing:.12em;color:var(--muted)}
+.pl-box .pl-v{font-family:var(--serif);font-size:22px;font-weight:700;margin-top:3px}
+.pl-box .pl-note{font-size:10.5px;color:var(--muted)}
+.suggest{border-left:3px solid var(--gold);background:rgba(166,124,46,.06);padding:10px 14px;border-radius:4px;font-size:12px;color:var(--ink-2);margin-top:14px}
+.steps{position:relative;padding-left:30px}
+.steps::before{content:"";position:absolute;left:9px;top:6px;bottom:6px;width:2px;background:var(--line-2)}
+.step{position:relative;margin-bottom:12px}
+.step .st-dot{position:absolute;left:-27px;top:10px;width:16px;height:16px;border-radius:50%;border:2px solid var(--line-2);background:var(--paper);display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:8px;color:var(--muted)}
+.step.done .st-dot{border-color:var(--teal);background:var(--teal);color:#fff}
+.step.branch .st-dot{border-color:var(--gold);background:var(--gold);color:#fff}
+.step.skipped{opacity:.5}
+.step-card{border:1px solid var(--line);background:var(--paper-2);border-radius:8px;padding:10px 13px}
+.step-card .sc-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.step-card .sc-clause{font-family:var(--mono);font-size:9.5px;color:var(--red)}
+.step-card .sc-title{font-size:12.5px;font-weight:600}
+.step-card .sc-status{margin-left:auto;font-family:var(--mono);font-size:9px;letter-spacing:.08em;padding:2px 7px;border-radius:3px;background:#efece5;color:var(--muted)}
+.step-card .sc-status.done{background:var(--teal-soft);color:var(--teal)}
+.step-card .sc-status.branch{background:#f7eeda;color:var(--gold)}
+.step-card .sc-desc{font-size:11px;color:var(--muted);margin-top:4px}
+.step-card .sc-formula{font-family:var(--mono);font-size:10.5px;color:var(--ink-2);margin-top:6px;overflow-x:auto;white-space:nowrap}
+.page-foot{margin-top:20px;padding-top:14px;border-top:1px solid var(--line);font-size:10.5px;color:var(--muted);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+@media (max-width:1180px){.shell{padding:22px 20px}.rail{display:none}.overview-grid{grid-template-columns:repeat(3,1fr)}.prep-grid{grid-template-columns:1fr}}
+@media (max-width:760px){.masthead-inner{padding:20px}.overview-grid{grid-template-columns:repeat(2,1fr)}.env-form{grid-template-columns:1fr}.two-col,.three-col,.pl-compare{grid-template-columns:1fr}.theta-row{grid-template-columns:130px 1fr 64px}.flow-node{min-width:100%}.flow-arrow{width:100%;height:22px}.stamp-svg{width:150px;height:150px;flex-basis:150px}}
+
+</style>
+</head>
+<body>
+<div class="watermark">DEMO</div>
+<div class="page" id="page">
+<header class="masthead">
+  <div class="masthead-inner">
+    <div class="mast-top">
+      <span class="std-code">GB/T 42460—2023</span>
+      <span>中华人民共和国国家标准 · 信息安全技术</span>
+      <span class="demo-badge">DEMO · 演示版</span>
+    </div>
+    <div class="mast-main">
+      <div class="mast-title">
+        <h1>个人信息<em>去标识化</em>效果评估</h1>
+        <p class="mast-en">Information security technology — Guide for evaluating the effectiveness of personal information de-identification</p>
+      </div>
+      <div class="file-card" id="file-card"></div>
+    </div>
+    <div class="scenario-bar" id="scenario-bar">
+      <span class="sc-label">演示场景 / SCENARIO</span>
+      <button class="sc-btn on" data-scenario="example">附录 D.2 示例 · 领地共享</button>
+      <button class="sc-btn" data-scenario="direct">含直接标识符</button>
+      <button class="sc-btn" data-scenario="none">无任何标识符</button>
+      <button class="sc-btn" data-scenario="public">完全公开共享</button>
+    </div>
+    <div class="record-strip" id="record-strip" hidden>
+      <div class="rs-top">
+        <span class="rs-kicker">当前定级记录 / SOURCE RECORD</span>
+        <span class="rs-badge" id="rs-badge"></span>
+      </div>
+      <div class="rs-chips" id="rs-chips"></div>
+      <div class="rs-note">文件名、定级等级与敏感项计数取自当前选中的定级记录；等价类、θ、数据集风险、环境攻击概率与总体风险的定量计算，使用 GB/T 42460—2023 附录 D.2 的示例微数据（16 条记录）复现，并非该文件真实记录。下方可切换场景查看其他定性分支。</div>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="rail">
+    <div class="rail-label">评估流程 · CLAUSES</div>
+    <nav class="rail-nav" id="rail-nav">
+      <a class="rail-item active" href="#sec-overview" data-target="sec-overview"><span class="rno">00</span>评估总览</a>
+      <a class="rail-item" href="#sec-prep" data-target="sec-prep"><span class="rno">6.1</span>评估准备</a>
+      <a class="rail-item" href="#sec-qual" data-target="sec-qual"><span class="rno">6.2</span>定性评估</a>
+      <a class="rail-item" href="#sec-equivalence" data-target="sec-equivalence"><span class="rno">D.1</span>等价类与 θ</a>
+      <a class="rail-item" href="#sec-dataset-risk" data-target="sec-dataset-risk"><span class="rno">D.2</span>数据集风险</a>
+      <a class="rail-item" href="#sec-env-risk" data-target="sec-env-risk"><span class="rno">D.3</span>环境攻击概率</a>
+      <a class="rail-item" href="#sec-total-risk" data-target="sec-total-risk"><span class="rno">D.4</span>总体风险</a>
+      <a class="rail-item" href="#sec-conclusion" data-target="sec-conclusion"><span class="rno">6.4</span>形成结论</a>
+      <a class="rail-item" href="#sec-steps" data-target="sec-steps"><span class="rno">LOG</span>计算过程</a>
+    </nav>
+    <div class="rail-grade" id="rail-grade"></div>
+    <div class="rail-note">演示数据取自 GB/T 42460—2023 附录 D.2 的公开示例，非真实个人信息。<br><br>正式页面将读取当前文件的检测实体与已选检测项。</div>
+  </aside>
+
+  <main class="main">
+    <section class="sec" id="sec-overview">
+      <div class="sec-head"><span class="clause">OVERVIEW</span>
+        <h2>评估总览<small>EVALUATION SUMMARY · 一页看清结论与依据</small></h2>
+      </div>
+      <div class="overview-grid" id="overview-stats"></div>
+      <div id="overview-verdict"></div>
+    </section>
+
+    <section class="sec" id="sec-prep">
+      <div class="sec-head"><span class="clause">6.1</span>
+        <h2>评估准备<small>PREPARATION · 明确数据环境、检测范围与风险参数</small></h2>
+      </div>
+      <p class="sec-quote">评估前需要明确数据集的<b>共享类型</b>、<b>风险减缓控制水平</b>、接收者的<b>动机与能力</b>，以及本系统当前<b>选中的敏感检测项</b>。这些输入直接决定后续的 <b>τ</b> 与 <b>p<sub>r</sub>(context)</b>。</p>
+      <div class="prep-grid">
+        <div class="card">
+          <div class="card-head"><span class="ch-kicker">6.1 a)–f)</span><span class="ch-title">环境与阈值参数</span><span class="ch-line"></span></div>
+          <div class="env-form">
+            <div class="field"><label>数据共享类型</label>
+              <select id="env-sharing">
+                <option value="enclave">领地公开共享（Enclave）</option>
+                <option value="controlled">受控公开共享（Controlled）</option>
+                <option value="public">完全公开共享（Public）</option>
+              </select>
+            </div>
+            <div class="field"><label>风险减缓控制水平</label>
+              <select id="env-risk">
+                <option value="high">高</option><option value="mid">中</option><option value="low">低</option>
+              </select>
+            </div>
+            <div class="field"><label>攻击动机与能力</label>
+              <select id="env-motive">
+                <option value="high">高</option><option value="mid">中</option><option value="low">低</option>
+              </select>
+            </div>
+            <div class="field"><label>数据安全与隐私控制能力</label>
+              <select id="env-breach">
+                <option value="high">高（泄露概率 0.14）</option>
+                <option value="mid">中（泄露概率 0.27）</option>
+                <option value="low">低（泄露概率 0.55）</option>
+              </select>
+            </div>
+            <div class="field"><label>人群特征占比 p</label><input id="env-p" type="number" step="0.00001" value="0.00108"></div>
+            <div class="field"><label>接收者熟人数 m</label><input id="env-m" type="number" step="1" value="150"></div>
+            <div class="field"><label>可接受风险阈值</label><input id="env-threshold" type="number" step="0.001" value="0.05"></div>
+            <div class="field"><label>年龄泛化区间（岁）</label><input id="env-age" type="number" step="1" value="5"></div>
+          </div>
+          <div class="env-hint">
+            <span class="tiny-note">参数变化后立即重算；默认值取自附录 D.2 示例。</span>
+            <button class="btn ghost" id="reset-env" type="button">恢复附录示例参数</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><span class="ch-kicker">SCOPE</span><span class="ch-title">当前选中的敏感检测项</span><span class="ch-line"></span></div>
+          <div id="scope-list"></div>
+          <div class="scope-legend">
+            <span><i class="kind-dot kd-direct"></i> 直接标识符（附录 A）</span>
+            <span><i class="kind-dot kd-quasi"></i> 准标识符（附录 B）</span>
+            <span><i class="kind-dot kd-none"></i> 非标识符 / 安全凭证</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec" id="sec-qual">
+      <div class="sec-head"><span class="clause">6.2</span>
+        <h2>定性评估<small>QUALITATIVE · 形成标识符清单并做两级判断</small></h2>
+      </div>
+      <p class="sec-quote">b) 判断数据集是否包含标识符清单中的标识符，<b>如果不包含任何标识符，评为 4 级</b>，评估结束，否则继续；c) 判断数据集是否消除了直接标识符，<b>如果含有直接标识符，评为 1 级</b>，评估结束，否则进行定量评估。</p>
+      <div class="card">
+        <div class="card-head"><span class="ch-kicker">6.2 a)</span><span class="ch-title">标识符清单</span><span class="ch-line"></span><span class="tiny-note" id="inventory-summary"></span></div>
+        <div id="inventory-table"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span class="ch-kicker">6.2 b) c)</span><span class="ch-title">判定路径</span><span class="ch-line"></span></div>
+        <div id="branch"></div>
+      </div>
+    </section>
+
+    <section class="sec" id="sec-equivalence">
+      <div class="sec-head"><span class="clause">D.1.2</span>
+        <h2>等价类与每行记录风险<small>K-ANONYMITY · 微数据记录 → 等价类 → θ<sub>j</sub> = 1/f<sub>j</sub></small></h2>
+      </div>
+      <p class="sec-quote">b) 一个等价类内所有记录的重标识风险是相同的，按式 (D.1) 计算：θ<sub>j</sub> = 1 / f<sub>j</sub>，其中 f<sub>j</sub> 为第 j 个等价类中记录的数量。</p>
+      <div class="card">
+        <div class="card-head"><span class="ch-kicker">MICRODATA</span><span class="ch-title">微数据记录表</span><span class="ch-line"></span><span class="tiny-note" id="micro-note"></span></div>
+        <div id="microdata-table"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span class="ch-kicker">EQUIVALENCE CLASS</span><span class="ch-title">等价类与 θ 值</span><span class="ch-line"></span></div>
+        <div id="class-table"></div>
+        <div class="theta-list" id="theta-bars" style="margin-top:16px"></div>
+      </div>
+    </section>
+    <section class="sec" id="sec-dataset-risk">
+      <div class="sec-head"><span class="clause">D.1.3</span>
+        <h2>数据集风险<small>DATASET RISK · R<sub>b</sub> = max(θ<sub>j</sub>)　/　R<sub>c</sub> = Σθ<sub>j</sub> / |J|</small></h2>
+      </div>
+      <p class="sec-quote">按式 (D.2) 和/或 (D.3) 计算两种常用的数据集风险度量指标：<b>R<sub>b</b></sub> 为最大等价类风险，<b>R<sub>c</b></sub> 为全部等价类风险的平均值。完全公开共享时使用 R<sub>b</sub>；受控公开或领地公开共享时使用 R<sub>c</sub>。</p>
+      <div class="two-col" id="rb-rc"></div>
+    </section>
+
+    <section class="sec" id="sec-env-risk">
+      <div class="sec-head"><span class="clause">D.1.4</span>
+        <h2>环境攻击概率<small>CONTEXT · p<sub>r</sub>(context) = max(内部攻击, 熟人概率, 泄露概率)</small></h2>
+      </div>
+      <p class="sec-quote">b) 接收者的攻击概率取下述概率的<b>最大值</b>，标记为 p<sub>r</sub>(context)：1) 内部故意攻击概率（查表 D.1）；2) 接收者属于目标个体熟人的概率 <b>1 − (1 − p)<sup>m</sup></b>；3) 数据泄露概率（表 D.1 注）。完全公开共享时 p<sub>r</sub>(context) = 1。</p>
+      <div id="env-prob"></div>
+    </section>
+
+    <section class="sec" id="sec-total-risk">
+      <div class="sec-head"><span class="clause">D.1.5</span>
+        <h2>等价类门限风险与总体风险<small>THRESHOLD &amp; TOTAL RISK · R<sub>a</sub> → 表 D.2 → R</small></h2>
+      </div>
+      <p class="sec-quote">a) 按式 (D.5) 计算等价类门限风险 <b>R<sub>a</b></sub>：R<sub>a</sub> = (1/|J|) Σ I(θ<sub>j</sub> &gt; τ)。b) 根据共享类型按表 D.2 计算总体风险 R，并与可接受阈值比较。</p>
+      <div class="card">
+        <div class="card-head"><span class="ch-kicker">D.1.5 a)</span><span class="ch-title">门限风险 R<sub>a</sub></span><span class="ch-line"></span></div>
+        <div id="ra-block"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span class="ch-kicker">表 D.2</span><span class="ch-title">总体风险计算方法</span><span class="ch-line"></span></div>
+        <div class="d2-table" id="d2-table"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span class="ch-kicker">D.1.5 b)</span><span class="ch-title">总体风险 R 与阈值比较</span><span class="ch-line"></span></div>
+        <div id="total-risk"></div>
+      </div>
+    </section>
+
+    <section class="sec" id="sec-conclusion">
+      <div class="sec-head"><span class="clause">6.4</span>
+        <h2>形成分级结论<small>CONCLUSION · 定性 + 定量 → 1 / 2 / 3 / 4 级</small></h2>
+      </div>
+      <p class="sec-quote">a) 结合定性评估与定量评估结果，形成去标识化效果分级结论；c) 依据评估结论提出进一步去标识化或限制共享的建议。</p>
+      <div class="card" id="conclusion"></div>
+    </section>
+
+    <section class="sec" id="sec-steps">
+      <div class="sec-head"><span class="clause">TRACE</span>
+        <h2>计算过程记录<small>STEP-BY-STEP TRACE · 按标准条款顺序完整复现</small></h2>
+      </div>
+      <div class="card">
+        <div class="steps" id="steps"></div>
+      </div>
+      <div class="page-foot">
+        <span>评估依据：GB/T 42460—2023《信息安全技术 个人信息去标识化效果评估指南》；GB/T 35273；GB/T 37964。</span>
+        <span>演示版 · 正式页面将读取当前文件的检测实体与已选检测项</span>
+      </div>
+    </section>
+  </main>
+</div>
+</div>
+<script>
+/* ========== 1. 演示数据与常量 ========== */
+const BASE_ROWS = [
+  ['男','35~40','700225'],['女','35~40','355421'],['男','51~55','355611'],['男','35~40','455641'],
+  ['女','45~50','355421'],['男','41~45','255456'],['男','51~55','355421'],['男','35~40','756987'],
+  ['女','35~40','700227'],['男','51~55','379044'],['女','35~40','455641'],['男','41~45','355459'],
+  ['女','45~50','700225'],['男','41~45','487792'],['女','45~50','437562'],['男','51~55','736920']
+];
+const NAMES = ['张某','李某','王某','刘某'];
+const DIRECT_ROWS = BASE_ROWS.map((r,i)=>[NAMES[i%4],r[0],r[1],r[2]]);
+
+const COLS = {
+  name:   {key:'name', label:'姓名', kind:'direct', code:'P201', level:'PL2', ref:'附录 A a) 姓名'},
+  gender: {key:'gender', label:'性别', kind:'quasi', code:'P207', level:'PL2', ref:'附录 B a) 性别'},
+  age:    {key:'age', label:'年龄区间', kind:'quasi', code:'P207', level:'PL2', ref:'附录 B b) 出生日期或年龄'},
+  drug:   {key:'drug', label:'药物编码', kind:'none', code:'—', level:'—', ref:'非标识符（附录 D.2 明确排除）'}
+};
+const EXAMPLE_COLS = [COLS.gender, COLS.age, COLS.drug];
+
+const ENV_DEFAULT = {sharing:'enclave', risk:'high', motive:'mid', breach:'high', p:0.00108, m:150, threshold:0.05, age:5};
+
+const SCENARIOS = {
+  example: {
+    file: {name:'胃癌患者用药记录.xlsx', type:'XLSX · 微数据表', detectedAt:'2026-10-28 14:20', reportNo:'RPT-2026-1028-031'},
+    columns: EXAMPLE_COLS, rows: BASE_ROWS, env: {...ENV_DEFAULT},
+    note:'附录 D.2 的 18 行胃癌用药示例（本演示取 16 行有效记录）'
+  },
+  direct: {
+    file: {name:'胃癌患者用药记录（含姓名）.xlsx', type:'XLSX · 含直接标识符', detectedAt:'2026-10-28 14:20', reportNo:'RPT-2026-1028-032'},
+    columns: [COLS.name, ...EXAMPLE_COLS], rows: DIRECT_ROWS, env: {...ENV_DEFAULT},
+    note:'在原示例中保留“姓名”列，用于演示 6.2 c) 直接判定为 1 级'
+  },
+  none: {
+    file: {name:'药品编码清单.xlsx', type:'XLSX · 无标识符', detectedAt:'2026-10-28 14:20', reportNo:'RPT-2026-1028-033'},
+    columns: [COLS.drug], rows: BASE_ROWS.map(r=>[r[2]]), env: {...ENV_DEFAULT},
+    note:'仅保留药物编码，不含任何直接/准标识符，用于演示 6.2 b) 直接判定为 4 级'
+  },
+  public: {
+    file: {name:'胃癌患者用药记录.xlsx', type:'XLSX · 完全公开共享', detectedAt:'2026-10-28 14:20', reportNo:'RPT-2026-1028-034'},
+    columns: EXAMPLE_COLS, rows: BASE_ROWS, env: {...ENV_DEFAULT, sharing:'public'},
+    note:'与附录示例相同的数据，但共享类型改为完全公开，用于演示 Ra≠0 → R=1 → 2 级'
+  }
+};
+
+const SCOPE = [
+  {code:'P201', label:'人名', level:'PL2', kind:'direct', ref:'附录 A a) 姓名', enabled:true, keys:['name']},
+  {code:'P207', label:'身份背景', level:'PL2', kind:'quasi', ref:'附录 B a)b)e)f)j)k)l)m)o)', enabled:true, keys:['gender','age']},
+  {code:'P301', label:'身份证号', level:'PL3', kind:'direct', ref:'附录 A b) 公民身份号码', enabled:true, keys:[]},
+  {code:'P305', label:'医疗健康', level:'PL3', kind:'quasi', ref:'附录 B c) 事件日期 等', enabled:true, keys:[]},
+  {code:'P401', label:'密码', level:'PL4', kind:'none', ref:'非标识符（安全凭证）', enabled:true, keys:[]},
+  {code:'P202', label:'手机号码', level:'PL2', kind:'direct', ref:'附录 A g) 电话号码', enabled:true, keys:[]},
+  {code:'P206', label:'网络标识', level:'PL2', kind:'direct', ref:'附录 A r) IP 地址', enabled:false, keys:[]},
+  {code:'P303', label:'交易记录', level:'PL3', kind:'quasi', ref:'附录 B n) 总收入 等', enabled:false, keys:[]}
+];
+
+const D1 = {
+  high:{low:0.05, mid:0.1, high:0.2},
+  mid: {low:0.2,  mid:0.3, high:0.4},
+  low: {low:0.4,  mid:0.5, high:0.6}
+};
+const BREACH = {high:0.14, mid:0.27, low:0.55};
+const LEVEL_META = {
+  1:{color:'#b83a2e', label:'可直接识别', sub:'含直接标识符，评估在定性阶段终止'},
+  2:{color:'#c2661f', label:'重标识风险 ≥ 阈值', sub:'定量评估未达到可接受风险水平'},
+  3:{color:'#0f766e', label:'重标识风险 < 阈值', sub:'已消除直接标识符，且定量风险低于可接受阈值'},
+  4:{color:'#5b6472', label:'不含任何标识符', sub:'定性评估判定，无需进行定量计算'}
+};
+const CLASS_COLORS = ['#0f766e','#a67c2e','#2f5d8a','#6b4f9e','#b83a2e'];
+const CLASS_BG = ['#e6f2ee','#f6edd9','#e6edf5','#eee9f6','#f7e7e3'];
+
+/* ========== 2. 外部传参（由系统“详细定级过程报告”入口传入） ========== */
+const RECORD = (() => {
+  const q = new URLSearchParams(location.search);
+  if (!q.get('name')) return null;
+  const num = k => { const v = Number.parseInt(q.get(k) || '', 10); return Number.isFinite(v) ? v : 0; };
+  return {
+    name: q.get('name'),
+    ext: (q.get('ext') || '').toUpperCase(),
+    grade: q.get('grade') || '',
+    entities: num('entities'),
+    pl4: num('pl4'),
+    pl3: num('pl3'),
+    pl2: num('pl2'),
+    reportNo: q.get('reportNo') || '',
+    detectedAt: q.get('detectedAt') || '',
+    gradedAt: q.get('gradedAt') || ''
+  };
+})();
+const GRADE_COLORS = {'PL4':'#b83a2e','PL3-3':'#c2661f','PL3-2':'#c2661f','PL3-1':'#2f5d8a','PL2':'#0f766e','PL1':'#5b6472'};
+// 记录等级 → 对应定性分支示例：PL4 → 含直接标识符（1 级），PL1 → 无标识符（4 级），其余 → 定量示例。
+const scenarioForGrade = g => (g && g.indexOf('PL4') === 0) ? 'direct' : (g === 'PL1' ? 'none' : 'example');
+const INITIAL_SCENARIO = RECORD ? scenarioForGrade(RECORD.grade) : 'example';
+
+const state = {scenarioId: INITIAL_SCENARIO, env:{...SCENARIOS[INITIAL_SCENARIO].env}};
+const $ = id => document.getElementById(id);
+const r2 = n => Math.round(n*100)/100;
+const r3 = n => Math.round(n*1000)/1000;
+const r4 = n => Math.round(n*10000)/10000;
+const fx = (n,d=4) => Number(n).toFixed(d);
+const pct = n => (n*100).toFixed(2)+'%';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const maskName = v => v.length <= 1 ? '*' : v[0] + '*'.repeat(v.length - 1);
+function kindBadge(kind){
+  if (kind==='direct') return '<span class="badge b-direct">直接标识符</span>';
+  if (kind==='quasi') return '<span class="badge b-quasi">准标识符</span>';
+  return '<span class="badge b-none">非标识符</span>';
+}
+function levelName(l){ return l+' 级'; }
+
+/* ========== 2. 计算模型 ========== */
+function currentScenario(){ return SCENARIOS[state.scenarioId]; }
+
+function computeModel(){
+  const scn = currentScenario();
+  const env = state.env;
+  const cols = scn.columns;
+  const rows = scn.rows;
+  const counts = {};
+  cols.forEach(c => counts[c.key] = 0);
+  rows.forEach(row => cols.forEach((c,ci) => {
+    const v = row[ci];
+    if (v !== undefined && String(v).trim() !== '') counts[c.key]++;
+  }));
+
+  const directCols = cols.filter(c => c.kind==='direct' && counts[c.key]>0);
+  const quasiCols  = cols.filter(c => c.kind==='quasi'  && counts[c.key]>0);
+  const noneCols   = cols.filter(c => c.kind==='none');
+
+  const invItem = c => {
+    const values = rows.map(r => r[cols.indexOf(c)]).filter(v => v!==undefined && String(v).trim()!=='');
+    const uniq = [...new Set(values)];
+    return {
+      key:c.key, label:c.label, code:c.code, kind:c.kind, ref:c.ref, level:c.level,
+      count:counts[c.key],
+      samples:(c.kind==='direct' ? uniq.slice(0,3).map(maskName) : uniq.slice(0,3))
+    };
+  };
+  const directItems = directCols.map(invItem);
+  const quasiItems  = quasiCols.map(invItem);
+  const noneItems   = noneCols.map(invItem);
+  const inventory = {
+    totalEntities: directItems.reduce((s,i)=>s+i.count,0) + quasiItems.reduce((s,i)=>s+i.count,0),
+    direct: directItems, quasi: quasiItems, none: noneItems
+  };
+
+  const hasDirect = directCols.length > 0;
+  const hasQuasi  = quasiCols.length > 0;
+  const hasAny    = hasDirect || hasQuasi;
+  let decision = 'continue';
+  if (!hasAny) decision = 'level4';
+  else if (hasDirect) decision = 'level1';
+
+  let classes = [];
+  let quant = null;
+  if (hasQuasi) {
+    const quasiIdx = quasiCols.map(c => cols.indexOf(c));
+    const groups = new Map();
+    rows.forEach((row,ri) => {
+      const values = quasiCols.map((c,k) => c.label + '=' + String(row[quasiIdx[k]]).trim());
+      const key = values.join(' · ');
+      if (!groups.has(key)) groups.set(key,{key, values, rows:[]});
+      groups.get(key).rows.push(ri+1);
+    });
+    classes = [...groups.values()].map((g,i) => {
+      const thetaRaw = 1 / g.rows.length;
+      return {id:i+1, key:g.key, values:g.values, rows:g.rows, size:g.rows.length,
+              thetaRaw, theta:r2(thetaRaw), color:CLASS_COLORS[i%5], bg:CLASS_BG[i%5]};
+    });
+
+    const J = classes.length;
+    const thetas = classes.map(c => c.theta);
+    const rb = Math.max(...thetas);
+    const rbRaw = Math.max(...classes.map(c => c.thetaRaw));
+    const rc = r3(thetas.reduce((a,b)=>a+b,0) / J);
+    const rcRaw = classes.reduce((a,c)=>a+c.thetaRaw,0) / J;
+
+    const internal = D1[env.risk][env.motive];
+    const p = Math.max(0, Math.min(1, env.p));
+    const acqRaw = 1 - Math.pow(1-p, env.m);
+    const acq = r2(acqRaw);
+    const breach = BREACH[env.breach];
+
+    let pr, prRaw, prSource, tau, tauLabel;
+    if (env.sharing === 'public') {
+      pr = 1; prRaw = 1; prSource = '完全公开共享（固定为 1）'; tau = 0.05; tauLabel = '1/20';
+    } else {
+      prRaw = Math.max(internal, acqRaw, breach);
+      pr = r2(prRaw);
+      const cands = [{label:'内部故意攻击',v:internal},{label:'熟人概率',v:acqRaw},{label:'数据泄露',v:breach}];
+      const win = cands.reduce((a,b) => b.v > a.v ? b : a);
+      prSource = win.label;
+      tau = env.sharing === 'controlled' ? 0.2 : 1/3;
+      tauLabel = env.sharing === 'controlled' ? '1/5' : '1/3';
+    }
+
+    const aboveClasses = classes.filter(c => c.theta > tau);
+    const ra = r4(aboveClasses.length / J);
+    let r, rRaw, formula;
+    if (ra > 0) {
+      r = 1; rRaw = 1; formula = 'R = 1（Ra ≠ 0）';
+    } else if (env.sharing === 'public') {
+      r = r4(rb * pr); rRaw = rbRaw * prRaw; formula = 'R = Rb × pr(context)';
+    } else {
+      r = r4(rc * pr); rRaw = rcRaw * prRaw; formula = 'R = Rc × pr(context)';
+    }
+    const level = r < env.threshold ? 3 : 2;
+    quant = {J, thetas, rb, rbRaw, rc, rcRaw, internal, acqRaw, acq, breach,
+             pr, prRaw, prSource, tau, tauLabel, aboveClasses, ra, r, rRaw, formula, level,
+             active:decision==='continue'};
+  }
+
+  const gbLevel = decision==='level4' ? 4 : decision==='level1' ? 1 : (quant ? quant.level : 4);
+  const meta = LEVEL_META[gbLevel];
+
+  const pl2 = cols.reduce((s,c)=>s + (c.level==='PL2' ? counts[c.key] : 0), 0);
+  const pl3 = cols.reduce((s,c)=>s + (c.level==='PL3' ? counts[c.key] : 0), 0);
+  const pl4 = cols.reduce((s,c)=>s + (c.level==='PL4' ? counts[c.key] : 0), 0);
+  let plGrade = 'PL1', plRule = '无敏感信息命中';
+  if (pl4 > 0) { plGrade='PL4'; plRule='PL4 命中 > 0'; }
+  else if (pl3 >= 20) { plGrade='PL3-3'; plRule='PL3 命中 ≥ 20'; }
+  else if (pl3 >= 5) { plGrade='PL3-2'; plRule='PL3 命中 5–19'; }
+  else if (pl3 >= 1) { plGrade='PL3-1'; plRule='PL3 命中 1–4'; }
+  else if (pl2 > 0) { plGrade='PL2'; plRule='仅 PL2 命中'; }
+
+  const scopeHits = SCOPE.map(s => {
+    const hits = s.keys.reduce((sum,k)=>sum + (counts[k]||0), 0);
+    return {...s, hits};
+  });
+
+  let reason, path;
+  if (decision === 'level4') {
+    reason = '标识符清单为空，未检出任何直接标识符或准标识符。';
+    path = '6.2 b) 不含标识符 → 4 级（评估终止）';
+  } else if (decision === 'level1') {
+    reason = '检出直接标识符：' + directCols.map(c=>c.label).join('、') + '。按要求不再进行定量评估。';
+    path = '6.2 c) 含直接标识符（' + directCols.map(c=>c.label).join('、') + '）→ 1 级（评估终止）';
+  } else {
+    reason = quant.ra > 0
+      ? '存在超过门限 τ=' + quant.tauLabel + ' 的等价类，Ra=' + fx(quant.ra) + ' ≠ 0，总体风险 R=1。'
+      : '全部等价类的 θ 均不超过门限 τ=' + quant.tauLabel + '，Ra=0；总体风险 R=' + fx(quant.r) + (quant.r < env.threshold ? ' < ' : ' ≥ ') + '可接受阈值 ' + env.threshold + '。';
+    path = '6.2 c) 无直接标识符 → D.1.5 Ra=' + fx(quant.ra) + ' → ' + quant.formula + ' → R=' + fx(quant.r) + ' → ' + gbLevel + ' 级';
+  }
+
+  const exactR = quant ? (quant.ra > 0 ? 1 : (env.sharing==='public' ? quant.rbRaw : quant.rcRaw * quant.prRaw)) : null;
+
+  return {
+    scenario:scn, env, cols, rows, counts,
+    inventory, hasDirect, hasQuasi, hasAny, decision,
+    classes, quant, gbLevel, meta, reason, path,
+    pl2, pl3, pl4, plGrade, plRule, scopeHits, exactR,
+    suggestion: {
+      1:'存在直接标识符，建议立即删除或替换姓名、证件号、电话等直接标识符，并在共享前重新检测。',
+      2:'重标识风险未低于可接受阈值，建议对准标识符进一步泛化（如年龄区间、地区粒度）或收紧共享范围后复评。',
+      3:'重标识风险低于可接受阈值，达到可接受水平；建议保持当前准标识符泛化策略，并定期复评。',
+      4:'不含任何标识符，可按常规数据管理流程使用。'
+    }[gbLevel]
+  };
+}
+
+/* ========== 3. 渲染：报头 / 总览 / 检测项 / 清单 / 分支 ========== */
+const fmtTime = v => v ? String(v).replace('T', ' ').slice(0, 16) : '-';
+
+function renderRecord(){
+  const box = $('record-strip');
+  if (!RECORD){ box.hidden = true; return; }
+  box.hidden = false;
+  const color = GRADE_COLORS[RECORD.grade] || '#5b6472';
+  const badge = $('rs-badge');
+  badge.textContent = RECORD.grade || '—';
+  badge.style.color = color;
+  $('rs-chips').innerHTML = [
+    '<span class="rs-chip">敏感信息 <b>' + RECORD.entities + '</b> 项</span>',
+    '<span class="rs-chip">PL4 <b>' + RECORD.pl4 + '</b></span>',
+    '<span class="rs-chip">PL3 <b>' + RECORD.pl3 + '</b></span>',
+    '<span class="rs-chip">PL2 <b>' + RECORD.pl2 + '</b></span>',
+    '<span class="rs-chip">检测 <b>' + esc(fmtTime(RECORD.detectedAt)) + '</b></span>',
+    '<span class="rs-chip">定级 <b>' + esc(fmtTime(RECORD.gradedAt)) + '</b></span>',
+    '<span class="rs-chip">报告号 <b>' + esc(RECORD.reportNo || '—') + '</b></span>'
+  ].join('');
+}
+
+function renderFileCard(m){
+  const f = m.scenario.file;
+  const name = RECORD ? RECORD.name : f.name;
+  const type = RECORD ? (RECORD.ext ? RECORD.ext + ' · 当前定级记录' : '当前定级记录') : f.type;
+  const detectedAt = RECORD ? fmtTime(RECORD.detectedAt) : f.detectedAt;
+  const reportNo = RECORD ? (RECORD.reportNo || '—') : f.reportNo;
+  $('file-card').innerHTML =
+    '<div class="fc-kicker">评估对象 / TARGET</div>' +
+    '<div class="fc-name">' + esc(name) + '</div>' +
+    '<div class="fc-meta"><span>' + esc(type) + '</span><span>检测 ' + esc(detectedAt) + '</span><span>' + esc(reportNo) + '</span></div>';
+}
+
+function renderOverview(m){
+  const q = m.quant;
+  const rText = q ? (m.decision==='continue' ? fx(q.r) : '—') : '—';
+  $('overview-stats').innerHTML =
+    '<div class="stat"><div class="s-k">标识符命中 / HITS</div><div class="s-v">' + m.inventory.totalEntities + '<small>项</small></div>' +
+      '<div class="s-note">直接 ' + m.inventory.direct.reduce((s,i)=>s+i.count,0) + ' · 准 ' + m.inventory.quasi.reduce((s,i)=>s+i.count,0) + '</div></div>' +
+    '<div class="stat"><div class="s-k">等价类 / CLASSES</div><div class="s-v">' + (q ? q.J : '—') + '<small>类</small></div>' +
+      '<div class="s-note">' + (q ? 'K-匿名 · 至少 ' + Math.min(...q.thetas.map(t=>Math.round(1/t))) + ' 条记录' : '定性阶段已终止') + '</div></div>' +
+    '<div class="stat"><div class="s-k">数据集风险 / Rc</div><div class="s-v">' + (q ? fx(q.rc,3) : '—') + '</div>' +
+      '<div class="s-note">' + (q ? 'Rb = ' + fx(q.rb,2) + '（最大类）' : '无可用等价类') + '</div></div>' +
+    '<div class="stat"><div class="s-k">总体风险 / R</div><div class="s-v">' + rText + '</div>' +
+      '<div class="s-note">可接受阈值 ' + m.env.threshold + '</div></div>' +
+    '<div class="stat"><div class="s-k">最终等级 / LEVEL</div><div class="s-v" style="color:' + m.meta.color + '">' + m.gbLevel + '<small>级</small></div>' +
+      '<div class="s-note">' + m.meta.label + '</div></div>';
+
+  $('overview-verdict').innerHTML =
+    '<div class="verdict" style="--vc:' + m.meta.color + '">' +
+      '<div class="v-level">' + m.gbLevel + '<span>级</span></div>' +
+      '<div class="v-body"><div class="v-title">' + m.meta.label + '</div>' +
+        '<div class="v-sub">' + esc(m.reason) + '</div>' +
+        '<div class="v-path">' + esc(m.path) + '</div></div>' +
+      '<div><span class="badge b-gray">对照：现有计数法 ' + m.plGrade + '</span><div class="tiny-note" style="margin-top:6px">' + esc(m.plRule) + '</div></div>' +
+    '</div>';
+}
+
+function renderScope(m){
+  const on = m.scopeHits.filter(s=>s.enabled);
+  const off = m.scopeHits.filter(s=>!s.enabled);
+  const chip = s => {
+    const dot = s.kind==='direct' ? 'kd-direct' : s.kind==='quasi' ? 'kd-quasi' : 'kd-none';
+    return '<span class="chip' + (s.enabled ? '' : ' off') + '">' +
+      '<i class="kind-dot ' + dot + '"></i><span class="code">' + s.code + '</span>' + esc(s.label) +
+      '<span class="badge ' + (s.kind==='direct'?'b-direct':s.kind==='quasi'?'b-quasi':'b-none') + '">' + s.level + '</span>' +
+      '<span class="hit' + (s.hits?'':' zero') + '">' + s.hits + ' 命中</span></span>';
+  };
+  $('scope-list').innerHTML =
+    '<div class="scope-group"><div class="sg-title">已选中 · ' + on.length + ' 项（参与本次评估）</div><div class="chips">' + on.map(chip).join('') + '</div></div>' +
+    '<div class="scope-group"><div class="sg-title">未选中 · ' + off.length + ' 项（不参与本次评估）</div><div class="chips">' + off.map(chip).join('') + '</div></div>' +
+    '<div class="tiny-note">清单只取 enabled=true 的检测项；未选中项即使命中，也会被排除并单列，不进入定性结论。</div>';
+}
+
+function renderInventory(m){
+  const rows = [...m.inventory.direct, ...m.inventory.quasi, ...m.inventory.none];
+  $('inventory-summary').textContent = '直接 ' + m.inventory.direct.length + ' 类 · 准 ' + m.inventory.quasi.length + ' 类 · 非标识符 ' + m.inventory.none.length + ' 类';
+  if (!rows.length) {
+    $('inventory-table').innerHTML = '<div class="status-banner"><b>未检出任何标识符</b>当前检测项在本文件中没有命中记录。</div>';
+    return;
+  }
+  const tr = (item, idx) =>
+    '<tr' + (idx%2 ? ' class="row-alt"' : '') + '>' +
+      '<td><span class="code" style="font-family:var(--mono);font-size:10px;color:var(--red)">' + item.code + '</span> ' + esc(item.label) + '</td>' +
+      '<td>' + kindBadge(item.kind) + '</td>' +
+      '<td class="tiny-note">' + esc(item.ref) + '</td>' +
+      '<td class="mono">' + item.level + '</td>' +
+      '<td class="mono">' + item.count + '</td>' +
+      '<td class="mono">' + item.samples.map(esc).join('、') + '</td></tr>';
+  $('inventory-table').innerHTML =
+    '<div class="table-wrap"><table class="data"><thead><tr><th>检测项</th><th>标识符类别</th><th>附录依据</th><th>级别</th><th>命中</th><th>样例（脱敏）</th></tr></thead><tbody>' +
+    rows.map(tr).join('') +
+    '</tbody></table></div>' +
+    '<div class="tiny-note" style="margin-top:8px">非标识符（安全凭证、药物编码等）不进入附录 A/B 清单，不参与标识度分级，但在结论区保留安全提示。</div>';
+}
+
+function renderBranch(m){
+  const level4 = m.decision==='level4';
+  const level1 = m.decision==='level1';
+  const cont = m.decision==='continue';
+  const nodes = [
+    {k:'6.2 b)', t:'是否包含任何标识符？', r:level4 ? '否 → 4 级' : '是 → 继续', cls:'active'},
+    {k:'6.2 c)', t:'是否包含直接标识符？', r:level4 ? '未执行' : level1 ? '是 → 1 级' : '否 → 定量评估', cls:level4 ? 'muted' : 'active'},
+    {k:'D.1', t:'定量评估（K 匿名）', r:cont ? '执行' : '跳过', cls:cont ? 'active' : 'muted'},
+    {k:'6.4', t:'分级结论', r:'→ ' + m.gbLevel + ' 级', cls:'result active'}
+  ];
+  $('branch').innerHTML =
+    '<div class="flow">' + nodes.map((n,i) =>
+      (i ? '<div class="flow-arrow">→</div>' : '') +
+      '<div class="flow-node ' + n.cls + '"><div class="fn-k">' + n.k + '</div><div class="fn-t">' + n.t + '</div><div class="fn-r">' + n.r + '</div></div>'
+    ).join('') + '</div>' +
+    '<div class="branch-note ' + (level1 ? 'danger' : '') + '">' +
+      (level4 ? '结论：不含任何标识符，按 6.2 b) 直接评定为 4 级，定量评估终止。'
+        : level1 ? '结论：存在直接标识符（' + m.inventory.direct.map(i=>i.label).join('、') + '），按 6.2 c) 直接评定为 1 级，定量评估终止。'
+        : '结论：直接标识符已消除，按 6.2 c) 进入附录 D 定量评估。') +
+    '</div>';
+}
+
+/* ========== 4. 渲染：微数据 / 等价类 / 数据集风险 / 环境概率 ========== */
+function renderMicrodata(m){
+  const cols = m.cols;
+  const rowMap = new Map();
+  m.classes.forEach(c => c.rows.forEach(r => rowMap.set(r,c)));
+  const quasiCount = m.inventory.quasi.length;
+  $('micro-note').textContent = '共 ' + m.rows.length + ' 行 · ' + quasiCount + ' 个准标识符属性' + (quasiCount ? ' · 年龄按 ' + m.env.age + ' 岁泛化' : '');
+  const head = '<th>#</th>' + cols.map(c => '<th>' + esc(c.label) + (c.kind==='none' ? ' <span class="tiny-note">非标识符</span>' : '') + '</th>').join('') +
+    (quasiCount ? '<th>等价类</th>' : '');
+  const body = m.rows.map((row,ri) => {
+    const c = rowMap.get(ri+1);
+    const bg = c ? ' style="background:' + c.bg + '"' : '';
+    return '<tr' + bg + '><td class="mono">' + (ri+1) + '</td>' +
+      cols.map((col,ci) => '<td class="mono">' + esc(row[ci]) + '</td>').join('') +
+      (quasiCount ? '<td><span class="class-dot" style="background:' + (c?c.color:'#ddd') + '"></span>' + (c ? 'J'+c.id : '—') + '</td>' : '') +
+      '</tr>';
+  }).join('');
+  $('microdata-table').innerHTML = '<div class="table-wrap"><table class="data"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>';
+}
+
+function renderClasses(m){
+  const q = m.quant;
+  if (!m.hasQuasi) {
+    $('class-table').innerHTML = '<div class="status-banner"><b>无准标识符</b>不存在需要构建的等价类，定量评估不适用。</div>';
+    $('theta-bars').innerHTML = '';
+    return;
+  }
+  const tr = c => '<tr style="background:' + c.bg + '"><td class="mono">J' + c.id + '</td><td class="mono">' + esc(c.key) + '</td>' +
+    '<td class="mono">' + c.size + '</td><td class="mono">1/' + c.size + ' = <b>' + fx(c.theta,2) + '</b></td>' +
+    '<td class="mono" style="color:var(--muted)">#' + c.rows.join('、#') + '</td></tr>';
+  $('class-table').innerHTML =
+    '<div class="table-wrap"><table class="data"><thead><tr><th>等价类</th><th>准标识符取值组合</th><th>f<sub>j</sub></th><th>θ<sub>j</sub> = 1/f<sub>j</sub></th><th>成员记录</th></tr></thead><tbody>' +
+    m.classes.map(tr).join('') + '</tbody></table></div>' +
+    '<div class="tiny-note" style="margin-top:8px">按附录 D.2 示例口径，θ 保留两位小数；未取整的 θ 精确值为 ' +
+    m.classes.map(c => c.size===3?'1/3≈0.3333':c.size===4?'1/4=0.25':('1/'+c.size)).join('、') + '。</div>';
+  $('theta-bars').innerHTML = m.classes.map(c =>
+    '<div class="theta-row"><div class="tr-label">J' + c.id + ' · ' + esc(c.values.join(' · ')) + '</div>' +
+    '<div class="theta-track"><div class="theta-fill" style="width:' + (c.theta*100) + '%;background:' + c.color + '"></div></div>' +
+    '<div class="tr-val">' + fx(c.theta,2) + '</div></div>'
+  ).join('');
+}
+
+function renderDatasetRisk(m){
+  const q = m.quant;
+  if (!q) {
+    $('rb-rc').innerHTML = '<div class="status-banner" style="grid-column:1/-1"><b>不适用</b>定性评估已在 6.2 阶段终止，无需计算数据集风险。</div>';
+    return;
+  }
+  const banner = q.active ? '' : '<div class="branch-note danger" style="grid-column:1/-1">定性评估已判定为 ' + m.gbLevel + ' 级；以下定量结果仅作为参考，不参与最终结论。</div>';
+  $('rb-rc').innerHTML = banner +
+    '<div class="formula-card" style="border-top:3px solid var(--red)"><div class="fc-label">R<sub>b</sub> · 最大等价类风险</div>' +
+      '<div class="fc-value">' + fx(q.rb,2) + '</div><div class="fc-note">= max(' + q.thetas.map(t=>fx(t,2)).join(', ') + ')</div></div>' +
+    '<div class="formula-card" style="border-top:3px solid var(--teal)"><div class="fc-label">R<sub>c</sub> · 等价类风险平均值</div>' +
+      '<div class="fc-value">' + fx(q.rc,3) + '</div><div class="fc-note">= (' + q.thetas.map(t=>fx(t,2)).join(' + ') + ') / ' + q.J + '</div></div>' +
+    '<div class="formula" style="grid-column:1/-1"><div class="fx-sym">R<sub>b</sub> = max<sub>j∈J</sub> θ<sub>j</sub> = max(' + q.thetas.map(t=>fx(t,2)).join(', ') + ') = <b>' + fx(q.rb,2) + '</b></div>' +
+      '<div class="fx-sub">R<sub>c</sub> = <span class="frac"><span class="num">1</span><span class="den">|J|</span></span> Σ<sub>j∈J</sub> θ<sub>j</sub> = ' +
+      '<span class="frac"><span class="num">' + q.thetas.map(t=>fx(t,2)).join(' + ') + '</span><span class="den">' + q.J + '</span></span> = <b>' + fx(q.rc,3) + '</b></div></div>' +
+    '<div class="tiny-note" style="grid-column:1/-1">当前共享类型为 <b>' + ({enclave:'领地公开共享',controlled:'受控公开共享',public:'完全公开共享'}[m.env.sharing]) + '</b>，' +
+      (m.env.sharing==='public' ? '使用 R<sub>b</sub>。' : '使用 R<sub>c</sub>。') + '</div>';
+}
+
+function renderEnvRisk(m){
+  const q = m.quant;
+  if (!q) {
+    $('env-prob').innerHTML = '<div class="card"><div class="status-banner"><b>不适用</b>定性评估已终止，环境攻击概率不参与计算。</div></div>';
+    return;
+  }
+  const banner = q.active ? '' : '<div class="branch-note danger">定性评估已判定为 ' + m.gbLevel + ' 级；以下概率仅作为参考。</div>';
+  if (m.env.sharing === 'public') {
+    $('env-prob').innerHTML = '<div class="card">' + banner +
+      '<div class="formula-card" style="border-left:3px solid var(--orange)"><div class="fc-label">完全公开共享 / PUBLIC</div>' +
+      '<div class="fc-value">p<sub>r</sub>(context) = 1</div>' +
+      '<div class="fc-note">任何人可访问，按附录 D.1.4 b) 直接取 1，不再查表。</div></div>' +
+      '<div class="formula" style="margin-top:12px"><div class="fx-sym">R = R<sub>b</sub> × p<sub>r</sub>(context) = ' + fx(q.rb,2) + ' × 1 = <b>' + fx(q.rb,2) + '</b></div></div></div>';
+    return;
+  }
+  const cards = [
+    {label:'1) 内部故意攻击概率', value:fx(q.internal,2), detail:'查表 D.1：风险减缓 ' + ({high:'高',mid:'中',low:'低'}[m.env.risk]) + ' × 动机与能力 ' + ({high:'高',mid:'中',low:'低'}[m.env.motive]), win:q.prSource==='内部故意攻击'},
+    {label:'2) 接收者是熟人的概率', value:fx(q.acq,2), detail:'1 − (1 − ' + m.env.p + ')<sup>' + m.env.m + '</sup> = ' + fx(q.acqRaw,4), win:q.prSource==='熟人概率'},
+    {label:'3) 数据泄露概率', value:fx(q.breach,2), detail:'控制能力 ' + ({high:'高',mid:'中',low:'低'}[m.env.breach]) + ' → ' + fx(q.breach,2), win:q.prSource==='数据泄露'}
+  ];
+  const d1rows = ['high','mid','low'].map(rk =>
+    '<tr><td>' + ({high:'高',mid:'中',low:'低'}[rk]) + '</td>' +
+    ['low','mid','high'].map(mk => {
+      const v = D1[rk][mk];
+      const on = (rk===m.env.risk && mk===m.env.motive);
+      return '<td class="mono' + (on?' hl':'') + '">' + v + '</td>';
+    }).join('') + '</tr>').join('');
+  $('env-prob').innerHTML = '<div class="card">' + banner +
+    '<div class="three-col">' + cards.map(c =>
+      '<div class="prob-card' + (c.win?' win':'') + '"><div class="pc-label">' + c.label + '</div><div class="pc-value">' + c.value + '</div><div class="pc-detail">' + c.detail + '</div></div>'
+    ).join('') + '</div>' +
+    '<div class="max-line"><span class="mx-k">取最大值 → p<sub>r</sub>(context)</span><span class="mx-v">' + fx(q.pr,2) + '</span><span class="badge b-teal">来源：' + q.prSource + '</span></div>' +
+    '<div class="two-col" style="margin-top:14px">' +
+      '<div class="formula" style="margin:0"><div class="fx-sym">p<sub>r</sub>(context) = max(内部攻击, 熟人概率, 泄露概率)</div>' +
+        '<div class="fx-sub">= max(' + fx(q.internal,2) + ', ' + fx(q.acqRaw,4) + ', ' + fx(q.breach,2) + ') = <b>' + fx(q.prRaw,4) + '</b> ≈ <b>' + fx(q.pr,2) + '</b></div></div>' +
+      '<div class="formula" style="margin:0"><div class="fx-sym">熟人概率 = 1 − (1 − p)<sup>m</sup></div>' +
+        '<div class="fx-sub">= 1 − (1 − ' + m.env.p + ')<sup>' + m.env.m + '</sup> = <b>' + fx(q.acqRaw,4) + '</b></div></div>' +
+    '</div>' +
+    '<div class="tiny-note" style="margin:12px 0 6px">表 D.1 内部故意攻击概率（行：风险减缓控制水平；列：动机与能力）</div>' +
+    '<div class="table-wrap"><table class="data" style="min-width:0"><thead><tr><th>风险减缓 \\ 动机</th><th>低</th><th>中</th><th>高</th></tr></thead><tbody>' + d1rows + '</tbody></table></div>' +
+    '<div class="tiny-note" style="margin-top:8px">按附录 D.2 示例口径，p<sub>r</sub>(context) 取两位小数后为 ' + fx(q.pr,2) + '；未取整值为 ' + fx(q.prRaw,4) + '。</div>' +
+    '</div>';
+}
+
+/* ========== 5. 渲染：门限风险 / 表 D.2 / 总体风险 / 结论 ========== */
+function renderRa(m){
+  const q = m.quant;
+  if (!q) {
+    $('ra-block').innerHTML = '<div class="status-banner"><b>不适用</b>没有等价类，无需计算门限风险。</div>';
+    return;
+  }
+  const hits = m.classes.map(c => c.theta > q.tau);
+  const sum = hits.reduce((s,x)=>s+(x?1:0),0);
+  const rows = m.classes.map((c,i) =>
+    '<tr style="background:' + c.bg + '"><td class="mono">J' + c.id + '</td><td class="mono">' + esc(c.key) + '</td>' +
+    '<td class="mono">' + fx(c.theta,2) + '</td><td class="mono">' + fx(q.tau,4) + '</td>' +
+    '<td>' + (hits[i] ? '<span class="badge b-direct">θ &gt; τ → 1</span>' : '<span class="badge b-teal">θ ≤ τ → 0</span>') + '</td></tr>'
+  ).join('');
+  $('ra-block').innerHTML =
+    '<div class="threshold-strip"><span>0</span><div class="ts-track"><div class="ts-fill" style="width:' + (q.tau*100) + '%"></div><div class="ts-mark" style="left:' + (q.tau*100) + '%"></div></div>' +
+      '<span>τ = ' + q.tauLabel + '（' + fx(q.tau,4) + '）</span><span>1</span></div>' +
+    '<div class="table-wrap" style="margin-top:10px"><table class="data"><thead><tr><th>等价类</th><th>取值组合</th><th>θ<sub>j</sub></th><th>τ</th><th>I(θ<sub>j</sub> &gt; τ)</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+    '<div class="formula" style="margin-top:10px"><div class="fx-sym">R<sub>a</sub> = <span class="frac"><span class="num">1</span><span class="den">|J|</span></span> Σ<sub>j∈J</sub> I(θ<sub>j</sub> &gt; τ) = ' +
+      '<span class="frac"><span class="num">' + sum + '</span><span class="den">' + q.J + '</span></span> = <b>' + fx(q.ra,4) + '</b></div>' +
+      '<div class="fx-sub">τ 由共享类型决定：完全公开 1/20；受控公开 1/5；领地公开 1/3。当前为 ' + ({enclave:'领地公开共享',controlled:'受控公开共享',public:'完全公开共享'}[m.env.sharing]) + ' → τ = ' + q.tauLabel + '。</div></div>' +
+    (q.ra > 0
+      ? '<div class="branch-note danger">存在 ' + sum + ' 个等价类的 θ 超过 τ，Ra=' + fx(q.ra,4) + ' ≠ 0，按表 D.2 总体风险直接取 1。</div>'
+      : '<div class="branch-note">所有等价类的 θ 均不超过 τ，Ra=0，继续按共享类型计算总体风险。</div>');
+}
+
+function renderD2(m){
+  const q = m.quant;
+  const pub = m.env.sharing === 'public';
+  const usedRaZero = q ? (q.ra === 0) : false;
+  const defs = [
+    {sharing:'完全公开共享', ra:'Ra = 0', r:'R = Rb × pr(context)', used:pub && usedRaZero},
+    {sharing:'完全公开共享', ra:'Ra ≠ 0', r:'R = 1', used:pub && q && q.ra !== 0},
+    {sharing:'受控公开 / 领地公开', ra:'Ra = 0', r:'R = Rc × pr(context)', used:!pub && usedRaZero},
+    {sharing:'受控公开 / 领地公开', ra:'Ra ≠ 0', r:'R = 1', used:!pub && q && q.ra !== 0}
+  ];
+  $('d2-table').innerHTML =
+    '<div class="table-wrap"><table class="data"><thead><tr><th>共享类型</th><th>门限风险</th><th>总体风险 R 计算方式</th><th>本次</th></tr></thead><tbody>' +
+    defs.map(d => '<tr><td>' + d.sharing + '</td><td class="mono">' + d.ra + '</td><td class="mono' + (d.used?' hl':'') + '">' + d.r + '</td>' +
+      '<td>' + (d.used ? '<span class="badge b-teal">采用</span>' : '<span class="tiny-note">—</span>') + '</td></tr>').join('') +
+    '</tbody></table></div>' +
+    '<div class="tiny-note" style="margin-top:8px">表 D.2 摘自 GB/T 42460—2023 附录 D.1.5 b)。' + (q ? '' : '当前无定量结果，仅展示规则。') + '</div>';
+}
+
+function gaugeSvg(r, threshold, maxScale, color){
+  const cx=150, cy=150, R=110;
+  const clamped = Math.min(r, maxScale);
+  const frac = clamped / maxScale;
+  const angle = 180 - frac*180;
+  const rad = angle*Math.PI/180;
+  const nx = cx + 86*Math.cos(rad), ny = cy - 86*Math.sin(rad);
+  const tRad = (180 - (threshold/maxScale)*180) * Math.PI/180;
+  const tx = cx + R*Math.cos(tRad), ty = cy - R*Math.sin(tRad);
+  const len = Math.PI*R;
+  const over = r > maxScale;
+  return '<svg viewBox="0 0 300 210" role="img" aria-label="总体风险仪表盘">' +
+    '<defs><linearGradient id="gg" x1="0" y1="0" x2="1" y2="0">' +
+      '<stop offset="0" stop-color="#0f766e"/><stop offset="' + ((threshold/maxScale)*100) + '%" stop-color="#0f766e"/>' +
+      '<stop offset="' + ((threshold/maxScale)*100) + '%" stop-color="#b83a2e"/><stop offset="1" stop-color="#b83a2e"/>' +
+    '</linearGradient></defs>' +
+    '<path d="M 40 150 A 110 110 0 0 1 260 150" fill="none" stroke="#e7dfd1" stroke-width="16" stroke-linecap="round"/>' +
+    '<path d="M 40 150 A 110 110 0 0 1 260 150" fill="none" stroke="url(#gg)" stroke-width="16" stroke-linecap="round" stroke-dasharray="' + len + '" stroke-dashoffset="' + (len*(1-frac)) + '"/>' +
+    '<line x1="' + (tx-8) + '" y1="' + (ty+10) + '" x2="' + (tx+8) + '" y2="' + (ty-12) + '" stroke="#1b2130" stroke-width="1.4"/>' +
+    '<text x="' + tx + '" y="' + (ty-18) + '" text-anchor="middle" font-size="9" fill="#4b5265" font-family="monospace">阈值 ' + fx(threshold,2) + '</text>' +
+    '<line x1="' + cx + '" y1="' + cy + '" x2="' + nx + '" y2="' + ny + '" stroke="' + color + '" stroke-width="3.2"/>' +
+    '<circle cx="' + cx + '" cy="' + cy + '" r="7" fill="' + color + '"/>' +
+    '<text x="150" y="128" text-anchor="middle" font-size="34" font-weight="700" fill="' + color + '" font-family="Georgia,serif">' + (over ? '≥' + maxScale : fx(r,3)) + '</text>' +
+    '<text x="150" y="148" text-anchor="middle" font-size="9" fill="#8a8477" font-family="monospace" letter-spacing="2">总体风险 R</text>' +
+    '<text x="40" y="174" text-anchor="middle" font-size="9" fill="#8a8477" font-family="monospace">0</text>' +
+    '<text x="260" y="174" text-anchor="middle" font-size="9" fill="#8a8477" font-family="monospace">' + maxScale + (over ? '+' : '') + '</text>' +
+  '</svg>';
+}
+
+function renderTotalRisk(m){
+  const q = m.quant;
+  if (!q) {
+    $('total-risk').innerHTML = '<div class="status-banner"><b>不适用</b>定性评估已在 6.2 阶段终止，总体风险 R 不参与本次结论。</div>';
+    return;
+  }
+  const passed = q.r < m.env.threshold;
+  const banner = q.active ? '' : '<div class="branch-note danger">当前为参考计算，最终等级由定性评估决定。</div>';
+  const formulaSub = q.ra > 0
+    ? 'Ra = ' + fx(q.ra,4) + ' ≠ 0 → <b>R = 1</b>'
+    : (m.env.sharing === 'public'
+      ? 'R = R<sub>b</sub> × p<sub>r</sub>(context) = ' + fx(q.rb,2) + ' × ' + fx(q.pr,2) + ' = <b>' + fx(q.r,4) + '</b>'
+      : 'R = R<sub>c</sub> × p<sub>r</sub>(context) = ' + fx(q.rc,3) + ' × ' + fx(q.pr,2) + ' = <b>' + fx(q.r,4) + '</b>');
+  $('total-risk').innerHTML = banner +
+    '<div class="gauge-wrap"><div>' + gaugeSvg(q.r, m.env.threshold, 0.1, passed ? '#0f766e' : '#b83a2e') + '</div>' +
+      '<div class="gauge-side">' +
+        '<div class="formula"><div class="fx-sym">' + formulaSub + '</div>' +
+          '<div class="fx-sub">可接受阈值 = ' + m.env.threshold + '　|　R = ' + fx(q.r,4) + ' ' + (passed ? '&lt;' : '≥') + ' ' + m.env.threshold + ' → <b>' + m.gbLevel + ' 级</b></div></div>' +
+        '<div class="max-line"><span class="mx-k">判定</span><span class="mx-v" style="color:' + (passed?'var(--teal)':'var(--red)') + '">' + (passed ? '低于阈值' : '不低于阈值') + '</span>' +
+          '<span class="badge ' + (passed?'b-teal':'b-direct') + '">' + m.meta.label + '</span></div>' +
+        '<div class="tiny-note" style="margin-top:8px">按附录示例口径（θ、pr 各保留两位小数）R=' + fx(q.r,4) + '；未取整值约 ' + fx(m.exactR,4) + '，结论一致。</div>' +
+      '</div>' +
+    '</div>';
+}
+
+function stampSvg(level, color){
+  return '<svg class="stamp-svg" viewBox="0 0 200 200" role="img" aria-label="' + level + ' 级印章">' +
+    '<g transform="rotate(-7 100 100)">' +
+      '<circle cx="100" cy="100" r="92" fill="none" stroke="' + color + '" stroke-width="2.4"/>' +
+      '<circle cx="100" cy="100" r="82" fill="none" stroke="' + color + '" stroke-width="1"/>' +
+      '<text x="100" y="46" text-anchor="middle" font-size="10" letter-spacing="3" fill="' + color + '" font-family="SimSun,serif">个人信息去标识化</text>' +
+      '<text x="100" y="63" text-anchor="middle" font-size="10" letter-spacing="3" fill="' + color + '" font-family="SimSun,serif">效果等级</text>' +
+      '<text x="100" y="126" text-anchor="middle" font-size="56" font-weight="700" fill="' + color + '" font-family="Georgia,SimSun,serif">' + level + '</text>' +
+      '<text x="100" y="146" text-anchor="middle" font-size="15" fill="' + color + '" font-family="SimSun,serif">级</text>' +
+      '<line x1="70" y1="154" x2="130" y2="154" stroke="' + color + '" stroke-width=".8" opacity=".55"/>' +
+      '<text x="100" y="171" text-anchor="middle" font-size="8.5" letter-spacing="1" fill="' + color + '" font-family="monospace">GB/T 42460—2023</text>' +
+      '<path d="M100 4 l3.5 4 -3.5 4 -3.5 -4z" fill="' + color + '"/>' +
+      '<path d="M100 188 l3.5 4 -3.5 4 -3.5 -4z" fill="' + color + '"/>' +
+    '</g></svg>';
+}
+
+function renderConclusion(m){
+  const counts = 'PL2 项 ' + m.pl2 + ' · PL3 项 ' + m.pl3 + ' · PL4 项 ' + m.pl4;
+  $('conclusion').innerHTML =
+    '<div class="stamp-wrap"><div>' + stampSvg(m.gbLevel, m.meta.color) + '</div>' +
+      '<div class="conclusion-body">' +
+        '<div style="font-family:var(--serif);font-size:20px;font-weight:700;color:' + m.meta.color + '">' + m.gbLevel + ' 级 · ' + m.meta.label + '</div>' +
+        '<div class="tiny-note" style="margin-top:2px">' + esc(m.meta.sub) + '</div>' +
+        '<ul class="reason-list" style="margin-top:12px">' +
+          '<li>定性：' + esc(m.decision==='level4' ? '无任何标识符' : m.decision==='level1' ? '存在直接标识符' : '已消除直接标识符，仅余准标识符') + '</li>' +
+          '<li>定量：' + (m.quant ? 'Ra=' + fx(m.quant.ra,4) + '，R=' + fx(m.quant.r,4) : '不适用（定性阶段终止）') + '</li>' +
+          '<li>判定路径：' + esc(m.path) + '</li>' +
+        '</ul>' +
+        '<div class="pl-compare">' +
+          '<div class="pl-box"><div class="pl-k">GB/T 42460 标准等级</div><div class="pl-v" style="color:' + m.meta.color + '">' + m.gbLevel + ' 级</div><div class="pl-note">以可识别性为核心口径</div></div>' +
+          '<div class="pl-box"><div class="pl-k">现有计数法定级（对照）</div><div class="pl-v">' + m.plGrade + '</div><div class="pl-note">' + esc(counts) + ' · ' + esc(m.plRule) + '</div></div>' +
+        '</div>' +
+        '<div class="suggest"><b>处置建议：</b>' + esc(m.suggestion) + '</div>' +
+        '<div class="chips" style="margin-top:12px">' +
+          '<span class="chip"><span class="code">GB/T 42460—2023</span> 去标识化效果评估指南</span>' +
+          '<span class="chip"><span class="code">GB/T 37964</span> 个人信息去标识化指南</span>' +
+          '<span class="chip"><span class="code">GB/T 35273</span> 个人信息安全规范</span>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+}
+
+/* ========== 6. 渲染：过程记录 / 侧栏 / 交互 ========== */
+function renderSteps(m){
+  const q = m.quant;
+  const active = m.decision === 'continue';
+  const status = ok => ok ? 'done' : 'skipped';
+  const step = (no, clause, title, desc, formula, st, label) =>
+    '<div class="step ' + st + '"><div class="st-dot">' + no + '</div><div class="step-card">' +
+      '<div class="sc-top"><span class="sc-clause">' + clause + '</span><span class="sc-title">' + title + '</span>' +
+      '<span class="sc-status ' + st + '">' + (label || (st==='done'?'完成':st==='branch'?'判定':'跳过')) + '</span></div>' +
+      '<div class="sc-desc">' + desc + '</div>' + (formula ? '<div class="sc-formula">' + formula + '</div>' : '') +
+    '</div></div>';
+
+  const items = [
+    step(1,'6.2 a)','识别标识符并形成清单',
+      '按当前选中检测项归类：直接标识符 ' + m.inventory.direct.length + ' 类、准标识符 ' + m.inventory.quasi.length + ' 类、非标识符 ' + m.inventory.none.length + ' 类，共 ' + m.inventory.totalEntities + ' 条命中。',
+      '清单 = {直接标识符} ∪ {准标识符}', 'done'),
+    step(2,'6.2 b)','是否包含任何标识符？',
+      m.decision==='level4' ? '否：不含任何标识符，评为 4 级，评估终止。' : '是：存在标识符，继续 6.2 c)。',
+      'I(标识符) = ' + (m.hasAny ? '1' : '0'), 'branch'),
+    step(3,'6.2 c)','是否包含直接标识符？',
+      m.decision==='level4' ? '未执行：已在 6.2 b) 终止。' : m.decision==='level1' ? '是：存在直接标识符，评为 1 级，评估终止。' : '否：直接标识符已消除，进入定量评估。',
+      'I(直接标识符) = ' + (m.hasDirect ? '1' : '0'), m.decision==='level4' ? 'skipped' : 'branch'),
+    step(4,'D.1.2 a)','构建微数据与等价类',
+      active ? '按记录行聚合准标识符取值，得到 ' + q.J + ' 个等价类，记录数分别为 ' + m.classes.map(c=>c.size).join(' / ') + '。' : '已终止：不进入定量评估。',
+      active ? 'J = ' + q.J + '，Σf_j = ' + m.rows.length : '—', status(active)),
+    step(5,'D.1.2 b)','计算每行记录风险 θ',
+      active ? 'θ_j = 1/f_j，结果为 ' + m.classes.map(c=>fx(c.theta,2)).join('、') + '。' : '已终止。',
+      active ? 'θ_j = 1/f_j = ' + m.classes.map(c=>'1/'+c.size).join('、') : '—', status(active)),
+    step(6,'D.1.3','计算数据集风险 Rb / Rc',
+      active ? 'Rb = ' + fx(q.rb,2) + '（最大等价类风险），Rc = ' + fx(q.rc,3) + '（平均风险）。' : '已终止。',
+      active ? 'Rb = max(θ) = ' + fx(q.rb,2) + '；Rc = Σθ/|J| = ' + fx(q.rc,3) : '—', status(active)),
+    step(7,'D.1.4','计算环境攻击概率 pr(context)',
+      active ? '内部攻击 ' + fx(q.internal,2) + '、熟人 ' + fx(q.acq,2) + '、泄露 ' + fx(q.breach,2) + ' → 取最大值 ' + fx(q.pr,2) + '。' : '已终止。',
+      active ? 'pr = max(内部, 熟人, 泄露) = ' + fx(q.pr,2) : '—', status(active)),
+    step(8,'D.1.5 a)','计算门限风险 Ra',
+      active ? 'τ=' + q.tauLabel + '，超过门限的等价类 ' + q.aboveClasses.length + ' 个，Ra=' + fx(q.ra,4) + '。' : '已终止。',
+      active ? 'Ra = (1/|J|)ΣI(θ>τ) = ' + q.aboveClasses.length + '/' + q.J + ' = ' + fx(q.ra,4) : '—', status(active)),
+    step(9,'D.1.5 b)','计算总体风险 R 并形成等级',
+      active ? 'R=' + fx(q.r,4) + (q.r < m.env.threshold ? ' < ' : ' ≥ ') + '阈值 ' + m.env.threshold + ' → ' + m.gbLevel + ' 级。' : '由定性评估直接形成 ' + m.gbLevel + ' 级。',
+      active ? q.formula + ' → R = ' + fx(q.r,4) : '→ ' + m.gbLevel + ' 级', active ? 'done' : 'skipped')
+  ];
+  $('steps').innerHTML = items.join('');
+}
+
+function renderRail(m){
+  const q = m.quant;
+  $('rail-grade').innerHTML =
+    '<div class="rg-kicker">当前结论 / VERDICT</div>' +
+    '<div class="mini-stamp" style="--stamp:' + m.meta.color + '">' + m.gbLevel + '<span>级</span></div>' +
+    '<div class="rg-line">R = <b>' + (q && m.decision==='continue' ? fx(q.r) : '—') + '</b></div>' +
+    '<div class="rg-line">PL 对照 <b>' + m.plGrade + '</b></div>';
+}
+
+function syncEnvForm(){
+  $('env-sharing').value = state.env.sharing;
+  $('env-risk').value = state.env.risk;
+  $('env-motive').value = state.env.motive;
+  $('env-breach').value = state.env.breach;
+  $('env-p').value = state.env.p;
+  $('env-m').value = state.env.m;
+  $('env-threshold').value = state.env.threshold;
+  $('env-age').value = state.env.age;
+}
+
+function syncScenarioButtons(){
+  document.querySelectorAll('.sc-btn').forEach(b => b.classList.toggle('on', b.dataset.scenario === state.scenarioId));
+}
+
+function bindEvents(){
+  $('env-sharing').addEventListener('change', e => { state.env.sharing = e.target.value; renderAll(); });
+  $('env-risk').addEventListener('change', e => { state.env.risk = e.target.value; renderAll(); });
+  $('env-motive').addEventListener('change', e => { state.env.motive = e.target.value; renderAll(); });
+  $('env-breach').addEventListener('change', e => { state.env.breach = e.target.value; renderAll(); });
+  $('env-p').addEventListener('input', e => { const v = parseFloat(e.target.value); if (!isNaN(v)) { state.env.p = Math.max(0, Math.min(1, v)); renderAll(); } });
+  $('env-m').addEventListener('input', e => { const v = parseInt(e.target.value,10); if (!isNaN(v)) { state.env.m = Math.max(1, v); renderAll(); } });
+  $('env-threshold').addEventListener('input', e => { const v = parseFloat(e.target.value); if (!isNaN(v)) { state.env.threshold = Math.max(0.0001, v); renderAll(); } });
+  $('env-age').addEventListener('input', e => { const v = parseInt(e.target.value,10); if (!isNaN(v)) { state.env.age = Math.max(1, v); } });
+
+  $('reset-env').addEventListener('click', () => {
+    state.env = {...SCENARIOS[state.scenarioId].env};
+    syncEnvForm();
+    renderAll();
+  });
+
+  document.querySelectorAll('.sc-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.scenarioId = btn.dataset.scenario;
+      state.env = {...SCENARIOS[state.scenarioId].env};
+      document.querySelectorAll('.sc-btn').forEach(b => b.classList.toggle('on', b === btn));
+      syncEnvForm();
+      renderAll();
+    });
+  });
+}
+
+function setupScrollSpy(){
+  const items = [...document.querySelectorAll('.rail-item')];
+  const secs = [...document.querySelectorAll('main .sec')];
+  const setActive = id => items.forEach(it => it.classList.toggle('active', it.dataset.target === id));
+  if (!('IntersectionObserver' in window)) return;
+  const io = new IntersectionObserver(entries => {
+    entries.forEach(en => { if (en.isIntersecting) setActive(en.target.id); });
+  }, {rootMargin:'-18% 0px -68% 0px', threshold:0});
+  secs.forEach(s => io.observe(s));
+}
+
+function renderAll(){
+  const m = computeModel();
+  window.__gbtModel = m;
+  renderRecord();
+  renderFileCard(m);
+  renderOverview(m);
+  renderScope(m);
+  renderInventory(m);
+  renderBranch(m);
+  renderMicrodata(m);
+  renderClasses(m);
+  renderDatasetRisk(m);
+  renderEnvRisk(m);
+  renderRa(m);
+  renderD2(m);
+  renderTotalRisk(m);
+  renderConclusion(m);
+  renderSteps(m);
+  renderRail(m);
+}
+
+syncEnvForm();
+syncScenarioButtons();
+renderAll();
+bindEvents();
+setupScrollSpy();
+
+</script>
+</body>
+</html>

@@ -324,6 +324,12 @@ export type MaskedImageEntity = {
    */
   frame_start_ms?: number
   frame_end_ms?: number
+  /**
+   * Video frames only: the model detected this entity but it matched no OCR
+   * line (row filtered or mis-recognized) — no time anchor, no bbox, never
+   * painted.  Kept in the report so the sidebar still lists it (「未定位」).
+   */
+  frame_unmatched?: boolean
 }
 
 export type MaskedTaskFileEntitiesResponse = {

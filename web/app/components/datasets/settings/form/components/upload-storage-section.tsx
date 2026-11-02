@@ -22,6 +22,21 @@ const GROUP_LABELS: Record<string, string> = {
   video: '视频',
 }
 
+// 这些后缀暂不支持脱敏 / 检测，checkbox 固定为禁用且不可勾选。
+const DISABLED_EXTS = new Set([
+  'ts',
+  'flv',
+  'webm',
+  'm4v',
+  'flac',
+  'm4a',
+  'aac',
+  'ogg',
+  'opus',
+  'amr',
+  'webp',
+])
+
 // The five code_dictionary.uploadcfg rows managed by this tab.  Default
 // values match the migration seed — used only when the backend hasn't
 // been migrated yet or the GET fails.
@@ -125,7 +140,7 @@ const UploadStorageSection = () => {
         savedRef.current = { ...next }
         if (extRes) {
           setGroups(extRes.groups)
-          const enabled = new Set(extRes.allowed)
+          const enabled = new Set(extRes.allowed.filter(ext => !DISABLED_EXTS.has(ext)))
           setCheckedExts(enabled)
           savedExtsRef.current = new Set(enabled)
           if (extRes.gates)
@@ -140,6 +155,8 @@ const UploadStorageSection = () => {
   }, [datasetId])
 
   const toggleExt = useCallback((ext: string, checked: boolean) => {
+    if (DISABLED_EXTS.has(ext))
+      return
     setCheckedExts((prev) => {
       const next = new Set(prev)
       if (checked)
@@ -154,6 +171,8 @@ const UploadStorageSection = () => {
     setCheckedExts((prev) => {
       const next = new Set(prev)
       for (const ext of exts) {
+        if (DISABLED_EXTS.has(ext))
+          continue
         if (checked)
           next.add(ext)
         else
@@ -188,7 +207,7 @@ const UploadStorageSection = () => {
       }
       if (extsChanged) {
         const fresh = await updateAllowedExtensions(datasetId, [...checkedExts])
-        const enabled = new Set(fresh.allowed)
+        const enabled = new Set(fresh.allowed.filter(ext => !DISABLED_EXTS.has(ext)))
         setCheckedExts(enabled)
         savedExtsRef.current = new Set(enabled)
         if (fresh.gates)
@@ -255,15 +274,16 @@ const UploadStorageSection = () => {
               </div>
               <div className="space-y-2">
                 {Object.entries(groups).map(([groupKey, exts]) => {
-                  const allChecked = exts.every(e => checkedExts.has(e))
-                  const someChecked = exts.some(e => checkedExts.has(e))
+                  const selectableExts = exts.filter(ext => !DISABLED_EXTS.has(ext))
+                  const allChecked = selectableExts.every(e => checkedExts.has(e))
+                  const someChecked = selectableExts.some(e => checkedExts.has(e))
                   return (
                     <div key={groupKey} className="flex items-start gap-x-3">
                       <label className="flex h-6 w-14 shrink-0 cursor-pointer items-center gap-x-1.5">
                         <Checkbox
                           className="shrink-0"
                           checked={allChecked}
-                          onCheckedChange={checked => toggleGroup(exts, checked as boolean)}
+                          onCheckedChange={checked => toggleGroup(selectableExts, checked as boolean)}
                           disabled={loading}
                           aria-label={GROUP_LABELS[groupKey] ?? groupKey}
                         />
@@ -273,15 +293,15 @@ const UploadStorageSection = () => {
                       </label>
                       <div className="flex flex-wrap gap-x-3 gap-y-1">
                         {exts.map(ext => (
-                          <label key={ext} className="flex h-6 cursor-pointer items-center gap-x-1">
+                          <label key={ext} className={`flex h-6 items-center gap-x-1 ${DISABLED_EXTS.has(ext) ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                             <Checkbox
                               className="shrink-0"
-                              checked={checkedExts.has(ext)}
+                              checked={!DISABLED_EXTS.has(ext) && checkedExts.has(ext)}
                               onCheckedChange={checked => toggleExt(ext, checked as boolean)}
-                              disabled={loading}
+                              disabled={loading || DISABLED_EXTS.has(ext)}
                               aria-label={ext}
                             />
-                            <span className="font-mono text-[11px] text-text-tertiary">
+                            <span className={`font-mono text-[11px] text-text-tertiary ${DISABLED_EXTS.has(ext) ? 'opacity-40' : ''}`}>
                               .
                               {ext}
                             </span>

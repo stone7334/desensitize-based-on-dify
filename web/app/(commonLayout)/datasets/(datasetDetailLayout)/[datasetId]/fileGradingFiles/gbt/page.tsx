@@ -1,11 +1,11 @@
 import * as React from 'react'
-import FileGradingAnalysis from './client'
+import GbtGradingTrace from './client'
 
 export type IProps = {
   params: Promise<{ datasetId: string }>
 }
 
-const FileGradingAnalysisPage = async (props: IProps) => {
+const FileGradingGbtPage = async (props: IProps) => {
   const params = await props.params
 
   const {
@@ -13,8 +13,8 @@ const FileGradingAnalysisPage = async (props: IProps) => {
   } = params
 
   return (
-    <FileGradingAnalysis datasetId={datasetId} />
+    <GbtGradingTrace datasetId={datasetId} />
   )
 }
 
-export default FileGradingAnalysisPage
+export default FileGradingGbtPage

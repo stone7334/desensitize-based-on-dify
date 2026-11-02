@@ -230,6 +230,7 @@
   "docMasking.unitSegment": "段",
   "docMasking.versionBadge": "{{count}} 個版本",
   "docMasking.videoFrameEntity": "畫面 {{time}}",
+  "docMasking.videoFrameUnmatched": "畫面 未定位",
   "docMasking.xlsxEntitySheetCell": "工作表{{sheet}}·{{row}}行{{col}}列",
   "docMasking.xlsxEntitySheetImage": "工作表{{sheet}}·圖{{index}}",
   "embedding.automatic": "自動",

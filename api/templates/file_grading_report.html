@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>文件敏感信息定级报告</title>
+<style>
+  @page { size: a4; margin: 2cm 1.8cm; }
+  body { font-family: STSong-Light; font-size: 10.5pt; color: #1d2939; }
+  title { font-family: STSong-Light; }
+  h1 { font-size: 20pt; text-align: center; margin: 0 0 4pt 0; }
+  .meta { text-align: center; color: #667085; font-size: 9.5pt; margin-bottom: 18pt; }
+  h2 {
+    font-size: 13pt; margin: 16pt 0 6pt 0; padding: 4pt 8pt;
+    background-color: #f2f4f7; border-left: 4pt solid #155eef;
+  }
+  table { width: 100%; margin-top: 4pt; }
+  th, td { border: 1pt solid #d0d5dd; padding: 5pt 7pt; font-size: 10pt; text-align: left; }
+  th { background-color: #f9fafb; }
+  td.label { width: 22%; background-color: #f9fafb; color: #475467; }
+  .grade-box { text-align: center; margin: 10pt 0; }
+  .grade-badge {
+    font-size: 26pt; color: #ffffff; background-color: $grade_color;
+    padding: 8pt 26pt;
+  }
+  .counts { text-align: center; margin-top: 8pt; font-size: 10.5pt; }
+  .counts b { color: #344054; }
+  .bar-cell { width: 40%; }
+  .bar { background-color: #eef4ff; height: 10pt; }
+  .bar-fill { background-color: #155eef; height: 10pt; }
+  tr.hit td, td.hit { background-color: #fff4ed; font-weight: bold; }
+  .suggestion {
+    border: 1pt solid $grade_color; background-color: #fcfcfd;
+    padding: 8pt 10pt; margin-top: 6pt; font-size: 10.5pt;
+  }
+  .empty { text-align: center; color: #98a2b3; }
+  .footer { margin-top: 24pt; text-align: center; color: #98a2b3; font-size: 8.5pt; }
+</style>
+</head>
+<body>
+
+<h1>文件敏感信息定级报告</h1>
+<div class="meta">报告编号：$report_no &nbsp;&nbsp;|&nbsp;&nbsp; 定级时间：$graded_at</div>
+
+<h2>一、基本信息</h2>
+<table>
+  <tr><td class="label">文件名称</td><td>$file_name</td></tr>
+  <tr><td class="label">文件路径</td><td>$file_path</td></tr>
+  <tr><td class="label">文件类型</td><td>$ext</td></tr>
+  <tr><td class="label">检测时间</td><td>$detected_at</td></tr>
+  <tr><td class="label">定级时间</td><td>$graded_at</td></tr>
+</table>
+
+<h2>二、定级结论</h2>
+<div class="grade-box"><span class="grade-badge">$grade</span></div>
+<div class="counts">
+  敏感信息总数：<b>$entity_count</b> 项
+  &nbsp;&nbsp; PL4：<b>$pl4_count</b>
+  &nbsp;&nbsp; PL3：<b>$pl3_count</b>
+  &nbsp;&nbsp; PL2：<b>$pl2_count</b>
+</div>
+
+<h2>三、敏感类型分布</h2>
+<table>
+  <tr><th style="width: 40%;">敏感类型</th><th style="width: 30%;">隐私级别</th><th style="width: 30%;">命中次数</th></tr>
+  $type_rows
+</table>
+
+<h2>四、命中明细</h2>
+<table>
+  <tr><th style="width: 26%;">敏感类型</th><th style="width: 16%;">级别</th><th style="width: 16%;">次数</th><th style="width: 42%;">示例（已打码）</th></tr>
+  $detail_rows
+</table>
+
+<h2>五、定级规则依据</h2>
+<table>
+  <tr><th style="width: 18%;">等级</th><th style="width: 82%;">判定规则</th></tr>
+  $rule_rows
+</table>
+
+<h2>六、处置建议</h2>
+<div class="suggestion">$suggestion</div>
+
+<div class="footer">本报告由系统自动生成，示例内容已脱敏打码，仅供内部合规参考。</div>
+
+</body>
+</html>

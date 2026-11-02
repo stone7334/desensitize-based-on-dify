@@ -1,5 +1,5 @@
 // eslint-disable-next-line no-restricted-imports
-import { get } from '../base'
+import { get, post } from '../base'
 
 // Grade keys mirror services/file_grading_service.py ALL_GRADES.
 // PL4 > PL3-3 > PL3-2 > PL3-1 > PL2, PL1 = detected but nothing found.
@@ -98,4 +98,111 @@ export function listGradedFiles(datasetId: string, params?: {
     sp.set('search', params.search)
   const qs = sp.toString()
   return get<GradedFileListResponse>(`/datasets/${datasetId}/file-grading/files${qs ? `?${qs}` : ''}`)
+}
+
+// ---------------------------------------------------------------------------
+// 文件定级工作台 (fileGradingFiles page) — records / grade-all / report APIs.
+// ---------------------------------------------------------------------------
+
+// One graded-file record row (records list).
+export type FileGradingTypeDistributionItem = {
+  type: string
+  level: string
+  count: number
+}
+
+export type FileGradingRecord = {
+  id: string
+  file_name: string
+  file_path: string
+  ext: string
+  grade: FileGrade
+  entity_count: number
+  pl4_count: number
+  pl3_count: number
+  pl2_count: number
+  type_distribution: FileGradingTypeDistributionItem[]
+  report_no: string
+  detected_at: string | null
+  graded_at: string | null
+}
+
+export type FileGradingRecordListResponse = {
+  data: FileGradingRecord[]
+  total: number
+  page: number
+  limit: number
+  has_more: boolean
+}
+
+export type GradeAllFilesResponse = {
+  result: string
+  graded: number
+  total: number
+}
+
+export type FileGradingReportDetailItem = {
+  type: string
+  level: string
+  count: number
+  sample: string
+}
+
+export type FileGradingReportRule = {
+  grade: FileGrade
+  description: string
+}
+
+export type FileGradingReport = {
+  report_no: string
+  file_name: string
+  file_path: string
+  ext: string
+  grade: FileGrade
+  entity_count: number
+  pl4_count: number
+  pl3_count: number
+  pl2_count: number
+  type_distribution: FileGradingTypeDistributionItem[]
+  detail: FileGradingReportDetailItem[]
+  detected_at: string | null
+  graded_at: string | null
+  rules: FileGradingReportRule[]
+  suggestion: string
+}
+
+export function gradeAllFiles(datasetId: string): Promise<GradeAllFilesResponse> {
+  return post<GradeAllFilesResponse>(`/datasets/${datasetId}/file-grading/grade-all`, { body: {} })
+}
+
+export function listFileGradingRecords(datasetId: string, params?: {
+  page?: number
+  limit?: number
+  grade?: FileGrade
+  keyword?: string
+  // 文档库目录过滤：只返回该目录（含子目录）下文件的定级记录。
+  folderId?: string
+}): Promise<FileGradingRecordListResponse> {
+  const sp = new URLSearchParams()
+  if (params?.page)
+    sp.set('page', String(params.page))
+  if (params?.limit)
+    sp.set('limit', String(params.limit))
+  if (params?.grade)
+    sp.set('grade', params.grade)
+  if (params?.keyword)
+    sp.set('keyword', params.keyword)
+  if (params?.folderId)
+    sp.set('folder_id', params.folderId)
+  const qs = sp.toString()
+  return get<FileGradingRecordListResponse>(`/datasets/${datasetId}/file-grading/records${qs ? `?${qs}` : ''}`)
+}
+
+export function getFileGradingReport(datasetId: string, recordId: string): Promise<FileGradingReport> {
+  return get<FileGradingReport>(`/datasets/${datasetId}/file-grading/records/${recordId}/report`)
+}
+
+/** Build the URL used by <a href download> for the PDF report endpoint. */
+export function buildFileGradingReportPdfUrl(datasetId: string, recordId: string): string {
+  return `/console/api/datasets/${datasetId}/file-grading/records/${recordId}/report.pdf`
 }

@@ -487,6 +487,8 @@ def _run_doc_masking_task_impl(self, task_id: str):
     from internal.audio_mask.masker import AUDIO_EXTENSIONS as AUDIO_EXTS
     from internal.audio_mask.masker import build_masked_output_path as build_audio_path
     from internal.audio_mask.masker import mask_audio_file
+    from internal.csv_mask.masker import build_masked_output_path as build_csv_path
+    from internal.csv_mask.masker import mask_csv_file
     from internal.docx_mask.masker import build_masked_output_path as build_docx_path
     from internal.docx_mask.masker import mask_docx_file
     from internal.html_mask.masker import build_masked_output_path as build_html_path
@@ -532,6 +534,15 @@ def _run_doc_masking_task_impl(self, task_id: str):
             # settings toggle — the masker raises ValueError (file FAILED)
             # when the switch is off or a model dir is missing.
             return build_audio_path, mask_audio_file
+        if ext == "csv":
+            # CSV is masked by internal.csv_mask: the file is parsed by an
+            # RFC 4180 scanner (delimiter sniffed once), all non-empty cells
+            # of a row are joined and sent to detection once (xlsx-style row
+            # granularity), and only the detected characters are rewritten
+            # in place — delimiters, quotes and line endings stay
+            # byte-identical. The output keeps the .csv extension and is
+            # saved directly at the save site below.
+            return build_csv_path, mask_csv_file
         if ext in ("xlsx", "xls"):
             # Legacy .xls is converted to .xlsx inside mask_xlsx_file
             # (core.rag.extractor.doc_converter, LibreOffice headless); the

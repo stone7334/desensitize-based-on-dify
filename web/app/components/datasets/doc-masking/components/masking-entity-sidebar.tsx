@@ -59,6 +59,13 @@ export type UnifiedEntity = {
    * image ordinal, and the compare view seeks the players to that picture.
    */
   frameStartMs?: number
+  /**
+   * Video frame entity detected by the model but matched to no OCR line
+   * (its row was filtered or mis-recognized).  No time anchor, no bbox —
+   * never painted; rendered as a 「未定位」chip so the detection result is
+   * still visible in the sidebar instead of vanishing silently.
+   */
+  frameUnmatched?: boolean
 }
 
 type MaskingEntitySidebarProps = {
@@ -186,6 +193,20 @@ const MaskingEntitySidebar: FC<MaskingEntitySidebarProps> = ({ entities, loading
       return (
         <span
           className="inline-flex items-center gap-x-0.5 rounded bg-[#eff4ff] px-1.5 py-0.5 system-xs-medium text-[#1d4ed8]"
+          title={label}
+        >
+          <span className="i-ri-film-line inline-block size-3" />
+          {label}
+        </span>
+      )
+    }
+    // Frame entity with no located OCR line: keep it visible with a muted
+    // 「未定位」chip — clicking it does not seek anywhere.
+    if (ent.frameUnmatched) {
+      const label = tDocNs('docMasking.videoFrameUnmatched')
+      return (
+        <span
+          className="inline-flex items-center gap-x-0.5 rounded bg-black/5 px-1.5 py-0.5 system-xs-medium text-text-tertiary"
           title={label}
         >
           <span className="i-ri-film-line inline-block size-3" />

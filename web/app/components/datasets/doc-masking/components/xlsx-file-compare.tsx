@@ -368,6 +368,7 @@ const XlsxUniverPreview = ({
     readyCbRef.current(false)
     const name = fileNameOf(path)
 
+    const isCsv = name.toLowerCase().endsWith('.csv')
     const fetchBuffer = dataLoaderRef.current
       ?? ((cb?: (c: AbortController) => void) => fetchLocalDocxArrayBuffer(datasetId, path, cb))
     fetchBuffer((c) => {
@@ -376,9 +377,10 @@ const XlsxUniverPreview = ({
       .then(async (buffer) => {
         // openpyxl-style drawing parts must be rewritten before import or
         // univer-file-import's exceljs layer crashes on picture-bearing files.
+        // CSV is not a zip archive: skip every XML/zip-backed fixup below.
         let bytes: Uint8Array
         try {
-          bytes = normalizeOpenpyxlDrawings(buffer)
+          bytes = isCsv ? new Uint8Array(buffer) : normalizeOpenpyxlDrawings(buffer)
         }
         catch {
           bytes = new Uint8Array(buffer)
@@ -386,13 +388,16 @@ const XlsxUniverPreview = ({
         const { workbookData, images } = await importFile(new File([new Uint8Array(bytes)], name))
         if (disposed)
           return
-        // Single unzip shared across the three XML-backed fixups below.
-        const sharedEntries = unzipSync(bytes)
-        // exceljs bugs: overwrites defaultRowHeight AND leaves row heights in pt.
-        fixRowHeightUnits(workbookData, bytes, sharedEntries)
-        // exceljs bug: 列宽用 charWidth * 7.5 近似公式,与 OOXML 官方公式有
-        // 线性偏差;默认列宽还写死 73px 而不读 <sheetFormatPr>。重算列宽。
-        fixColumnWidthUnits(workbookData, bytes, sharedEntries)
+        // Single unzip shared across the three XML-backed fixups below
+        // (xlsx only — CSV bytes are not a zip archive).
+        const sharedEntries = isCsv ? undefined : unzipSync(bytes)
+        if (sharedEntries) {
+          // exceljs bugs: overwrites defaultRowHeight AND leaves row heights in pt.
+          fixRowHeightUnits(workbookData, bytes, sharedEntries)
+          // exceljs bug: 列宽用 charWidth * 7.5 近似公式,与 OOXML 官方公式有
+          // 线性偏差;默认列宽还写死 73px 而不读 <sheetFormatPr>。重算列宽。
+          fixColumnWidthUnits(workbookData, bytes, sharedEntries)
+        }
         // univer-file-import 的 convertRichText 产出 p={ dataStream, textRuns }
         // 但 Univer 期望 p={ body: { dataStream+'\r\n', textRuns, paragraphs, ... } }
         // 缺 body 层导致 Univer 读不到 textRuns,回退到单元格级样式,丢失 per-run 字体。
@@ -409,7 +414,8 @@ const XlsxUniverPreview = ({
         // univer-file-import 用写死的 73px 列宽 / 24px 行高把锚点小数换算成
         // 像素,与实际导入网格不一致,会导致浮动图片位置偏移、双锚点图片尺寸
         // 偏差。依据 xlsx 原始 EMU 锚点 + 实际网格几何重算图片 position/size。
-        fixFloatingImageAnchors(images ?? [], workbookData, bytes, sharedEntries)
+        if (sharedEntries)
+          fixFloatingImageAnchors(images ?? [], workbookData, bytes, sharedEntries)
         const language = i18n.language
         const isZh = language?.toLowerCase().startsWith('zh')
         // 快照 SHEET_DRAWING_PLUGIN 的 flat 数据 —— reshapeSheetDrawingResource
@@ -1004,6 +1010,9 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({
   const queriedEntities = useMemo<UnifiedEntity[]>(() => {
     if (!entitiesData)
       return []
+    // CSV entities carry {row, col} without sheet_index — the imported csv
+    // workbook is single-sheet, so they always land on sheet 0.
+    const isCsv = fileNameOf(filePath).toLowerCase().endsWith('.csv')
     const text: UnifiedEntity[] = (entitiesData.text_entities ?? [])
       .map((raw, i) => {
         const e = raw as unknown as XlsxTextEntityWire
@@ -1021,7 +1030,7 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({
           source: e.source,
           privacy_level: e.privacy_level,
           kind: 'text' as const,
-          sheetIndex: loc?.sheet_index,
+          sheetIndex: loc?.sheet_index ?? (isCsv ? 0 : undefined),
           sheetRow: loc?.row,
           sheetCol: loc?.col,
         }
@@ -1045,7 +1054,7 @@ const XlsxFileCompare: FC<XlsxFileCompareProps> = ({
         }
       })
     return [...text, ...image]
-  }, [entitiesData])
+  }, [entitiesData, filePath])
 
   // Effective entity list: injected (detectionOnly) or queried (doc-masking).
   const entities = detectionOnly ? (externalEntities ?? []) : queriedEntities

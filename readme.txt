@@ -102,7 +102,7 @@ IP地址：(?<![0-9.])(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\
 用户：stone，邮箱:26820786@qq.com, passw:aaaa1111
 
 ------------------git 项目备份命令-----------------
-git clone --mirror "D:\DEV\dify114\dify" "D:\DEV_HIS\dify114_bak\20261018"
+git clone --mirror "D:\DEV\dify114\dify" "D:\DEV_HIS\dify114_bak\20261030"
 
 ------------------git 追加文件到上一次的提交中-----------------
 git commit --amend --no-edit

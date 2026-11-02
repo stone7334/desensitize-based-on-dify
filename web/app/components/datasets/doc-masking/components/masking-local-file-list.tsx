@@ -209,12 +209,14 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   // Files supported by the before/after compare view (docx-preview, the
   // Univer-based xlsx compare page, or the react-pdf-highlighter view).
   // Legacy .doc is converted to .docx, .xls to .xlsx and .pptx to .pdf on
-  // the fly by the backend download endpoint.  Audio containers render in
-  // the audio compare view (player + transcript segments) and video
-  // containers in the same view with a <video> player (方案A).
+  // the fly by the backend download endpoint.  CSV renders in the Univer
+  // compare view too (univer-file-import supports csv natively).  Audio
+  // containers render in the audio compare view (player + transcript
+  // segments) and video containers in the same view with a <video>
+  // player (方案A).
   const isPreviewable = (file: LocalFileInfo) => {
     const ext = file.extension?.toLowerCase()
-    return ext === 'docx' || ext === 'doc' || ext === 'xlsx' || ext === 'xls' || ext === 'pdf' || ext === 'pptx' || ext === 'txt'
+    return ext === 'docx' || ext === 'doc' || ext === 'xlsx' || ext === 'xls' || ext === 'csv' || ext === 'pdf' || ext === 'pptx' || ext === 'txt'
       || ext === 'html' || ext === 'htm'
       || ext === 'jpg' || ext === 'jpeg' || ext === 'png' || ext === 'bmp' || ext === 'webp' || ext === 'tif' || ext === 'tiff'
       || ext === 'wav' || ext === 'mp3' || ext === 'flac' || ext === 'm4a' || ext === 'aac' || ext === 'ogg' || ext === 'opus' || ext === 'amr'

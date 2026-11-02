@@ -48,7 +48,9 @@ const DocMaskingPreviewPage = (props: IProps) => {
   // (方案A report) in the entity sidebar.  ``mediaKind`` only switches the
   // player element (<audio> vs <video>).
   const extension = filePath.split('.').pop()?.toLowerCase() ?? ''
-  if (extension === 'xlsx' || extension === 'xls') {
+  // csv 复用 Univer 表格视图：csv_mask 的实体定位是 {row, col}（无
+  // sheet_index），XlsxFileCompare 侧按单 sheet 处理，高亮/跳转对齐。
+  if (extension === 'xlsx' || extension === 'xls' || extension === 'csv') {
     return (
       <XlsxFileCompare
         datasetId={datasetId}

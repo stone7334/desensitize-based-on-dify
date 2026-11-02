@@ -45,7 +45,7 @@ disk.
 
 import logging
 import os
-import tempfile
+import pathlib
 from contextlib import contextmanager
 
 from celery import shared_task
@@ -68,15 +68,24 @@ LIBRARY_FILE_PREFIX = "filemanager://"
 
 @contextmanager
 def _resolve_mask_input_path(task_file: DetectionTaskFile, *, owner_id: str):
-    """Yield a local path the maskers can open.
+    """Yield ``(_raw_bytes, file_ext, file_name)`` — 与 doc_masking_task
+    的 ``_resolve_mask_io_paths`` 完全相同的内存加载模式，零磁盘 I/O。
 
-    本地绝对路径原样返回；文档库标识则按 storage_key 下载到临时文件。
+    本地绝对路径用 ``Path.read_bytes`` 加载；文档库标识按 ``storage_key``
+    用 ``storage.load_once`` 加载。bytes + 显式 file_ext 传给 masker，
+    避免靠 masker 内部 ``os.path.splitext`` 推断扩展名在边界情况
+    （无扩展名、扩展名大小写）下产生差异，同时与脱敏任务的调用路径
+    完全对齐，确保同一套检测引擎参数一致。
     """
-    if not task_file.file_path.startswith(LIBRARY_FILE_PREFIX):
-        yield task_file.file_path
+    file_path = task_file.file_path
+    file_name = task_file.file_name
+    file_ext = os.path.splitext(file_name)[1].lower().lstrip(".")
+
+    if not file_path.startswith(LIBRARY_FILE_PREFIX):
+        yield pathlib.Path(file_path).read_bytes(), file_ext, file_name
         return
 
-    file_id = task_file.file_path[len(LIBRARY_FILE_PREFIX):].split("/", 1)[0].strip()
+    file_id = file_path[len(LIBRARY_FILE_PREFIX):].split("/", 1)[0].strip()
     from extensions.ext_storage import storage
     from services.file_manager_service import FileManagerService
 
@@ -87,12 +96,16 @@ def _resolve_mask_input_path(task_file: DetectionTaskFile, *, owner_id: str):
         file_id=file_id,
     )
     if row is None:
-        raise FileNotFoundError(f"文档库文件不存在或无权访问：{task_file.file_name}")
+        raise FileNotFoundError(f"文档库文件不存在或无权访问：{file_name}")
 
-    with tempfile.TemporaryDirectory(prefix="offline_detection_") as tmp_dir:
-        local_path = os.path.join(tmp_dir, row.original_name)
-        storage.download(row.storage_key, local_path)
-        yield local_path
+    try:
+        raw_bytes = storage.load_once(row.storage_key)
+    except Exception as exc:
+        raise FileNotFoundError(
+            f"Failed to read storage object {row.storage_key}: {exc}"
+        ) from exc
+
+    yield raw_bytes, file_ext, file_name
 
 
 def _mark_task_failed_globally(task_id: str, exc: Exception) -> None:
@@ -323,26 +336,44 @@ def _run_offline_detection_task_impl(self, task_id: str):
     total_failed = task.failed_files or 0
 
     # Per-format maskers dispatched by file extension — the SAME public
-    # maskers 批量文档本地脱敏 uses (doc/docx, xls/xlsx, pdf, txt).  csv is
-    # detected per-line via the txt masker (plain text with a tabular
-    # layout; the entity offsets are line-based exactly like txt).  The
-    # masked objects they return are DISCARDED below — save() is never
-    # called, so the pipeline never produces files on disk.
+    # maskers 批量文档本地脱敏 uses (doc/docx, xls/xlsx, pdf, pptx, txt,
+    # html, csv, standalone image).  The masked objects they return are
+    # DISCARDED below — save() is never called, so the pipeline never
+    # produces files on disk.
+    # 与 doc_masking_task.py 保持一致的分发：csv 用 csv_mask，txt 用 txt_mask，
+    # 两种都走逐行/逐单元格检测 + 逐实体偏移。
+    from internal.csv_mask.masker import mask_csv_file
     from internal.docx_mask.masker import mask_docx_file
     from internal.html_mask.masker import mask_html_file
+    from internal.image_mask.masker import mask_image_file
     from internal.pdf_mask.masker import mask_pdf_file
+    from internal.pptx_mask.masker import mask_pptx_file
     from internal.txt_mask.masker import mask_txt_file
     from internal.xlsx_mask.masker import mask_xlsx_file
 
+    _IMAGE_EXTS = ("jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff")
+
     def _masker_for(file_name: str):
-        ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
+        # 与 doc_masking_task.py 完全一致的扩展名解析（脱敏侧为正确标准）：
+        # os.path.splitext + lower + 去点，确保 .doc/.docx 等判定零差异。
+        ext = os.path.splitext(file_name)[1].lower().lstrip(".")
+        if ext == "csv":
+            return mask_csv_file
         if ext in ("xlsx", "xls"):
             return mask_xlsx_file
         if ext == "pdf":
             # Image-based/scanned PDFs only (text-layer PDFs fail inside the
             # masker with a clear business error → file FAILED).
             return mask_pdf_file
-        if ext in ("txt", "csv"):
+        if ext == "pptx":
+            # PPTX: python-pptx + lxml OOXML in-place edit；图片检测逻辑完整
+            # （每张 slide 的 picture shape / blip / 幻灯片母版图片都走
+            # 同一套 Qwen2-VL / PP-OCR 引擎）。
+            return mask_pptx_file
+        if ext in ("jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff"):
+            # 独立图片文件：整图检测 + 原始图上 bbox 标注，返回实体详情。
+            return mask_image_file
+        if ext == "txt":
             return mask_txt_file
         if ext in ("html", "htm"):
             # HTML detection reuses internal.html_mask: visible text nodes are
@@ -438,15 +469,23 @@ def _run_offline_detection_task_impl(self, task_id: str):
         try:
             mask_file = _masker_for(task_file.file_name)
             # Detection-only: the returned masked object is discarded and
-            # never saved. 文档库文件会先落到临时目录，退出 with 时自动删除。
-            with _resolve_mask_input_path(task_file, owner_id=task_owner_id or "") as mask_input_path:
+            # never saved. 统一读 bytes 进内存（零磁盘 I/O），显式传 file_ext
+            # 给 masker——完全对齐 doc_masking_task 的调用参数，确保同一套
+            # docx_mask / pptx_mask / pdf_mask 内部图片检测/实体收集路径与
+            # 脱敏任务行为一致。
+            with _resolve_mask_input_path(task_file, owner_id=task_owner_id or "") as (
+                _raw_bytes,
+                file_ext,
+                _file_name,
+            ):
                 _masked_obj, stats = mask_file(
-                    file_path=mask_input_path,
+                    file_path=_raw_bytes,
                     tenant_id=tenant_id,
                     mode=mode,
                     scope_ctx=scope_ctx,
                     progress_cb=report_detection_progress,
                     should_stop_cb=should_stop,
+                    file_ext=file_ext,
                 )
             db.session.execute(
                 DetectionTaskFile.__table__.update()

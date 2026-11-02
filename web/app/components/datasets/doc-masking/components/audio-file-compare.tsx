@@ -411,6 +411,7 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
       image_index: e.image_index,
       image_bbox: e.image_bbox,
       frameStartMs: e.frame_start_ms,
+      frameUnmatched: e.frame_unmatched,
     }))
     return mediaKind === 'video' ? [...text, ...frames] : text
   }, [entitiesData, mediaKind])
@@ -601,13 +602,29 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
   }, [jumpTarget, jumpNonce])
 
   const handleEntityClick = useCallback((ent: UnifiedEntity) => {
+    // Frame entity with no located OCR line (model-detected but unmatched):
+    // no timeline anchor to seek to and no token to pulse — sidebar click is
+    // intentionally a no-op beyond keeping it visible.
+    if (ent.kind === 'image' && ent.frameStartMs == null)
+      return
     // Video frame entities (方案A 画面文字报告) have no sentence to jump to:
     // their anchor is the picture's start time, so both players simply seek
     // there — the two panes then show the same picture with the original vs
     // silenced audio (方案A leaves the picture untouched).
     if (ent.frameStartMs != null) {
+      // Auto-switch both panes to the 「画面文字」tab so the clicked entity's
+      // report row is actually visible (otherwise the click looks dead when
+      // a pane is still showing the transcript).
+      if (isVideo) {
+        setLeftTextTab('frame')
+        setRightTextTab('frame')
+      }
       seekLeft(ent.frameStartMs)
       seekRight(ent.frameStartMs)
+      // Trigger the jump-highlight pulse + connecting line on the freshly
+      // rendered 画面文字 tokens (same mechanism as transcript entities).
+      setJumpTarget({ uid: ent.key })
+      setJumpNonce(n => n + 1)
       return
     }
     const segIdx = ent.location?.segment_index ?? ent.location?.paragraph_index
@@ -616,6 +633,12 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
     const seg = transcript.find(s => s.index === segIdx)
     if (!seg)
       return
+    // Audio transcript entity: make sure both panes show 「音轨文字」so the
+    // jump-highlight targets are rendered before we scroll to them.
+    if (isVideo) {
+      setLeftTextTab('audio')
+      setRightTextTab('audio')
+    }
     // Seek both players so original vs silenced audio can be compared at
     // the same spot, then draw the connecting line.
     const ms = entityTimeMs(ent, seg)
@@ -623,7 +646,7 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
     seekRight(ms)
     setJumpTarget({ uid: ent.key })
     setJumpNonce(n => n + 1)
-  }, [transcript, seekLeft, seekRight, entityTimeMs])
+  }, [transcript, seekLeft, seekRight, entityTimeMs, isVideo])
 
   /** Validated entities of one segment (char offsets re-checked against text). */
   const segmentValidatedEntities = (seg: TranscriptSegment) => {
@@ -756,25 +779,39 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
   }
 
   /**
-   * Masked pane's 画面文字 row: rewrite every entity detected on that picture
-   * with the configured replacement glyphs.  Only used when the video was
-   * actually painted (``images_masked_count > 0``); with 画面涂抹 off the
-   * masked file is untouched, so the original text is shown as-is.
+   * 画面文字 row pieces: split one picture's OCR text into plain/entity spans
+   * so sidebar clicks get the same jump-highlight pulse and connecting line
+   * the transcript tokens have (the token spans carry ``TOKEN_ATTR``, which
+   * both the pulse effect and ConnectionOverlay query).  In the masked pane
+   * the entity span shows the configured replacement glyphs — but only when
+   * the video was actually painted (``images_masked_count > 0``); with
+   * 画面涂抹 off the masked file is untouched, so the original text is shown.
+   * ``buildMaskedText`` is equal-length, so the sequential offsets stay valid.
    */
-  const maskFrameOcrText = (seg: FrameOcrSegment) => {
-    const frameEntities = (entitiesData?.image_entities ?? []).filter(
-      e => e.frame_start_ms === seg.start_ms && e.entity_text,
+  const buildFramePieces = (seg: FrameOcrSegment, painted: boolean): SegmentPiece[] => {
+    const frameEntities = entities.filter(
+      e => e.kind === 'image' && e.frameStartMs === seg.start_ms && e.entity_text,
     )
-    let text = seg.text
+    if (frameEntities.length === 0)
+      return [{ key: `f-${seg.index}-all`, text: seg.text }]
+    const pieces: SegmentPiece[] = []
+    let cursor = 0
     for (const ent of frameEntities) {
-      const at = text.indexOf(ent.entity_text)
+      const at = seg.text.indexOf(ent.entity_text, cursor)
       if (at < 0)
         continue
-      text = text.slice(0, at)
-        + buildMaskedText(ent.entity_text, fullChar, halfChar)
-        + text.slice(at + ent.entity_text.length)
+      if (at > cursor)
+        pieces.push({ key: `f-${seg.index}-${cursor}`, text: seg.text.slice(cursor, at) })
+      pieces.push({
+        key: `f-${seg.index}-${at}`,
+        text: painted ? buildMaskedText(ent.entity_text, fullChar, halfChar) : seg.text.slice(at, at + ent.entity_text.length),
+        ent,
+      })
+      cursor = at + ent.entity_text.length
     }
-    return text
+    if (cursor < seg.text.length)
+      pieces.push({ key: `f-${seg.index}-${cursor}`, text: seg.text.slice(cursor) })
+    return pieces
   }
 
   /** Tab strip for video panes: 音轨文字 (transcript) vs 画面文字 (OCR). */
@@ -836,7 +873,23 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
                 {formatMs(seg.start_ms)}
               </span>
               <p className="min-w-0 flex-1 text-sm leading-6 whitespace-pre-wrap text-text-primary">
-                {painted ? maskFrameOcrText(seg) : seg.text}
+                {buildFramePieces(seg, painted).map(p =>
+                  p.ent
+                    ? (
+                        <span
+                          key={p.key}
+                          {...{ [TOKEN_ATTR]: p.ent.key }}
+                          style={entityTokenStyle(p.ent.code, p.ent.entity_type)}
+                          title={t('docMasking.jumpToEntity', { ns: 'datasetDocuments' })}
+                          onClick={(ev) => {
+                            ev.stopPropagation()
+                            seek(seg.start_ms)
+                          }}
+                        >
+                          {p.text}
+                        </span>
+                      )
+                    : <span key={p.key}>{p.text}</span>)}
               </p>
             </div>
           )

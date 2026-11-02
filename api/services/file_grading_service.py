@@ -28,18 +28,26 @@ Entity level resolution order: ``privacy_level`` field (MemPrivacy output)
 Dedup: the same ``file_path`` may have been detected by several tasks;
 only the latest detection (max ``detected_at``) is graded so the page
 reflects the current state of each file.
+
+Folder scoping: the persisted-record list accepts an optional
+``folder_id``; library files are matched through the
+``filemanager://<file_id>/`` prefix of the file ids stored under that
+folder's subtree (see :func:`_folder_file_path_prefixes`).
 """
 
 import logging
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any, TypedDict
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 
 from extensions.ext_database import db
 from libs.datetime_utils import beijing_now
-from models.detection_task import DetectionTaskFile, TaskFileStatus
+from models.detection_task import DetectionTask, DetectionTaskFile, TaskFileStatus
+from models.file_grading import FileGradingRecord
+from models.user_upload import UserUploadFile, UserUploadFolder
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +59,10 @@ GRADE_PL3_1 = "PL3-1"
 GRADE_PL2 = "PL2"
 GRADE_PL1 = "PL1"
 ALL_GRADES = (GRADE_PL4, GRADE_PL3_3, GRADE_PL3_2, GRADE_PL3_1, GRADE_PL2, GRADE_PL1)
+
+# 文档库文件标识：``filemanager://<file_id>/<original_name>``。定级记录沿用
+# 该标识保存文档库文件，因此「按目录过滤」用文件 id 前缀匹配即可。
+LIBRARY_FILE_PREFIX = "filemanager://"
 
 # PL3 sub-grade thresholds (confirmed with the user: 20+ / 5-19 / 1-4).
 PL3_COUNT_HIGH = 20
@@ -227,12 +239,16 @@ def _entity_type_key(entity: dict[str, Any]) -> str:
     return code or "unknown"
 
 
-def _load_latest_detections(tenant_id: str, dataset_id: str) -> dict[str, DetectionTaskFile]:
+def _load_latest_detections(
+    tenant_id: str, dataset_id: str, include_zero_hit: bool = False
+) -> dict[str, DetectionTaskFile]:
     """Return the latest detected task-file row per ``file_path``.
 
     Only rows that actually carry persisted entities are considered —
     kind-1/2 tasks keep their detection results on documents instead, so
-    their file rows are naturally excluded here.
+    their file rows are naturally excluded here.  With
+    ``include_zero_hit=True``, kind-3 (离线批次检测) rows without entities
+    are kept too: they are genuine zero-hit files and grade to ``PL1``.
     """
     stmt = select(DetectionTaskFile).where(
         DetectionTaskFile.tenant_id == tenant_id,
@@ -241,10 +257,21 @@ def _load_latest_detections(tenant_id: str, dataset_id: str) -> dict[str, Detect
     )
     rows = db.session.scalars(stmt).all()
 
+    # Lazily resolve task kind per task_id only when zero-hit rows matter.
+    zero_hit_task_ok: dict[str, bool] = {}
+
+    def keep_zero_hit(row: DetectionTaskFile) -> bool:
+        task_id = str(row.task_id)
+        if task_id not in zero_hit_task_ok:
+            kind = db.session.scalar(select(DetectionTask.kind).where(DetectionTask.id == row.task_id))
+            zero_hit_task_ok[task_id] = kind == 3
+        return zero_hit_task_ok[task_id]
+
     latest: dict[str, DetectionTaskFile] = {}
     for row in rows:
         if not (row.sensitive_text_entities or row.sensitive_image_entities):
-            continue
+            if not (include_zero_hit and keep_zero_hit(row)):
+                continue
         key = row.file_path or row.file_name
         current = latest.get(key)
         if current is None or _later(row.detected_at, current.detected_at):
@@ -440,4 +467,283 @@ def list_graded_files(
         "total": total,
         "page": max(page, 1),
         "limit": limit,
+    }
+
+
+# --- Grading-record persistence (snapshot + report) ----------------------
+
+# One-line Chinese disposal suggestion per grade, surfaced on the report.
+GRADE_SUGGESTIONS = {
+    GRADE_PL4: "立即进行脱敏或加密处理，限制访问权限，并评估泄露风险",
+    GRADE_PL3_3: "尽快进行脱敏处理，严格限制文件传播范围",
+    GRADE_PL3_2: "建议进行脱敏处理，控制访问与共享范围",
+    GRADE_PL3_1: "建议按需脱敏，避免对外共享原文",
+    GRADE_PL2: "注意内部使用规范，对外提供前进行人工复核",
+    GRADE_PL1: "未检出敏感信息，可按常规流程管理",
+}
+
+
+def _grading_rules() -> list[dict[str, str]]:
+    """Static grading-rule explanations (thresholds reference the constants)."""
+    return [
+        {"grade": GRADE_PL4, "description": "含任意 PL4 级敏感信息"},
+        {"grade": GRADE_PL3_3, "description": f"无 PL4 级信息，且 PL3 级信息 ≥ {PL3_COUNT_HIGH} 项"},
+        {
+            "grade": GRADE_PL3_2,
+            "description": f"无 PL4 级信息，且 PL3 级信息 {PL3_COUNT_MID_MIN}–{PL3_COUNT_HIGH - 1} 项",
+        },
+        {"grade": GRADE_PL3_1, "description": f"无 PL4 级信息，且 PL3 级信息 1–{PL3_COUNT_MID_MIN - 1} 项"},
+        {"grade": GRADE_PL2, "description": "仅含 PL2 级敏感信息（≥ 1 项）"},
+        {"grade": GRADE_PL1, "description": "已检测但未检出敏感信息"},
+    ]
+
+
+def _new_report_no() -> str:
+    """``GD-<yyyyMMdd>-<8 upper hex>`` — generated once per graded file."""
+    return f"GD-{beijing_now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:8].upper()}"
+
+
+def _mask_sample(text: str) -> str:
+    """Mask a hit sample: len ≤ 2 → all ``*``; else keep first/last char."""
+    text = text.strip()
+    if not text:
+        return "*"
+    if len(text) <= 2:
+        return "*" * len(text)
+    return text[0] + "*" * (len(text) - 2) + text[-1]
+
+
+def _entity_sample_text(entity: dict[str, Any]) -> str:
+    """Raw hit text of an entity — ``entity_text`` is the canonical key,
+    ``text``/``word``/``content`` are tolerated fallbacks."""
+    for key in ("entity_text", "text", "word", "content"):
+        value = entity.get(key)
+        if value:
+            return str(value)
+    return ""
+
+
+def _type_distribution(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Aggregate entities into [{type, level, count}] sorted by count desc."""
+    agg: dict[str, dict[str, Any]] = {}
+    for entity in entities:
+        key = _entity_type_key(entity)
+        entry = agg.setdefault(key, {"type": key, "level": resolve_entity_level(entity), "count": 0})
+        entry["count"] += 1
+    return sorted(agg.values(), key=lambda item: -item["count"])
+
+
+def grade_all_files(tenant_id: str, dataset_id: str) -> dict[str, int]:
+    """Grade every detected file of the dataset and upsert snapshot rows.
+
+    Re-grading keeps the existing ``report_no`` (so already-downloaded
+    reports stay valid) and refreshes ``graded_at``.  Zero-hit kind-3
+    files are included and grade to ``PL1``.
+    """
+    latest = _load_latest_detections(tenant_id, dataset_id, include_zero_hit=True)
+
+    existing = {
+        record.file_path: record
+        for record in db.session.scalars(
+            select(FileGradingRecord).where(
+                FileGradingRecord.tenant_id == tenant_id,
+                FileGradingRecord.dataset_id == dataset_id,
+            )
+        ).all()
+    }
+
+    now = beijing_now()
+    for row in latest.values():
+        entities = _collect_entities(row)
+        info = compute_file_grade(entities)
+        file_path = row.file_path or row.file_name
+
+        record = existing.get(file_path)
+        if record is None:
+            record = FileGradingRecord(
+                tenant_id=tenant_id,
+                dataset_id=dataset_id,
+                file_path=file_path,
+                file_name=row.file_name,
+                report_no=_new_report_no(),
+            )
+            db.session.add(record)
+
+        record.file_name = row.file_name
+        record.ext = _file_ext(row.file_name)
+        record.grade = info["grade"]
+        record.pl4_count = info["pl4_count"]
+        record.pl3_count = info["pl3_count"]
+        record.pl2_count = info["pl2_count"]
+        record.entity_count = info["entity_count"]
+        record.type_distribution = _type_distribution(entities)
+        record.detected_at = row.detected_at
+        record.graded_at = now
+
+    db.session.commit()
+    return {"graded": len(latest), "total": len(latest)}
+
+
+def _serialize_record(record: FileGradingRecord) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "file_name": record.file_name,
+        "file_path": record.file_path,
+        "ext": record.ext,
+        "grade": record.grade,
+        "entity_count": record.entity_count,
+        "pl4_count": record.pl4_count,
+        "pl3_count": record.pl3_count,
+        "pl2_count": record.pl2_count,
+        "type_distribution": record.type_distribution or [],
+        "report_no": record.report_no,
+        "detected_at": _iso(record.detected_at),
+        "graded_at": _iso(record.graded_at),
+    }
+
+
+def _folder_file_path_prefixes(tenant_id: str, dataset_id: str, folder_id: str) -> list[str]:
+    """Resolve a folder (plus descendants) to ``filemanager://<file_id>/`` prefixes.
+
+    Grading records keep library files as ``filemanager://<file_id>/<name>``,
+    so folder-scoped listing is a prefix match over the file ids stored in
+    the selected folder subtree. Scoping mirrors the records themselves
+    (tenant + dataset); ``owner_id`` is intentionally omitted so files
+    collaborators uploaded into the same folder are included.
+
+    Returns ``[]`` when the folder is not part of this dataset or holds no
+    uploaded files — callers treat that as "no matching records".
+    """
+    folder = db.session.scalar(
+        select(UserUploadFolder.id).where(
+            UserUploadFolder.id == folder_id,
+            UserUploadFolder.tenant_id == tenant_id,
+            UserUploadFolder.dataset_id == dataset_id,
+        )
+    )
+    if folder is None:
+        return []
+
+    # BFS down the folder tree; ``parent_id`` is indexed and this app's
+    # trees are shallow, so one query per level is enough.
+    visited: set[str] = {folder_id}
+    frontier: list[str] = [folder_id]
+    while frontier:
+        children = db.session.scalars(
+            select(UserUploadFolder.id).where(
+                UserUploadFolder.tenant_id == tenant_id,
+                UserUploadFolder.dataset_id == dataset_id,
+                UserUploadFolder.parent_id.in_(frontier),
+            )
+        ).all()
+        frontier = [child_id for child_id in children if child_id not in visited]
+        visited.update(frontier)
+
+    file_ids = db.session.scalars(
+        select(UserUploadFile.id).where(
+            UserUploadFile.tenant_id == tenant_id,
+            UserUploadFile.dataset_id == dataset_id,
+            UserUploadFile.folder_id.in_(visited),
+        )
+    ).all()
+    return [f"{LIBRARY_FILE_PREFIX}{file_id}/" for file_id in file_ids]
+
+
+def list_file_grading_records(
+    tenant_id: str,
+    dataset_id: str,
+    keyword: str | None = None,
+    grade: str | None = None,
+    folder_id: str | None = None,
+    page: int = 1,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Paginated grading-record list with keyword / grade / folder filters.
+
+    ``folder_id`` scopes the list to files under that document-library folder
+    (including sub-folders). Records graded from local absolute paths have no
+    library folder, so they drop out whenever a folder is selected.
+    """
+    stmt = select(FileGradingRecord).where(
+        FileGradingRecord.tenant_id == tenant_id,
+        FileGradingRecord.dataset_id == dataset_id,
+    )
+    if grade and grade in ALL_GRADES:
+        stmt = stmt.where(FileGradingRecord.grade == grade)
+    if keyword:
+        like = f"%{keyword}%"
+        stmt = stmt.where(
+            or_(FileGradingRecord.file_name.ilike(like), FileGradingRecord.file_path.ilike(like))
+        )
+
+    page = max(page, 1)
+    limit = min(max(limit, 1), 100)
+    if folder_id:
+        prefixes = _folder_file_path_prefixes(tenant_id, dataset_id, folder_id)
+        if not prefixes:
+            return {"data": [], "total": 0, "page": page, "limit": limit, "has_more": False}
+        stmt = stmt.where(
+            or_(*(FileGradingRecord.file_path.startswith(prefix) for prefix in prefixes))
+        )
+
+    total = db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.session.scalars(
+        stmt.order_by(FileGradingRecord.graded_at.desc()).offset((page - 1) * limit).limit(limit)
+    ).all()
+
+    return {
+        "data": [_serialize_record(record) for record in rows],
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "has_more": page * limit < total,
+    }
+
+
+def get_grading_report(tenant_id: str, dataset_id: str, record_id: str) -> dict[str, Any] | None:
+    """Full report payload for one grading record (None when not found)."""
+    record = db.session.scalar(
+        select(FileGradingRecord).where(
+            FileGradingRecord.id == record_id,
+            FileGradingRecord.tenant_id == tenant_id,
+            FileGradingRecord.dataset_id == dataset_id,
+        )
+    )
+    if record is None:
+        return None
+
+    # Hit detail with masked samples, rebuilt from the latest detection row.
+    detail: list[dict[str, Any]] = []
+    detection = _load_latest_detections(tenant_id, dataset_id).get(record.file_path)
+    if detection is not None:
+        grouped: dict[str, dict[str, Any]] = {}
+        for entity in _collect_entities(detection):
+            key = _entity_type_key(entity)
+            item = grouped.setdefault(
+                key,
+                {"type": key, "level": resolve_entity_level(entity), "count": 0, "sample": ""},
+            )
+            item["count"] += 1
+            if not item["sample"]:
+                raw = _entity_sample_text(entity)
+                if raw:
+                    item["sample"] = _mask_sample(raw)
+        detail = sorted(grouped.values(), key=lambda item: -item["count"])
+
+    return {
+        "report_no": record.report_no,
+        "file_name": record.file_name,
+        "file_path": record.file_path,
+        "ext": record.ext,
+        "grade": record.grade,
+        "entity_count": record.entity_count,
+        "pl4_count": record.pl4_count,
+        "pl3_count": record.pl3_count,
+        "pl2_count": record.pl2_count,
+        "type_distribution": record.type_distribution or [],
+        "detail": detail,
+        "detected_at": _iso(record.detected_at),
+        "graded_at": _iso(record.graded_at),
+        "rules": _grading_rules(),
+        "suggestion": GRADE_SUGGESTIONS.get(record.grade, ""),
     }
