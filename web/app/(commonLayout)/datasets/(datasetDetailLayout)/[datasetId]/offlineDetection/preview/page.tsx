@@ -4,6 +4,7 @@ import type { MaskedImageEntity, MaskedTextEntity } from '@/service/knowledge/do
 import { useQuery } from '@tanstack/react-query'
 import { use, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import Loading from '@/app/components/base/loading'
 import HtmlFileCompare from '@/app/components/datasets/doc-masking/components/html-file-compare'
 import MaskingFileCompare from '@/app/components/datasets/doc-masking/components/masking-file-compare'
 import PdfFileCompare from '@/app/components/datasets/doc-masking/components/pdf-file-compare'
@@ -11,6 +12,7 @@ import TxtFileCompare from '@/app/components/datasets/doc-masking/components/txt
 import XlsxFileCompare from '@/app/components/datasets/doc-masking/components/xlsx-file-compare'
 import { useRouter, useSearchParams } from '@/next/navigation'
 import {
+  fetchDetectionHtmlPreviewText,
   getDetectedFileByPath,
   getDetectionTaskFileEntities,
 } from '@/service/knowledge/detection-tasks'
@@ -83,6 +85,16 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
     enabled: !!filePath,
   })
   const taskFile = fileRes?.task_file ?? null
+
+  // html 预览必须走检测侧 html-preview 接口（与脱敏侧 doc-masking-tasks/html-preview
+  // 同构）：后端用 DetectionTaskFile 的 sensitive_*_entities 注入高亮 span。
+  // 脱敏接口按 DocMaskingTaskFile 主键查 task_file_id，检测行 id 查不到 → 零高亮；
+  // file-manager 原文通道同样不注入实体。因此本地/文档库 html 统一改用该 loader。
+  const htmlLoader = useMemo(
+    () => (getAbortController?: (controller: AbortController) => void) =>
+      fetchDetectionHtmlPreviewText(datasetId, filePath, taskFile?.id ?? null, getAbortController),
+    [datasetId, filePath, taskFile?.id],
+  )
 
   // Load the detected-entity detail for the resolved row.
   const { data: entitiesData, isFetching: entitiesLoading } = useQuery({
@@ -197,6 +209,12 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
     )
   }
   if (extension === 'html' || extension === 'htm') {
+    // HtmlFileCompare 的 taskFileId 是挂载时的 useState 快照，而检测行 id 来自
+    // 异步 by-file 查询——必须等查询落地后再挂载，否则 html-preview 请求拿不到
+    // task_file_id，后端无法注入高亮。未检测过的文件查询同样会返回
+    // {task_file: null} 结束加载态，不影响「未检测也可预览」。
+    if (!fileRes)
+      return <Loading type="area" />
     return (
       <HtmlFileCompare
         datasetId={datasetId}
@@ -206,7 +224,7 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
         entities={entities}
         entitiesLoading={entitiesLoading}
         taskFileId={taskFile?.id}
-        dataLoader={textLoader}
+        dataLoader={htmlLoader}
       />
     )
   }

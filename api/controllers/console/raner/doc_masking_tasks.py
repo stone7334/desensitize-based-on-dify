@@ -1694,6 +1694,7 @@ class DocMaskingHtmlPreviewApi(Resource):
                 tenant_id=html_row.tenant_id,
                 dataset_id=dataset_id_str,
                 html_file_row=html_row,
+                html_text=raw,
             )
             if resource_dir_row is not None:
                 _rewrite_html_refs_to_fm_api(tree, resource_dir_row.name, dataset_id_str, html_row.id)

@@ -38,8 +38,11 @@ competes with the Qwen2-VL/ASR models for GPU memory by default; its device
 follows the global ``ocrdevice`` setting (default CPU, GPU is opt-in). The 画面 branch's own
 knobs live in the 视频模型参数 tab (``videoframedetect`` / ``videoframeinterval``
 / ``videomaxkeyframes`` / ``videoframemaxwidth`` / ``videoframededup`` /
-``videodedupthreshold`` / ``videodedupalgorithm`` / ``videodeduppixdiff``) and
-are read per call via the
+``videodedupthreshold`` / ``videodedupalgorithm`` / ``videodeduppixdiff``); the
+OCR-text batching policy for frame detection uses its own rows in the same tab
+(``ocrbatch`` / ``ocrmaxchars`` / ``ocrparasplit``, see
+:func:`internal.masking_common.load_ocr_batch_split` and friends) so it never
+follows the Word/PDF 分段策略 values. All knobs are read per call via the
 loaders below — same code_dictionary pattern as the audio masker.
 
 Bounds of 方案A (must be stated to the user on delivery):
@@ -65,7 +68,9 @@ from internal.audio_mask.masker import mask_audio_file
 from internal.masking_common import (
     MaskingDetectionError,
     MaskingInterruptedError,
-    load_batch_max_chars,
+    load_ocr_batch_max_chars,
+    load_ocr_batch_split,
+    load_ocr_para_split,
     split_text_by_chars,
 )
 
@@ -225,7 +230,7 @@ _VIDEO_AUDIO_STAGE_NAMES: dict[str, str] = {
 
 # ---------------------------------------------------------------------------
 # Settings loaders (code_dictionary, read per call — same pattern as the
-# audio masker's load_audio_* helpers and masking_common.load_batch_max_chars)
+# audio masker's load_audio_* helpers and masking_common.load_ocr_batch_max_chars)
 # ---------------------------------------------------------------------------
 
 
@@ -566,13 +571,18 @@ def _mask_video_frames(
     stable_pictures: list[tuple[int, int, int, str]],
     stage_cb: Callable[[str, int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
+    face_mask_enabled: bool = False,
 ) -> None:
-    """逐帧解码 + 按实体框涂黑 + 重编码，产物写 ``output_path``。
+    """逐帧解码 + 按实体框涂黑 + 人脸马赛克 + 重编码，产物写 ``output_path``。
 
     这是画面涂抹的核心函数——检测阶段算出的敏感片段在这里被映射到每帧像素
-    坐标，画成黑块，然后整条视频用 libx264 重编码。涂抹范围优先取实体自己的
-    逐字框 ``image_char_bboxes``（只覆盖命中文字），逐字框缺失时才退回整行
-    OCR 框 ``image_bbox``，避免把同一行的无关标签一起涂黑。
+    坐标，画成黑块；如果 ``face_mask_enabled`` 也开启，则对同一帧再追加
+    MediaPipe BlazeFace 人脸检测 + 马赛克。整条视频最终用 libx264 重编码。
+
+    涂抹范围优先取实体自己的逐字框 ``image_char_bboxes``（只覆盖命中文字），
+    逐字框缺失时才退回整行 OCR 框 ``image_bbox``，避免把同一行的无关标签
+    一起涂黑。人脸检测沿用 ``face_mask.detector`` 与 ``face_mask.processor``
+    的 BlazeFace + 像素化链路，与 docx/pdf 里图片的人脸马赛克完全一致。
 
     参数：
         source_path: 原始视频（任意 ffmpeg 支持容器）
@@ -741,12 +751,16 @@ def _mask_video_frames(
                             active_rects.append(rect)
                     break
 
-            # 转成 numpy 数组，画黑块。
-            # np.frombuffer 返回的是只读视图（底层 bytes 不可写），需要涂抹时
-            # 先复制一份可写数组；无命中的帧直接透传，省掉每帧一次内存拷贝。
+            # 转成 numpy 数组，画黑块 + 人脸马赛克。
+            # np.frombuffer 返回的是只读视图（底层 bytes 不可写），只要命中
+            # 任何一种涂抹（敏感文字 OR 人脸），都得先复制一份可写数组；
+            # 完全不需要动的帧直接透传，省掉每帧一次内存拷贝。
             frame = np.frombuffer(chunk, dtype=np.uint8).reshape((height, width, 3))
-            if active_rects:
+            needs_write = bool(active_rects) or face_mask_enabled
+            if needs_write:
                 frame = frame.copy()
+
+            # 1) 敏感文字矩形涂黑（单位：千分比，转像素）
             for nx0, ny0, nx1, ny1 in active_rects:
                 x0 = max(0, int(round(nx0 / 1000.0 * width)) - pad)
                 y0 = max(0, int(round(ny0 / 1000.0 * height)) - pad)
@@ -754,6 +768,33 @@ def _mask_video_frames(
                 y1 = min(height, int(round(ny1 / 1000.0 * height)) + pad + 1)
                 if x1 > x0 and y1 > y0:
                     frame[y0:y1, x0:x1] = 0  # 全 0 = 纯黑
+
+            # 2) 人脸马赛克（MediaPipe BlazeFace）
+            # 视频帧走 **分块检测** (tiled=True)：帧幅通常 1280x720 / 1920x1080，
+            # 真人脸在整图里占比很小，BlazeFace 用默认 0.3 阈值会把文字块当作
+            # 低置信度虚警（实测扫描身份证虚警 ≤0.52、真人脸 ≥0.89）。分块后每块
+            # 尺寸 640px 以内，人脸相对占比被放大，叠加更高的 tiled 阈值 0.6，
+            # 能干净地把虚警压到 floor 之下（detector.py 注释有完整说明）。
+            if face_mask_enabled:
+                try:
+                    from PIL import Image as _PILImage
+
+                    from internal.face_mask.processor import process_pil_image_inplace
+
+                    pil_frame = _PILImage.fromarray(frame, "RGB")
+                    if process_pil_image_inplace(pil_frame, tiled=True):
+                        # process_pil_image_inplace 就地修改了 PIL 对象；
+                        # 转回 numpy 供 encode pipe 消费。
+                        frame = np.array(pil_frame)
+                except Exception:
+                    # 人脸环节任何失败都不能中断视频重编码；降级到只
+                    # 有黑块（或完全无涂抹），由 warning 日志可追溯。
+                    logger.warning(
+                        "face mask skipped at frame %d (pts_ms=%d)",
+                        processed,
+                        pts_ms,
+                        exc_info=True,
+                    )
 
             encode_proc.stdin.write(frame.tobytes())
 
@@ -1148,13 +1189,15 @@ def _detect_frames_batch(
     stage_cb: Callable[[str, int, int], None] | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
 ) -> tuple[list[dict], list[dict]]:
-    """画面文字批量检测（OCR 全帧 → 拼接 → 按 batch_max_chars 分批 → MemPrivacy）。
+    """画面文字批量检测（OCR 全帧 → 按「Word PDF 等分段策略」分批 → MemPrivacy）。
 
-    为避免对每个稳定画面各调用一次大模型（N 次推理），先把所有帧的 OCR
-    文字拼接成一段全局文本，再按 ``batch_max_chars`` 切成 M 批，每批只
-    调用一次 MemPrivacy——对 60 帧、约 1.2 万字的 1 分钟视频，调用次数
-    从 60 降到约 3 次。检出的实体通过子串匹配回填到所在帧和行，附上
-    ``frame_start_ms`` / ``image_bbox`` 供前端定位。
+    分批读取该设置页的全部三个参数（契约与 txt/docx/html 一致）：每个
+    OCR 行视为一个「段落」——``段内切分送检`` 开启时，超过
+    ``batch_max_chars`` 的单行在句号/换行等软边界切成多片分别送检；
+    ``多个段落合并送检`` 开启时行切片按 ≤``batch_max_chars`` 贪心合并
+    成批（默认行为，60 帧、约 1.2 万字的 1 分钟视频调用次数从 60 降到
+    约 3 次），关闭时每片单独一次调用。检出的实体通过子串匹配回填到
+    所在帧和行，附上 ``frame_start_ms`` / ``image_bbox`` 供前端定位。
 
     返回 ``(entities, ocr_segments)``：``ocr_segments`` 是每个稳定画面的
     完整 OCR 文本 ``[{index, start_ms, end_ms, text}]``（不区分是否命中
@@ -1221,23 +1264,52 @@ def _detect_frames_batch(
     if not rows:
         return [], ocr_segments
 
-    # ---- 阶段 v_detect：拼接全文 → 分批 → MemPrivacy ---------------------
-    global_text = "\n".join(line.text for _, _, _, line in rows)
-    batch_chars = load_batch_max_chars()
-    batches = split_text_by_chars(global_text, batch_chars)
-    batch_total = len(batches)
+    # ---- 阶段 v_detect：按 OCR 分段策略分批 → MemPrivacy ------------------
+    # 与 txt/docx/html 同一契约：OCR 行 = 段落；para_split 决定超限行是否在
+    # 软边界切片，batch_split 决定切片是合并成批还是逐片送检。三个开关读
+    # 「视频模型参数」tab 的 OCR 专用键（ocrbatch / ocrmaxchars /
+    # ocrparasplit），不跟随 Word/PDF 分段策略。
+    batch_split = load_ocr_batch_split()
+    batch_max_chars = load_ocr_batch_max_chars()
+    para_split = load_ocr_para_split()
+
+    units: list[list[str]] = []
+    batch: list[str] = []
+    batch_chars = 0
+    for _, _, _, line in rows:
+        text = line.text
+        spans = split_text_by_chars(text, batch_max_chars) if para_split else [(0, len(text))]
+        for span_start, span_end in spans:
+            slice_text = text[span_start:span_end]
+            if not batch_split:
+                # 每片单独一次调用；普通行（未超限）即一片一调用。
+                units.append([slice_text])
+                continue
+            # 严格大于，分隔符在批内已有内容时计入——与 txt/docx 的合并
+            # 口径一致。
+            sep_len = len("\n") if batch else 0
+            if batch and batch_chars + sep_len + len(slice_text) > batch_max_chars:
+                units.append(batch)
+                batch = []
+                batch_chars = 0
+                sep_len = 0
+            batch.append(slice_text)
+            batch_chars += sep_len + len(slice_text)
+    if batch:
+        units.append(batch)
+
+    batch_total = len(units)
     if stage_cb is not None:
         stage_cb("v_detect", 0, batch_total)
 
     scope_ctx = load_memprivacy_scope_context()
     batch_entities: list[dict] = []
-    for batch_idx, (batch_start, batch_end) in enumerate(batches, start=1):
+    for batch_idx, unit in enumerate(units, start=1):
         if should_stop_cb is not None and should_stop_cb():
             raise MaskingInterruptedError("Task interrupted during 画面文字 detection")
-        # split_text_by_chars 返回 [start, end) 字符区间，与 pdf_mask 一致地
-        # 先切片成真实文本再送检；return_metadata=True 使两种检测模式都返回
-        # (entities, metadata) 元组，匹配下方的解包。
-        batch_text = global_text[batch_start:batch_end]
+        # return_metadata=True 使两种检测模式都返回 (entities, metadata)
+        # 元组，匹配下方的解包。
+        batch_text = "\n".join(unit)
         ents, _ = get_all_sensitive_info(
             batch_text, mode=mode, tenant_id=tenant_id, return_metadata=True, scope_ctx=scope_ctx
         )
@@ -1387,6 +1459,7 @@ class VideoMaskedOutput:
     _frame_entities: list[dict]
     _stable_pictures: list[tuple[int, int, int, str]]
     _frame_mask_enabled: bool
+    _face_mask_enabled: bool
 
     def __init__(
         self,
@@ -1397,6 +1470,7 @@ class VideoMaskedOutput:
         frame_entities: list[dict] | None = None,
         stable_pictures: list[tuple[int, int, int, str]] | None = None,
         frame_mask_enabled: bool = False,
+        face_mask_enabled: bool = False,
         stage_cb: Callable[[str, int, int], None] | None = None,
         should_stop_cb: Callable[[], bool] | None = None,
     ) -> None:
@@ -1410,6 +1484,7 @@ class VideoMaskedOutput:
         self._frame_entities = frame_entities or []
         self._stable_pictures = stable_pictures or []
         self._frame_mask_enabled = frame_mask_enabled
+        self._face_mask_enabled = face_mask_enabled
 
     @property
     def source_ext(self) -> str:
@@ -1441,20 +1516,23 @@ class VideoMaskedOutput:
         try:
             ffmpeg = _require_ffmpeg()
 
-            # 判断是否走涂抹路径：开关开 且 至少有一条能算出涂抹矩形的实体
-            # （逐字框优先，整行框兜底，与 _mask_video_frames 的取框逻辑一致）。
+            # 判断是否走重编码路径：
+            #   - 敏感文字涂抹开启 且 至少有一个能算出涂抹矩形的实体；OR
+            #   - 人脸马赛克开启（每帧 MediaPipe 检测，即使没命中文字也要跑重编码）。
+            # 两者都不满足时保持 -c:v copy 秒级无损路径。
             has_usable_bbox = any(_entity_paint_rect(ent) is not None for ent in self._frame_entities)
-            mask_video = self._frame_mask_enabled and has_usable_bbox
+            mask_video = (self._frame_mask_enabled and has_usable_bbox) or self._face_mask_enabled
             logger.info(
-                "Video save path for %s: frame_mask_enabled=%s, has_bbox=%s → %s",
+                "Video save path for %s: frame_mask_enabled=%s, has_bbox=%s, face_mask_enabled=%s → %s",
                 self._source_path,
                 self._frame_mask_enabled,
                 has_usable_bbox,
+                self._face_mask_enabled,
                 "paint+encode" if mask_video else "copy",
             )
 
             if mask_video:
-                # 路径 1：逐帧涂黑 + 重编码 → 临时纯视频流。
+                # 路径 1：逐帧涂黑 + 人脸马赛克 + 重编码 → 临时纯视频流。
                 # _mask_video_frames 内部发 v_paint 的帧级进度。
                 painted_video = os.path.join(self._tmp_dir, "painted_video.mp4")
                 _mask_video_frames(
@@ -1465,6 +1543,7 @@ class VideoMaskedOutput:
                     self._stable_pictures,
                     stage_cb=self._stage_cb,
                     should_stop_cb=self._should_stop_cb,
+                    face_mask_enabled=self._face_mask_enabled,
                 )
                 # 混流：重编码视频 + 静音 wav（如果有的话）。
                 # v_remux 是容器重封装，原子操作只发 0→1。
@@ -1699,9 +1778,18 @@ def mask_video_file(
         )
 
         frame_mask_enabled = load_video_frame_mask_enabled()
+        # 视频人脸马赛克：与 docx/pdf 共用 imgfacemask 开关，由 face_mask.processor 读取。
+        try:
+            from internal.face_mask.processor import is_face_mask_enabled
+
+            face_mask_enabled = is_face_mask_enabled()
+        except Exception:
+            logger.exception("failed to read imgfacemask for video, defaulting to off")
+            face_mask_enabled = False
         logger.info(
-            "Video frame masking enabled: %s, entities to paint: %d",
+            "Video frame masking enabled: %s, face masking enabled: %s, entities to paint: %d",
             frame_mask_enabled,
+            face_mask_enabled,
             len(frame_entities),
         )
         stats = {
@@ -1724,6 +1812,7 @@ def mask_video_file(
             frame_entities=frame_entities,
             stable_pictures=frames,
             frame_mask_enabled=frame_mask_enabled,
+            face_mask_enabled=face_mask_enabled,
             stage_cb=stage_cb,
             should_stop_cb=should_stop_cb,
         ), stats

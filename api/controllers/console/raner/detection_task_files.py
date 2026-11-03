@@ -13,6 +13,11 @@ the URL dataset by default; members whose custom role checked the
 ``cross_dataset_view`` pseudo-menu may resolve rows recorded under ANY
 dataset of the same tenant (the same folder is browsable from several
 datasets).
+
+HTML files additionally get an ``html-preview`` endpoint mirroring the
+masking-side ``DocMaskingHtmlPreviewApi``: it rewrites sibling ``.files``
+resource references and injects ``data-html-uid`` highlight spans sourced
+from the detection row's ``sensitive_*_entities`` columns.
 """
 
 import logging
@@ -33,6 +38,8 @@ from .doc_masking_tasks import (
     _can_view_across_datasets,
     _check_dataset_permission,
     _entity_list,
+    _parse_library_file_ref,
+    _rewrite_html_refs_to_api,
     _validate_local_file_path,
 )
 from .ner import LOCAL_FILE_ALLOWED_EXTENSIONS
@@ -335,3 +342,137 @@ class DetectionTaskFileHistoryApi(Resource):
             "total": len(items),
             "items": items,
         }, 200
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/detection-task-files/html-preview")
+class DetectionTaskHtmlPreviewApi(Resource):
+    """Serve an original HTML file for the 文档敏感信息检测（批次） preview window.
+
+    Mirrors the masking-side ``DocMaskingHtmlPreviewApi`` (the correct
+    standard) but sources the highlight entities from the offline detection
+    task-file row (``sensitive_text_entities`` / ``sensitive_image_entities``)
+    instead of the doc-masking columns — the masking endpoint keys
+    ``task_file_id`` off ``DocMaskingTaskFile``, so a detection row id would
+    resolve to nothing there and the preview would render with zero
+    highlights.  The detection pipeline produces no masked copy, so only the
+    original panel exists and the highlight panel is fixed to ``"original"``;
+    resource references are rewritten exactly like the masking endpoint
+    (local ``<stem>.files`` dir → the shared read-only
+    ``doc-masking-tasks/html-resource`` endpoint, 文档库 → the file-manager
+    ``html-resource`` endpoint).
+    """
+
+    @console_ns.doc(description="Serve an HTML file with offline-detection entity highlights injected")
+    @console_ns.doc(params={
+        "dataset_id": "Dataset ID",
+        "path": "Local absolute path or filemanager://<file_id>/<name> identifier",
+        "task_file_id": "Optional: offline detection task file id whose entities to highlight",
+    })
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self, dataset_id: UUID):
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+        _check_dataset_permission(dataset_id_str, current_user)
+
+        raw_path = request.args.get("path") or ""
+        task_file_id = request.args.get("task_file_id")
+
+        import io
+        import pathlib
+
+        from flask import send_file
+        from lxml import html as lxml_html
+        from werkzeug.exceptions import Forbidden, NotFound
+
+        from extensions.ext_storage import storage as _storage
+        from internal.html_mask.masker import highlight_html_entities, tag_html_image_entities
+        from services.file_manager_service import FileManagerService
+
+        from .file_manager import _find_html_resource_dir_row
+        from .file_manager import _rewrite_html_refs_to_api as _rewrite_html_refs_to_fm_api
+
+        # Two sources (no masked-storage-key source — the detection pipeline
+        # never produces masked copies):
+        # * ``filemanager://<id>/<name>`` — 文档库，内容在 storage，同名
+        #   ``.files`` 子目录是 UserUploadFolder 行。
+        # * 本地绝对路径 — 浏览目录链路，磁盘实现与脱敏侧一致。
+        html_row = None
+        normalized = ""
+        if raw_path.startswith(LIBRARY_FILE_PREFIX):
+            file_id = _parse_library_file_ref(raw_path)
+            if not file_id:
+                return {"error": "Invalid filemanager:// identifier"}, 400
+            html_row = FileManagerService.get_file(
+                tenant_id=current_tenant_id,
+                dataset_id=dataset_id_str,
+                owner_id=current_user.id,
+                file_id=file_id,
+            )
+            if html_row is None:
+                raise NotFound("File not found")
+            ext = (html_row.ext or "").lower().lstrip(".")
+            if ext not in ("html", "htm"):
+                raise Forbidden(f"Unsupported file extension .{ext}")
+            try:
+                raw = _storage.load_once(html_row.storage_key)
+            except Exception:
+                raise NotFound("File content missing from storage")
+            file_name = html_row.original_name
+        else:
+            normalized = _validate_local_file_path(raw_path, {"html", "htm"})
+            file_name = os.path.basename(normalized)
+            raw = pathlib.Path(normalized).read_bytes()
+
+        parser = lxml_html.HTMLParser(encoding=None)
+        tree = lxml_html.fromstring(raw, parser=parser)
+
+        if html_row is not None:
+            # 文档库来源：``.files/xxx`` 引用改写到 file-manager 的
+            # html-resource 接口（UUID 寻址，folder 树找 sibling ``.files``）。
+            resource_dir_row = _find_html_resource_dir_row(
+                tenant_id=html_row.tenant_id,
+                dataset_id=dataset_id_str,
+                html_file_row=html_row,
+                html_text=raw,
+            )
+            if resource_dir_row is not None:
+                _rewrite_html_refs_to_fm_api(tree, resource_dir_row.name, dataset_id_str, html_row.id)
+        else:
+            stem = os.path.splitext(file_name)[0]
+            for suffix in (".files", "_files"):
+                candidate_name = f"{stem}{suffix}"
+                candidate_dir = os.path.join(os.path.dirname(normalized), candidate_name)
+                if os.path.isdir(candidate_dir):
+                    _rewrite_html_refs_to_api(tree, candidate_name, dataset_id_str, normalized)
+                    break
+
+        if task_file_id:
+            conditions = [
+                DetectionTaskFile.id == task_file_id,
+                DetectionTaskFile.tenant_id == current_tenant_id,
+                DetectionTask.kind == TaskKind.OFFLINE_BATCH,
+            ]
+            # Same scoping as the entities endpoint above.
+            if not _can_view_across_datasets(current_user, current_tenant_id):
+                conditions.append(DetectionTaskFile.dataset_id == dataset_id_str)
+            row = db.session.scalar(
+                select(DetectionTaskFile)
+                .join(DetectionTask, DetectionTask.id == DetectionTaskFile.task_id)
+                .where(*conditions)
+                .limit(1)
+            )
+            if row is not None:
+                text_entities = _entity_list(row.sensitive_text_entities)
+                highlight_html_entities(tree, text_entities, panel="original")
+                image_entities = _entity_list(row.sensitive_image_entities)
+                tag_html_image_entities(tree, image_entities, panel="original")
+
+        out_bytes = lxml_html.tostring(tree, encoding="utf-8", method="html")
+        return send_file(
+            io.BytesIO(out_bytes),
+            mimetype="text/html; charset=utf-8",
+            as_attachment=False,
+            download_name=file_name,
+        )

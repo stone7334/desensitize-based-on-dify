@@ -251,9 +251,10 @@ const TaskRate: FC<{
   instantRate: number | null
   t: TFunction
 }> = ({ taskDetail, instantRate, t }) => {
-  // Masking tasks never collect token/latency metrics — leave the rate blank.
-  // 文档禁传检测（kind=3）同样无 token/延迟计量，速率列留空。
-  if (Number(taskDetail.kind) === TASK_KIND_MASKING || Number(taskDetail.kind) === TASK_KIND_OFFLINE_BATCH)
+  // Masking tasks render their own rate via the list cards; the detail strip
+  // keeps their historical blank. 文档禁传检测（kind=3）已采集 token/延迟，
+  // 与检测任务同口径展示速率。
+  if (Number(taskDetail.kind) === TASK_KIND_MASKING)
     return null
   const isRaneR = String(taskDetail.mode) === '1'
   if (isRaneR) {
@@ -341,12 +342,10 @@ const getTaskElapsedSec = (task: DetectionTask): number | null => {
   return null
 }
 
-// 生成速率口径与行视图保持一致：脱敏/禁传检测不采集 token 与延迟，留 "-"；
+// 生成速率口径与行视图保持一致：脱敏与文档禁传检测均采集 token 与延迟；
 // RaNER 无模型调用显示 N/A；运行中显示进行中；其余按 token/延迟回退。
 const getTaskRateText = (task: DetectionTask, t: TFunction): string => {
   const isRaner = String(task.mode) === '1'
-  if (task.kind === TASK_KIND_OFFLINE_BATCH)
-    return '-'
   if (task.kind !== TASK_KIND_MASKING && isRaner)
     return t('detectionTasks.rate.na.raner', { ns: 'dataset' })
   if (task.kind !== TASK_KIND_MASKING && task.status === 'running')
@@ -1194,13 +1193,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
         ? Math.max(0, Math.round((Date.now() - startedAt.getTime()) / 1000))
         : null
     // 文件级速度：完成时 = total_tokens / max(elapsed,1)；RaNER 模式 = N/A；进行中 = 进行中；否则 -
-    // 脱敏与检测同口径（masker 里已按文件累计 token/延迟）；文档禁传检测（kind=3）不采集
+    // 脱敏与检测同口径（masker 里已按文件累计 token/延迟）
     let fileRateText: string = '—'
     const fIsRaner = String(taskDetail?.mode) === '1'
-    if (taskDetail?.kind === TASK_KIND_OFFLINE_BATCH) {
-      fileRateText = '—'
-    }
-    else if (fIsRaner) {
+    if (fIsRaner) {
       fileRateText = t('detectionTasks.rate.na.raner', { ns: 'dataset' })
     }
     else if (file.total_tokens && file.total_tokens > 0 && startedAt && completedAt) {
@@ -1462,7 +1458,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                             ? dayjs(task.started_at).format('MM/DD HH:mm')
                             : task.status === 'pending'
                               ? t('detectionTasks.card.waiting', { ns: 'dataset' })
-                              : t('detectionTasks.card.notStarted', { ns: 'dataset' })
+                              : dayjs(task.processing_started_at || task.created_at).format('MM/DD HH:mm')
                           const endTimeText = task.completed_at
                             ? dayjs(task.completed_at).format('MM/DD HH:mm')
                             : '—'
@@ -1651,13 +1647,10 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                 ? Math.max(0, Math.round((Date.now() - startedAt.getTime()) / 1000))
                                 : null
                             // 左栏任务列表：生成速率列（completion_tokens / sum per-call latency)
-                            // 文档禁传检测（kind=3）与脱敏一样不采集 token/延迟，速率列留 "-"
+                            // 文档禁传检测与脱敏同口径，均采集 token/延迟
                             let taskRateText: string = '-'
                             const isRaner = String(task.mode) === '1'
-                            if (task.kind === TASK_KIND_OFFLINE_BATCH) {
-                              taskRateText = '-'
-                            }
-                            else if (task.kind !== TASK_KIND_MASKING && isRaner) {
+                            if (task.kind !== TASK_KIND_MASKING && isRaner) {
                               taskRateText = t('detectionTasks.rate.na.raner', { ns: 'dataset' })
                             }
                             else if (task.kind !== TASK_KIND_MASKING && task.status === 'running') {

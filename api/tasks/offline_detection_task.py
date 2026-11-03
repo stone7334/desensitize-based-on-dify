@@ -46,6 +46,7 @@ disk.
 import logging
 import os
 import pathlib
+import tempfile
 from contextlib import contextmanager
 
 from celery import shared_task
@@ -65,23 +66,54 @@ logger = logging.getLogger(__name__)
 # 本地路径，因此检测前先物化到临时文件、检测结束立即清理。
 LIBRARY_FILE_PREFIX = "filemanager://"
 
+_HTML_EXTS = ("html", "htm")
+# 与 internal.html_mask.masker 内图片资源检测支持的扩展名保持一致（含 gif）。
+_HTML_IMAGE_EXTS = frozenset({"jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff", "gif"})
+
+
+def _sum_detection_usage(entries: list[dict]) -> tuple[int, int | None, float | None]:
+    """Sum the per-call metadata collected while detecting one file.
+
+    Mirrors ``tasks/doc_masking_task.py``: ``total_tokens`` is prompt +
+    completion, ``completion_tokens`` and ``llm_latency`` feed the
+    生成速率 column (completion / latency). The latter two stay ``None``
+    when no call reported them (RaNER mode or a file that failed before
+    its first LLM call), rendered as "-" like the other pipelines.
+    """
+    total_tokens = 0
+    completion_tokens = 0
+    llm_latency = 0.0
+    for entry in entries:
+        total_tokens += int(entry.get("total_tokens", 0) or 0)
+        completion_tokens += int(entry.get("completion_tokens", 0) or 0)
+        llm_latency += float(entry.get("latency", 0) or 0)
+    return total_tokens, (completion_tokens or None), (llm_latency or None)
+
 
 @contextmanager
 def _resolve_mask_input_path(task_file: DetectionTaskFile, *, owner_id: str):
-    """Yield ``(_raw_bytes, file_ext, file_name)`` — 与 doc_masking_task
-    的 ``_resolve_mask_io_paths`` 完全相同的内存加载模式，零磁盘 I/O。
+    """Yield ``(source, file_ext, file_name)`` for the masker.
 
-    本地绝对路径用 ``Path.read_bytes`` 加载；文档库标识按 ``storage_key``
-    用 ``storage.load_once`` 加载。bytes + 显式 file_ext 传给 masker，
-    避免靠 masker 内部 ``os.path.splitext`` 推断扩展名在边界情况
-    （无扩展名、扩展名大小写）下产生差异，同时与脱敏任务的调用路径
-    完全对齐，确保同一套检测引擎参数一致。
+    非 html 文件与 doc_masking_task 的 ``_resolve_mask_io_paths`` 完全相同：
+    本地绝对路径 ``Path.read_bytes`` / 文档库 ``storage.load_once`` 读出
+    bytes，内存直传，零磁盘 I/O。
+
+    html 例外：``mask_html_file`` 只有在 ``file_path`` 是**磁盘路径**时才会
+    定位同名 ``<stem>.files`` / ``<stem>_files`` 资源目录，并对目录里的图片
+    跑图片检测；传 bytes 时整个资源目录步骤被跳过，html 内嵌图片会零检测。
+    因此：
+    * 本地路径 → 直接把原始路径交给 masker（磁盘布局天然存在）；
+    * 文档库 → 把 HTML 及其资源目录里的图片物化到临时目录后传路径（见
+      ``_materialize_library_html``）。
     """
     file_path = task_file.file_path
     file_name = task_file.file_name
     file_ext = os.path.splitext(file_name)[1].lower().lstrip(".")
 
     if not file_path.startswith(LIBRARY_FILE_PREFIX):
+        if file_ext in _HTML_EXTS:
+            yield str(pathlib.Path(file_path)), file_ext, file_name
+            return
         yield pathlib.Path(file_path).read_bytes(), file_ext, file_name
         return
 
@@ -105,17 +137,128 @@ def _resolve_mask_input_path(task_file: DetectionTaskFile, *, owner_id: str):
             f"Failed to read storage object {row.storage_key}: {exc}"
         ) from exc
 
+    if file_ext in _HTML_EXTS:
+        with _materialize_library_html(row, raw_bytes, file_name) as html_path:
+            yield html_path, file_ext, file_name
+        return
+
     yield raw_bytes, file_ext, file_name
+
+
+def _find_library_html_resource_folder(html_row):
+    """Find the sibling ``<stem>.files`` / ``<stem>_files`` folder of a 文档库 HTML row.
+
+    Mirrors ``controllers.console.raner.file_manager._find_html_resource_dir_row``
+    (``.files`` wins when both exist). No ``owner_id`` filter: resources under
+    the same folder may have been uploaded by collaborators, and the caller
+    already holds the HTML row's UUID.
+    """
+    from models.user_upload import UserUploadFolder
+
+    stem = os.path.splitext(html_row.original_name)[0]
+    for suffix in (".files", "_files"):
+        row = db.session.scalar(
+            select(UserUploadFolder).where(
+                UserUploadFolder.tenant_id == html_row.tenant_id,
+                UserUploadFolder.dataset_id == html_row.dataset_id,
+                UserUploadFolder.parent_id == html_row.folder_id,
+                UserUploadFolder.name == f"{stem}{suffix}",
+            )
+        )
+        if row is not None:
+            return row
+    return None
+
+
+def _iter_library_folder_images(resource_dir_row):
+    """Yield ``(rel_path, storage_key)`` for every image under a 文档库 resource folder.
+
+    BFS down ``UserUploadFolder`` (same walk as
+    ``file_manager._load_html_resource_payload``), so multi-level Chrome
+    layouts such as ``.files/img/a.png`` keep their in-folder relative path —
+    that path is what the HTML ``src`` refers to and what ``mask_html_file``
+    resolves. Non-image assets are skipped: detection never calls ``save()``,
+    so only images are actually read.
+    """
+    from models.user_upload import UserUploadFile, UserUploadFolder
+
+    pending: list[tuple[str, str]] = [(resource_dir_row.id, "")]
+    visited: set[str] = set()
+    while pending:
+        folder_id, prefix = pending.pop()
+        if folder_id in visited:
+            continue
+        visited.add(folder_id)
+        for child in db.session.scalars(
+            select(UserUploadFolder).where(UserUploadFolder.parent_id == folder_id)
+        ):
+            pending.append((child.id, f"{prefix}{child.name}/"))
+        for file_row in db.session.scalars(
+            select(UserUploadFile).where(
+                UserUploadFile.folder_id == folder_id,
+                UserUploadFile.tenant_id == resource_dir_row.tenant_id,
+                UserUploadFile.dataset_id == resource_dir_row.dataset_id,
+            )
+        ):
+            ext = (file_row.ext or os.path.splitext(file_row.original_name)[1]).lower().lstrip(".")
+            if ext in _HTML_IMAGE_EXTS:
+                yield f"{prefix}{file_row.original_name}", file_row.storage_key
+
+
+@contextmanager
+def _materialize_library_html(html_row, raw_bytes: bytes, file_name: str):
+    """Write the 文档库 HTML + its resource-folder images to a temp dir.
+
+    The masker needs an on-disk layout to detect html-embedded images
+    (``mask_html_file`` skips the resource-dir step entirely for bytes
+    input). The folder keeps the real resource-folder name so relative
+    ``src`` refs resolve; the temp dir is removed when the file finishes.
+    """
+    from extensions.ext_storage import storage
+
+    with tempfile.TemporaryDirectory(prefix="dify_html_detect_") as tmp_dir:
+        html_path = os.path.join(tmp_dir, file_name)
+        pathlib.Path(html_path).write_bytes(raw_bytes)
+
+        resource_dir_row = _find_library_html_resource_folder(html_row)
+        if resource_dir_row is not None:
+            for rel, storage_key in _iter_library_folder_images(resource_dir_row):
+                target = os.path.join(tmp_dir, resource_dir_row.name, rel)
+                try:
+                    pathlib.Path(target).parent.mkdir(parents=True, exist_ok=True)
+                    pathlib.Path(target).write_bytes(storage.load_once(storage_key))
+                except Exception:
+                    # A missing/broken resource must not fail the whole file;
+                    # the masker treats an unreadable image as a detection
+                    # failure only for that image.
+                    logger.warning(
+                        "Failed to materialize html resource %s for %s", rel, file_name,
+                        exc_info=True,
+                    )
+
+        yield html_path
 
 
 def _mark_task_failed_globally(task_id: str, exc: Exception) -> None:
     """Last-resort failure marker so the UI never sticks on RUNNING."""
     logger.exception("Offline detection task %s failed globally: %s", task_id, exc)
     try:
+        # Derive started_at from the files (first file's actual start) so a
+        # task that failed after queueing doesn't report the queue time as
+        # its start (mirrors tasks/doc_masking_task.py).
+        earliest_started = db.session.scalar(
+            select(func.min(DetectionTaskFile.started_at)).where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.started_at.isnot(None),
+            )
+        )
+        fail_update: dict = {"status": TaskStatus.FAILED, "completed_at": beijing_now()}
+        if earliest_started is not None:
+            fail_update["started_at"] = earliest_started
         db.session.execute(
             DetectionTask.__table__.update()
             .where(DetectionTask.id == task_id, DetectionTask.status == TaskStatus.RUNNING)
-            .values(status=TaskStatus.FAILED, completed_at=beijing_now())
+            .values(**fail_update)
         )
         db.session.execute(
             DetectionTaskFile.__table__.update()
@@ -348,6 +491,7 @@ def _run_offline_detection_task_impl(self, task_id: str):
     from internal.image_mask.masker import mask_image_file
     from internal.pdf_mask.masker import mask_pdf_file
     from internal.pptx_mask.masker import mask_pptx_file
+    from internal.raner_local.raner_infer import collect_detection_usage
     from internal.txt_mask.masker import mask_txt_file
     from internal.xlsx_mask.masker import mask_xlsx_file
 
@@ -469,24 +613,32 @@ def _run_offline_detection_task_impl(self, task_id: str):
         try:
             mask_file = _masker_for(task_file.file_name)
             # Detection-only: the returned masked object is discarded and
-            # never saved. 统一读 bytes 进内存（零磁盘 I/O），显式传 file_ext
-            # 给 masker——完全对齐 doc_masking_task 的调用参数，确保同一套
-            # docx_mask / pptx_mask / pdf_mask 内部图片检测/实体收集路径与
-            # 脱敏任务行为一致。
-            with _resolve_mask_input_path(task_file, owner_id=task_owner_id or "") as (
-                _raw_bytes,
-                file_ext,
-                _file_name,
-            ):
-                _masked_obj, stats = mask_file(
-                    file_path=_raw_bytes,
-                    tenant_id=tenant_id,
-                    mode=mode,
-                    scope_ctx=scope_ctx,
-                    progress_cb=report_detection_progress,
-                    should_stop_cb=should_stop,
-                    file_ext=file_ext,
-                )
+            # never saved. 非 html 统一读 bytes 进内存（零磁盘 I/O），显式传
+            # file_ext 给 masker——完全对齐 doc_masking_task 的调用参数，确保
+            # 同一套 docx_mask / pptx_mask / pdf_mask 内部图片检测/实体收集
+            # 路径与脱敏任务行为一致。html 例外：传磁盘路径，否则 masker
+            # 会跳过 `<stem>.files` 资源目录，内嵌图片零检测（见
+            # _resolve_mask_input_path）。
+            # collect_detection_usage 收集每次模型调用的 tokens / latency，
+            # 与脱敏任务同口径写入文件行（Tokens、速率、生成速率三列）。
+            with collect_detection_usage() as detection_usage:
+                with _resolve_mask_input_path(task_file, owner_id=task_owner_id or "") as (
+                    source,
+                    file_ext,
+                    _file_name,
+                ):
+                    _masked_obj, stats = mask_file(
+                        file_path=source,
+                        tenant_id=tenant_id,
+                        mode=mode,
+                        scope_ctx=scope_ctx,
+                        progress_cb=report_detection_progress,
+                        should_stop_cb=should_stop,
+                        file_ext=file_ext,
+                    )
+            file_total_tokens, file_completion_tokens, file_llm_latency = _sum_detection_usage(
+                detection_usage
+            )
             db.session.execute(
                 DetectionTaskFile.__table__.update()
                 .where(DetectionTaskFile.id == task_file.id)
@@ -498,6 +650,9 @@ def _run_offline_detection_task_impl(self, task_id: str):
                     # ``masked_text_entities*`` columns).
                     sensitive_text_entities=stats["text_entities"] or None,
                     sensitive_image_entities=stats["image_entities"] or None,
+                    total_tokens=file_total_tokens,
+                    completion_tokens=file_completion_tokens,
+                    llm_latency=file_llm_latency,
                     error_message=None,
                     detected_at=beijing_now(),
                     completed_at=beijing_now(),
@@ -512,12 +667,21 @@ def _run_offline_detection_task_impl(self, task_id: str):
             # (its message explains the stop) and set the task INTERRUPTED,
             # then bail out of the while loop.
             logger.info("Offline detection task %s interrupted mid-file %s", task_id, task_file.file_name)
+            # Persist the usage consumed before the stop request (mirrors
+            # doc_masking_task): the collector keeps every completed call's
+            # metadata even though the masker aborted.
+            interrupted_tokens, interrupted_completion, interrupted_latency = _sum_detection_usage(
+                detection_usage
+            )
             db.session.execute(
                 DetectionTaskFile.__table__.update()
                 .where(DetectionTaskFile.id == task_file.id)
                 .values(
                     status=TaskFileStatus.FAILED,
                     error_message="任务已停止",
+                    total_tokens=interrupted_tokens,
+                    completion_tokens=interrupted_completion,
+                    llm_latency=interrupted_latency,
                     completed_at=beijing_now(),
                 )
             )
@@ -540,12 +704,18 @@ def _run_offline_detection_task_impl(self, task_id: str):
             # picked up when the task is re-run; we never skip a failed
             # file to produce a zero-entity "fake success".
             logger.exception("Failed to detect file: %s", task_file.file_name)
+            # Persist the usage consumed before the failure so a failed file
+            # does not look like it made no model calls at all.
+            failed_tokens, failed_completion, failed_latency = _sum_detection_usage(detection_usage)
             db.session.execute(
                 DetectionTaskFile.__table__.update()
                 .where(DetectionTaskFile.id == task_file.id)
                 .values(
                     status=TaskFileStatus.FAILED,
                     error_message=str(e),
+                    total_tokens=failed_tokens,
+                    completion_tokens=failed_completion,
+                    llm_latency=failed_latency,
                     completed_at=beijing_now(),
                 )
             )
@@ -562,10 +732,46 @@ def _run_offline_detection_task_impl(self, task_id: str):
             db.session.commit()
             return
 
+        # Re-aggregate task-level LLM usage from the file rows so the task
+        # list shows Tokens / 速率 / 生成速率 while the batch is running
+        # (mirrors tasks/detection_task.py's per-file aggregation).
+        file_token_sum = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
+                    DetectionTaskFile.task_id == task_id
+                )
+            )
+            or 0
+        )
+        file_completion_sum = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
+                    DetectionTaskFile.task_id == task_id
+                )
+            )
+            or 0
+        )
+        file_llm_latency_sum = (
+            db.session.scalar(
+                select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
+                    DetectionTaskFile.task_id == task_id
+                )
+            )
+            or 0.0
+        )
         db.session.execute(
             DetectionTask.__table__.update()
             .where(DetectionTask.id == task_id)
-            .values(completed_files=total_updated, failed_files=total_failed)
+            .values(
+                completed_files=total_updated,
+                failed_files=total_failed,
+                total_tokens=file_token_sum,
+                live_total_tokens=file_token_sum,
+                total_completion_tokens=file_completion_sum or None,
+                total_llm_latency=file_llm_latency_sum or None,
+                live_completion_tokens=file_completion_sum,
+                live_llm_latency=file_llm_latency_sum,
+            )
         )
         db.session.commit()
 
@@ -597,18 +803,70 @@ def _run_offline_detection_task_impl(self, task_id: str):
     # Any failed file makes the task FAILED (each failed row carries its
     # message in ``error_message``), mirroring the doc-masking semantics.
     final_status = TaskStatus.COMPLETED if final_failed == 0 else TaskStatus.FAILED
-    db.session.execute(
-        DetectionTask.__table__.update()
-        .where(DetectionTask.id == task_id)
-        .values(
-            status=final_status,
-            completed_files=final_completed,
-            failed_files=final_failed,
-            current_file_name=None,
-            current_chunk_index=0,
-            current_chunk_total=0,
-            completed_at=beijing_now(),
+    # Task-level timing is derived from the files — first file's start and
+    # last file's finish — so queue wait time never inflates the task's
+    # displayed duration (mirrors tasks/doc_masking_task.py).  Without this
+    # the task's ``started_at`` stays NULL and the UI keeps showing
+    # 「尚未开始」even after the task has completed.
+    earliest_started = db.session.scalar(
+        select(func.min(DetectionTaskFile.started_at)).where(
+            DetectionTaskFile.task_id == task_id,
+            DetectionTaskFile.started_at.isnot(None),
         )
+    )
+    latest_completed = db.session.scalar(
+        select(func.max(DetectionTaskFile.completed_at)).where(
+            DetectionTaskFile.task_id == task_id,
+            DetectionTaskFile.completed_at.isnot(None),
+        )
+    )
+    # Final LLM-usage totals are re-aggregated from the file rows so the
+    # list/detail payload reports the same Tokens / 速率 / 生成速率 as the
+    # masking pipeline (detection task serializer reads the task columns).
+    final_token_sum = (
+        db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.total_tokens), 0)).where(
+                DetectionTaskFile.task_id == task_id
+            )
+        )
+        or 0
+    )
+    final_completion_sum = (
+        db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.completion_tokens), 0)).where(
+                DetectionTaskFile.task_id == task_id
+            )
+        )
+        or 0
+    )
+    final_llm_latency_sum = (
+        db.session.scalar(
+            select(func.coalesce(func.sum(DetectionTaskFile.llm_latency), 0.0)).where(
+                DetectionTaskFile.task_id == task_id
+            )
+        )
+        or 0.0
+    )
+    final_update: dict = {
+        "status": final_status,
+        "completed_files": final_completed,
+        "failed_files": final_failed,
+        "current_file_name": None,
+        "current_chunk_index": 0,
+        "current_chunk_total": 0,
+        # Zero-file edge case (e.g. all files vanished) falls back to now.
+        "completed_at": latest_completed or beijing_now(),
+        "total_tokens": final_token_sum,
+        "live_total_tokens": final_token_sum,
+        "total_completion_tokens": final_completion_sum or None,
+        "total_llm_latency": final_llm_latency_sum or None,
+        "live_completion_tokens": final_completion_sum,
+        "live_llm_latency": final_llm_latency_sum,
+    }
+    if earliest_started is not None:
+        final_update["started_at"] = earliest_started
+    db.session.execute(
+        DetectionTask.__table__.update().where(DetectionTask.id == task_id).values(**final_update)
     )
     db.session.commit()
     logger.info(

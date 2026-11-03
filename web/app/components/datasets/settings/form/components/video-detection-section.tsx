@@ -34,6 +34,13 @@ const VIDEO_REFINE_WIDTH_CODE_TYPE = 'videorefinewidth'
 const VIDEO_REFINE_DIFF_CODE_TYPE = 'videorefinediff'
 const VIDEO_FRAME_ROUNDUP_CODE_TYPE = 'videoframeroundup'
 const VIDEO_MIN_ROW_RATIO_CODE_TYPE = 'videominrowratio'
+// OCR-text batch keys consumed by internal/masking_common.py
+// (load_ocr_batch_split / load_ocr_batch_max_chars / load_ocr_para_split).
+// Separate from the Word/PDF "wpdf" keys: only frame OCR text detection reads
+// these, so tuning them never affects document text detection.
+const OCR_BATCH_SPLIT_CODE_TYPE = 'ocrbatch'
+const OCR_BATCH_MAX_CHARS_CODE_TYPE = 'ocrmaxchars'
+const OCR_PARA_SPLIT_CODE_TYPE = 'ocrparasplit'
 
 const DEFAULT_FRAME_MASK = false
 
@@ -69,6 +76,13 @@ const REFINE_DIFF_MAX = 30
 const DEFAULT_MIN_ROW_RATIO = 3
 const MIN_ROW_RATIO_MIN = 0
 const MIN_ROW_RATIO_MAX = 10
+// OCR batch defaults mirror internal/masking_common.py (merge ON, 4100 chars,
+// para split ON) so the UI matches the backend when the rows are missing.
+const DEFAULT_OCR_BATCH_SPLIT = true
+const DEFAULT_OCR_BATCH_MAX_CHARS = 4100
+const OCR_BATCH_MAX_CHARS_MIN = 100
+const OCR_BATCH_MAX_CHARS_MAX = 200000
+const DEFAULT_OCR_PARA_SPLIT = true
 
 const parseNumber = (raw: string | null | undefined, fallback: number, min: number, max: number): number => {
   const n = Number(raw)
@@ -102,6 +116,9 @@ const VideoDetectionSection = () => {
   const [refineDiff, setRefineDiff] = useState<number>(DEFAULT_REFINE_DIFF)
   const [frameRoundup, setFrameRoundup] = useState(true)
   const [minRowRatio, setMinRowRatio] = useState<number>(DEFAULT_MIN_ROW_RATIO)
+  const [ocrBatchSplit, setOcrBatchSplit] = useState<boolean>(DEFAULT_OCR_BATCH_SPLIT)
+  const [ocrBatchMaxChars, setOcrBatchMaxChars] = useState<number>(DEFAULT_OCR_BATCH_MAX_CHARS)
+  const [ocrParaSplit, setOcrParaSplit] = useState<boolean>(DEFAULT_OCR_PARA_SPLIT)
   const savedRef = useRef<{
     enabled: boolean
     interval: number
@@ -118,6 +135,9 @@ const VideoDetectionSection = () => {
     refineDiff: number
     frameRoundup: boolean
     minRowRatio: number
+    ocrBatchSplit: boolean
+    ocrBatchMaxChars: number
+    ocrParaSplit: boolean
   } | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -138,7 +158,10 @@ const VideoDetectionSection = () => {
       fetchCodeDictionary(VIDEO_REFINE_DIFF_CODE_TYPE).catch(() => null),
       fetchCodeDictionary(VIDEO_FRAME_ROUNDUP_CODE_TYPE).catch(() => null),
       fetchCodeDictionary(VIDEO_MIN_ROW_RATIO_CODE_TYPE).catch(() => null),
-    ]).then(([detectEntry, intervalEntry, maxKeyframesEntry, maxWidthEntry, dedupEntry, dedupThresholdEntry, dedupPixdiffEntry, frameMaskEntry, maskPadEntry, refineEntry, refineFpsEntry, refineWidthEntry, refineDiffEntry, roundupEntry, minRowRatioEntry]) => {
+      fetchCodeDictionary(OCR_BATCH_SPLIT_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(OCR_BATCH_MAX_CHARS_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(OCR_PARA_SPLIT_CODE_TYPE).catch(() => null),
+    ]).then(([detectEntry, intervalEntry, maxKeyframesEntry, maxWidthEntry, dedupEntry, dedupThresholdEntry, dedupPixdiffEntry, frameMaskEntry, maskPadEntry, refineEntry, refineFpsEntry, refineWidthEntry, refineDiffEntry, roundupEntry, minRowRatioEntry, ocrBatchSplitEntry, ocrBatchMaxCharsEntry, ocrParaSplitEntry]) => {
       // Missing row defaults to enabled, mirroring the backend loader.
       const enabled = detectEntry && detectEntry.entries.length > 0
         ? detectEntry.entries[0]?.code_name !== 'false'
@@ -169,6 +192,14 @@ const VideoDetectionSection = () => {
         ? roundupEntry.entries[0]?.code_name !== 'false'
         : true
       const nextMinRowRatio = Math.round(parseNumber(minRowRatioEntry?.entries[0]?.code_name, DEFAULT_MIN_ROW_RATIO, MIN_ROW_RATIO_MIN, MIN_ROW_RATIO_MAX))
+      // Missing OCR batch rows fall back to the backend defaults.
+      const nextOcrBatchSplit = ocrBatchSplitEntry && ocrBatchSplitEntry.entries.length > 0
+        ? ocrBatchSplitEntry.entries[0]?.code_name !== 'false'
+        : DEFAULT_OCR_BATCH_SPLIT
+      const nextOcrBatchMaxChars = Math.round(parseNumber(ocrBatchMaxCharsEntry?.entries[0]?.code_name, DEFAULT_OCR_BATCH_MAX_CHARS, OCR_BATCH_MAX_CHARS_MIN, OCR_BATCH_MAX_CHARS_MAX))
+      const nextOcrParaSplit = ocrParaSplitEntry && ocrParaSplitEntry.entries.length > 0
+        ? ocrParaSplitEntry.entries[0]?.code_name !== 'false'
+        : DEFAULT_OCR_PARA_SPLIT
       setFrameDetectEnabled(enabled)
       setFrameInterval(nextInterval)
       setMaxKeyframes(nextMaxKeyframes)
@@ -184,6 +215,9 @@ const VideoDetectionSection = () => {
       setRefineDiff(nextRefineDiff)
       setFrameRoundup(nextFrameRoundup)
       setMinRowRatio(nextMinRowRatio)
+      setOcrBatchSplit(nextOcrBatchSplit)
+      setOcrBatchMaxChars(nextOcrBatchMaxChars)
+      setOcrParaSplit(nextOcrParaSplit)
       savedRef.current = {
         enabled,
         interval: nextInterval,
@@ -200,6 +234,9 @@ const VideoDetectionSection = () => {
         refineDiff: nextRefineDiff,
         frameRoundup: nextFrameRoundup,
         minRowRatio: nextMinRowRatio,
+        ocrBatchSplit: nextOcrBatchSplit,
+        ocrBatchMaxChars: nextOcrBatchMaxChars,
+        ocrParaSplit: nextOcrParaSplit,
       }
     })
   }, [])
@@ -376,6 +413,39 @@ const VideoDetectionSection = () => {
       )
     }
 
+    if (ocrBatchSplit !== saved.ocrBatchSplit) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: OCR_BATCH_SPLIT_CODE_TYPE,
+          code_name: ocrBatchSplit ? 'true' : 'false',
+        }).then(() => {
+          saved.ocrBatchSplit = ocrBatchSplit
+        }),
+      )
+    }
+
+    if (ocrBatchMaxChars !== saved.ocrBatchMaxChars) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: OCR_BATCH_MAX_CHARS_CODE_TYPE,
+          code_name: String(ocrBatchMaxChars),
+        }).then(() => {
+          saved.ocrBatchMaxChars = ocrBatchMaxChars
+        }),
+      )
+    }
+
+    if (ocrParaSplit !== saved.ocrParaSplit) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: OCR_PARA_SPLIT_CODE_TYPE,
+          code_name: ocrParaSplit ? 'true' : 'false',
+        }).then(() => {
+          saved.ocrParaSplit = ocrParaSplit
+        }),
+      )
+    }
+
     if (tasks.length === 0) {
       toast.success(t('form.videoDetection.saveSuccess', { ns: 'datasetSettings' }))
       return
@@ -392,7 +462,7 @@ const VideoDetectionSection = () => {
     finally {
       setSaving(false)
     }
-  }, [saving, frameDetectEnabled, frameInterval, maxKeyframes, frameMaxWidth, dedupMode, dedupThreshold, dedupPixdiff, frameMask, maskPad, refineEnabled, refineFps, refineWidth, refineDiff, frameRoundup, minRowRatio, t])
+  }, [saving, frameDetectEnabled, frameInterval, maxKeyframes, frameMaxWidth, dedupMode, dedupThreshold, dedupPixdiff, frameMask, maskPad, refineEnabled, refineFps, refineWidth, refineDiff, frameRoundup, minRowRatio, ocrBatchSplit, ocrBatchMaxChars, ocrParaSplit, t])
 
   return (
     <div className="space-y-4">
@@ -719,6 +789,62 @@ const VideoDetectionSection = () => {
                 {t('form.videoDetection.maskPadDesc', { ns: 'datasetSettings' })}
               </span>
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* E. OCR 文本分批送检 */}
+      <div className={sectionTitleClass}>
+        <i className="i-ri-stack-line size-4 shrink-0 text-text-secondary" />
+        {t('form.videoDetection.ocrBatch.title', { ns: 'datasetSettings' })}
+      </div>
+      <div className={cardClass}>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.ocrBatch.batchSplitLabel', { ns: 'datasetSettings' })}</div>
+          <div className="flex grow items-center gap-2">
+            <Switch
+              checked={ocrBatchSplit}
+              onCheckedChange={setOcrBatchSplit}
+              disabled={!frameDetectEnabled}
+            />
+            <span className="text-[11px] text-text-tertiary">
+              {t('form.videoDetection.ocrBatch.batchSplitDesc', { ns: 'datasetSettings' })}
+            </span>
+          </div>
+        </div>
+
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.ocrBatch.batchMaxCharsLabel', { ns: 'datasetSettings' })}</div>
+          <div className="grow">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                step="100"
+                min={OCR_BATCH_MAX_CHARS_MIN}
+                max={OCR_BATCH_MAX_CHARS_MAX}
+                value={ocrBatchMaxChars}
+                disabled={!frameDetectEnabled || (!ocrBatchSplit && !ocrParaSplit)}
+                onChange={e => setOcrBatchMaxChars(Math.max(OCR_BATCH_MAX_CHARS_MIN, Math.min(OCR_BATCH_MAX_CHARS_MAX, Number.parseInt(e.target.value || String(DEFAULT_OCR_BATCH_MAX_CHARS), 10) || DEFAULT_OCR_BATCH_MAX_CHARS)))}
+                className="h-7 w-28 text-xs"
+              />
+              <span className="text-[11px] text-text-tertiary">
+                {t('form.videoDetection.ocrBatch.batchMaxCharsDesc', { ns: 'datasetSettings' })}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.ocrBatch.paraSplitLabel', { ns: 'datasetSettings' })}</div>
+          <div className="flex grow items-center gap-2">
+            <Switch
+              checked={ocrParaSplit}
+              onCheckedChange={setOcrParaSplit}
+              disabled={!frameDetectEnabled}
+            />
+            <span className="text-[11px] text-text-tertiary">
+              {t('form.videoDetection.ocrBatch.paraSplitDesc', { ns: 'datasetSettings' })}
+            </span>
           </div>
         </div>
       </div>

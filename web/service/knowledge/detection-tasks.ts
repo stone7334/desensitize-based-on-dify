@@ -274,6 +274,34 @@ export function getDetectionTaskFileEntities(
   )
 }
 
+/**
+ * Fetch a detection html-preview document as text (文档敏感信息检测（批次）).
+ *
+ * Mirrors the masking-side fetchHtmlPreviewText but hits the detection
+ * endpoint, which injects the ``data-html-uid`` highlight spans from the
+ * DetectionTaskFile row's sensitive_*_entities columns. The masking
+ * endpoint keys task_file_id off DocMaskingTaskFile, so a detection row id
+ * would resolve to nothing there and the preview would render without any
+ * highlights. The backend always re-serializes the document as UTF-8, so
+ * Response.text() decodes it correctly.
+ */
+export async function fetchDetectionHtmlPreviewText(
+  datasetId: string,
+  path: string,
+  taskFileId: string | null,
+  getAbortController?: (controller: AbortController) => void,
+): Promise<string> {
+  const sp = new URLSearchParams({ path })
+  if (taskFileId)
+    sp.set('task_file_id', taskFileId)
+  const res = await get<Response>(
+    `/datasets/${datasetId}/detection-task-files/html-preview?${sp.toString()}`,
+    {},
+    { needAllResponseContent: true, getAbortController },
+  )
+  return res.text()
+}
+
 export type DetectedFileInfo = {
   path: string
   /** Total number of completed detection runs for this file (kind=3). */

@@ -68,6 +68,8 @@ from internal.masking_common import (
     MaskingInterruptedError,
     load_batch_max_chars,
     load_batch_split,
+    load_para_split,
+    split_text_by_chars,
 )
 from internal.raner_local.raner_infer import get_all_sensitive_info
 from libs.datetime_utils import beijing_now
@@ -672,15 +674,20 @@ def _detect_segments(
     scope_ctx,
     batch_split: bool,
     batch_max_chars: int,
+    para_split: bool,
     batch_progress_cb: Callable[[int, int], None] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Detect entities over the VAD segment texts and map them back.
 
-    Batching mirrors :mod:`internal.txt_mask.masker`: segments are joined
-    with ``"\\n"`` into ≤ ``batch_max_chars`` batches, and entities fully
-    inside one joined slice get the slice's start offset added so they end
-    up segment-local. Cross-segment entities are returned separately for
-    audit and are never silenced — exactly the DOCX cross-paragraph rule.
+    Batching mirrors :mod:`internal.txt_mask.masker` with a VAD segment as
+    the "paragraph": when ``para_split`` is on, an over-``batch_max_chars``
+    segment is first cut at sentence/line soft boundaries; the slices are
+    then joined with ``"\\n"`` into ≤ ``batch_max_chars`` batches (or sent
+    one-per-call when ``batch_split`` is off). Entities fully inside one
+    joined slice get the slice's in-batch and in-segment offsets added so
+    they end up segment-local. Cross-slice/segment entities are returned
+    separately for audit and are never silenced — exactly the DOCX
+    cross-paragraph rule.
 
     Returns ``(segment_entities, cross_boundary)`` where
     ``segment_entities[i]`` are entities of segment ``i`` with segment-local
@@ -691,21 +698,25 @@ def _detect_segments(
     if not items:
         return [], []
 
-    units: list[list[tuple[int, str]]] = []
-    batch: list[tuple[int, str]] = []
+    # Each unit is one model call: a list of (seg_idx, slice_start, slice_text).
+    units: list[list[tuple[int, int, str]]] = []
+    batch: list[tuple[int, int, str]] = []
     batch_chars = 0
     for seg_idx, text in items:
-        if not batch_split:
-            units.append([(seg_idx, text)])
-            continue
-        sep_len = len(separator) if batch else 0
-        if batch and batch_chars + sep_len + len(text) > batch_max_chars:
-            units.append(batch)
-            batch = []
-            batch_chars = 0
-            sep_len = 0
-        batch.append((seg_idx, text))
-        batch_chars += sep_len + len(text)
+        spans = split_text_by_chars(text, batch_max_chars) if para_split else [(0, len(text))]
+        for span_start, span_end in spans:
+            slice_text = text[span_start:span_end]
+            if not batch_split:
+                units.append([(seg_idx, span_start, slice_text)])
+                continue
+            sep_len = len(separator) if batch else 0
+            if batch and batch_chars + sep_len + len(slice_text) > batch_max_chars:
+                units.append(batch)
+                batch = []
+                batch_chars = 0
+                sep_len = 0
+            batch.append((seg_idx, span_start, slice_text))
+            batch_chars += sep_len + len(slice_text)
     if batch:
         units.append(batch)
 
@@ -717,23 +728,23 @@ def _detect_segments(
         batch_progress_cb(0, batch_total)
 
     for done, batch_items in enumerate(units, start=1):
-        merged_text = separator.join(t for _, t in batch_items)
+        merged_text = separator.join(t for _, _, t in batch_items)
         try:
             entities = get_all_sensitive_info(merged_text, mode=mode, tenant_id=tenant_id, scope_ctx=scope_ctx)
         except Exception:
-            logger.exception("Failed to detect audio segment batch of %d segments", len(batch_items))
+            logger.exception("Failed to detect audio segment batch of %d slices", len(batch_items))
             raise
         if not entities:
             if batch_progress_cb is not None:
                 batch_progress_cb(done, batch_total)
             continue
 
-        # [start, end) of each segment inside the joined batch text.
+        # [start, end) of each slice inside the joined batch text.
         offset = 0
-        boundaries: list[tuple[int, int, int]] = []
-        for seg_idx, text in batch_items:
+        boundaries: list[tuple[int, int, int, int]] = []
+        for seg_idx, slice_start, text in batch_items:
             end = offset + len(text)
-            boundaries.append((offset, end, seg_idx))
+            boundaries.append((offset, end, seg_idx, slice_start))
             offset = end + len(separator)
 
         for ent in entities:
@@ -742,16 +753,16 @@ def _detect_segments(
                 ent_end = int(ent["end"])
             except (KeyError, TypeError, ValueError):
                 continue
-            for b_start, b_end, seg_idx in boundaries:
+            for b_start, b_end, seg_idx, slice_start in boundaries:
                 if ent_start >= b_start and ent_end <= b_end:
                     local_ent = dict(ent)
-                    local_ent["start"] = ent_start - b_start
-                    local_ent["end"] = ent_end - b_start
+                    local_ent["start"] = ent_start - b_start + slice_start
+                    local_ent["end"] = ent_end - b_start + slice_start
                     segment_entities.setdefault(seg_idx, []).append(local_ent)
                     break
             else:
-                # Cross-segment entity: attach where it starts; audit only.
-                for _b_start, b_end, seg_idx in boundaries:
+                # Cross-slice/segment entity: attach where it starts; audit only.
+                for _b_start, b_end, seg_idx, _slice_start in boundaries:
                     if ent_start < b_end:
                         cross_boundary.append((ent, seg_idx))
                         break
@@ -971,6 +982,7 @@ def mask_audio_file(
     # ---- 4. Detection over segment texts (batched, TXT contract) ---------
     batch_split = load_batch_split()
     batch_max_chars = load_batch_max_chars()
+    para_split = load_para_split()
     detect_stage_cb = (
         (lambda done, total: stage_cb("detect", done, total)) if stage_cb is not None else None
     )
@@ -981,6 +993,7 @@ def mask_audio_file(
         scope_ctx,
         batch_split,
         batch_max_chars,
+        para_split,
         batch_progress_cb=detect_stage_cb,
     )
 

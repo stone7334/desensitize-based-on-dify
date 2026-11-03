@@ -565,7 +565,8 @@ def _rewrite_html_refs_to_api(
                     continue
                 element.set(
                     attr,
-                    f"{resource_route}?file_id={html_file_id}&rel={quote(rel)}",
+                    f"{resource_route}?file_id={html_file_id}&rel={quote(rel)}"
+                    f"&dir={quote(old_dir_name)}",
                 )
         srcset = element.get("srcset")
         if srcset:
@@ -580,6 +581,7 @@ def _rewrite_html_refs_to_api(
                     if rel:
                         tokens[0] = (
                             f"{resource_route}?file_id={html_file_id}&rel={quote(rel)}"
+                            f"&dir={quote(old_dir_name)}"
                         )
                 new_parts.append(" ".join(tokens))
             element.set("srcset", ", ".join(new_parts))
@@ -633,7 +635,13 @@ def _rewrite_css_refs_text(
             resolved = posixpath.normpath(posixpath.join(posixpath.dirname(css_rel), unquote(probe)))
         if not resolved or resolved.startswith(".."):
             return None
-        return f"{resource_route}?file_id={file_id}&rel={quote(resolved)}"
+        url = f"{resource_route}?file_id={file_id}&rel={quote(resolved)}"
+        if resource_dir_name:
+            # Carry the real folder name: saved webpages name it after the
+            # page title, which may differ from the HTML file stem, so the
+            # resource endpoint cannot always re-derive it from the filename.
+            url += f"&dir={quote(resource_dir_name)}"
+        return url
 
     def _url_sub(match: re.Match[str]) -> str:
         rewritten = _to_api_url(match.group("ref"))
@@ -647,13 +655,64 @@ def _rewrite_css_refs_text(
     return _CSS_URL_RE.sub(_url_sub, text)
 
 
-def _rewrite_css_resource_refs(raw: bytes, css_rel: str, dataset_id: str, file_id: str) -> bytes:
+def _rewrite_css_resource_refs(
+    raw: bytes,
+    css_rel: str,
+    dataset_id: str,
+    file_id: str,
+    resource_dir_name: str | None = None,
+) -> bytes:
     """Bytes wrapper around :func:`_rewrite_css_refs_text` for served stylesheets."""
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = raw.decode("latin-1")
-    return _rewrite_css_refs_text(text, css_rel, dataset_id, file_id).encode("utf-8")
+    return _rewrite_css_refs_text(
+        text, css_rel, dataset_id, file_id, resource_dir_name
+    ).encode("utf-8")
+
+
+_RESOURCE_DIR_TOKEN_RE = re.compile(rb"(?:\.files|_files)[\\/]", re.IGNORECASE)
+_RESOURCE_DIR_STOP_BYTES = frozenset(b"\"'<>=,;() \t\r\n")
+
+
+def _resource_dir_names_in_html(raw: bytes | str | None) -> list[str]:
+    """Extract resource-dir names actually referenced by an HTML document.
+
+    Browsers' "save complete webpage" names the sibling folder after the
+    page title (e.g. ``国家金融监督管理总局_files``), which frequently does
+    not match the uploaded file stem (``国家金融监督管理总局-处罚.html``).
+    Scanning the real references lets the caller find that folder anyway.
+
+    The scan walks backwards from each ``.files/`` / ``_files/`` token to
+    the nearest path/attribute delimiter, so it works for ``src``/``href``
+    and inline ``url(...)`` alike. Names containing spaces are truncated at
+    the space — rare, and the unique-sibling fallback still covers them.
+    """
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8", "ignore")
+    names: list[str] = []
+    seen: set[str] = set()
+    for match in _RESOURCE_DIR_TOKEN_RE.finditer(raw):
+        start = match.start()
+        pos = start
+        while pos > 0 and raw[pos - 1] not in _RESOURCE_DIR_STOP_BYTES:
+            pos -= 1
+        head = raw[pos:start]
+        if not head:
+            continue
+        token = f"{head.decode('utf-8', 'ignore')}{match.group(0)[:-1].decode('utf-8', 'ignore')}"
+        name = token.lstrip("./\\").strip()
+        key = name.lower()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        names.append(name)
+        if len(names) >= 8:
+            break
+    return names
 
 
 def _find_html_resource_dir_row(
@@ -662,6 +721,8 @@ def _find_html_resource_dir_row(
     dataset_id: str,
     html_file_row: UserUploadFile,
     owner_id: str | None = None,
+    html_text: bytes | str | None = None,
+    dir_name: str | None = None,
 ) -> UserUploadFolder | None:
     """Find the sibling ``<stem>.files`` / ``<stem>_files`` folder of an HTML row.
 
@@ -670,6 +731,15 @@ def _find_html_resource_dir_row(
     (same preference as the browser "Save complete webpage" convention and
     the doc-masking preview helper). Returns None when no such folder is
     present — the caller treats that as "no resources, serve HTML as-is".
+
+    When the stem does not match (saved webpages name the folder after the
+    page title, not the upload name), three fallbacks run:
+
+    1. ``dir_name`` — the resource URL carried the folder name resolved
+       during HTML rewriting, so the asset request re-uses it directly.
+    2. ``html_text`` — the document's own references name the real folder.
+    3. A single sibling ``*.files`` / ``*_files`` folder — unambiguous, so
+       it must belong to this HTML.
 
     Tenant + dataset scoping is inherited from the HTML row.  ``owner_id``
     is optional: set it when walking a user-scoped folder tree from the
@@ -691,6 +761,42 @@ def _find_html_resource_dir_row(
         row = db.session.scalar(stmt)
         if row is not None:
             return row
+
+    sibling_stmt = select(UserUploadFolder).where(
+        UserUploadFolder.tenant_id == tenant_id,
+        UserUploadFolder.dataset_id == dataset_id,
+        UserUploadFolder.parent_id == html_file_row.folder_id,
+    )
+    if owner_id is not None:
+        sibling_stmt = sibling_stmt.where(UserUploadFolder.owner_id == owner_id)
+
+    if dir_name:
+        stmt = sibling_stmt.where(UserUploadFolder.name == dir_name)
+        row = db.session.scalar(stmt)
+        if row is not None:
+            return row
+        lowered = dir_name.lower()
+        for candidate in db.session.scalars(sibling_stmt).all():
+            if candidate.name.lower() == lowered:
+                return candidate
+
+    for name in _resource_dir_names_in_html(html_text):
+        stmt = sibling_stmt.where(UserUploadFolder.name == name)
+        row = db.session.scalar(stmt)
+        if row is not None:
+            return row
+        # Case-insensitive retry: saved pages flip case on Windows/Unix.
+        for candidate in db.session.scalars(sibling_stmt).all():
+            if candidate.name.lower() == name.lower():
+                return candidate
+
+    candidates = [
+        row
+        for row in db.session.scalars(sibling_stmt).all()
+        if row.name.lower().endswith((".files", "_files"))
+    ]
+    if len(candidates) == 1:
+        return candidates[0]
     return None
 
 
@@ -701,6 +807,7 @@ def _load_html_resource_payload(
     html_file_row: UserUploadFile,
     rel: str,
     owner_id: str | None = None,
+    dir_name: str | None = None,
 ) -> tuple[bytes, str]:
     """Resolve a file-manager HTML resource request to ``(bytes, ext)``.
 
@@ -736,6 +843,7 @@ def _load_html_resource_payload(
         dataset_id=dataset_id,
         html_file_row=html_file_row,
         owner_id=owner_id,
+        dir_name=dir_name,
     )
     if resource_dir_row is None:
         raise NotFound("HTML resource directory not found")
@@ -1128,6 +1236,7 @@ class FileManagerFilePreviewApi(Resource):
                     dataset_id=dataset_id_str,
                     owner_id=current_user.id,
                     html_file_row=html_row,
+                    html_text=data,
                 )
                 if resource_dir_row is not None:
                     from lxml import html as lxml_html
@@ -1215,6 +1324,10 @@ class FileManagerHtmlResourceApi(Resource):
         dataset_id_str = str(dataset_id)
         file_id = request.args.get("file_id") or ""
         rel = request.args.get("rel") or ""
+        # Folder name resolved while rewriting the HTML. Saved webpages name
+        # the resource dir after the page title, so it can't always be derived
+        # from the HTML file name; the preview threads it through explicitly.
+        dir_name = request.args.get("dir") or ""
         if not file_id or not rel:
             return {"message": "file_id and rel are required"}, 400
 
@@ -1232,6 +1345,7 @@ class FileManagerHtmlResourceApi(Resource):
             dataset_id=dataset_id_str,
             html_file_row=html_row,
             rel=rel,
+            dir_name=dir_name or None,
             # owner_id intentionally omitted — no-login endpoint so any
             # collaborator on this tenant/dataset who holds the file_id
             # UUID can fetch siblings too; the UUID itself is the gate.
@@ -1239,7 +1353,9 @@ class FileManagerHtmlResourceApi(Resource):
         if (ext or "").lower().lstrip(".") == "css":
             # Stylesheets are fetched through the API, so their relative
             # url(...) refs must be re-anchored to the .files folder too.
-            data = _rewrite_css_resource_refs(data, rel, dataset_id_str, file_id)
+            data = _rewrite_css_resource_refs(
+                data, rel, dataset_id_str, file_id, dir_name or None
+            )
         return Response(
             data,
             mimetype=_guess_resource_mime(rel, ext),

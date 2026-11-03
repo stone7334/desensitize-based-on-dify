@@ -44,7 +44,9 @@ def _patch_deps(monkeypatch):
     }
     monkeypatch.setattr(masker, "_ocr_single_frame", lambda path: pages.get(int(path)))
     monkeypatch.setattr(masker, "load_video_min_row_height_ratio", lambda: 0.0)
-    monkeypatch.setattr(masker, "load_batch_max_chars", lambda: 4100)
+    monkeypatch.setattr(masker, "load_ocr_batch_max_chars", lambda: 4100)
+    monkeypatch.setattr(masker, "load_ocr_batch_split", lambda: True)
+    monkeypatch.setattr(masker, "load_ocr_para_split", lambda: True)
     monkeypatch.setattr(masker, "split_text_by_chars", lambda text, _n: [(0, len(text))])
     monkeypatch.setattr(ocr_infer, "is_ocr_available", lambda: True)
 

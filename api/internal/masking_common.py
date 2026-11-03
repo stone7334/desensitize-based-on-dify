@@ -185,6 +185,14 @@ BATCH_SPLIT_CODE_TYPE = "wpdfbatch"
 BATCH_MAX_CHARS_CODE_TYPE = "wpdfmaxchars"
 PARA_SPLIT_CODE_TYPE = "wpdfparasplit"
 
+# code_dictionary keys for OCR-text batch settings (settings UI: 视频模型参数
+# → 多个段落合并送检). Deliberately separate from the "wpdf" rows above: only
+# OCR-derived text (video frame OCR) follows these values, while document text
+# extracted without OCR keeps using the wpdf rows.
+OCR_BATCH_SPLIT_CODE_TYPE = "ocrbatch"
+OCR_BATCH_MAX_CHARS_CODE_TYPE = "ocrmaxchars"
+OCR_PARA_SPLIT_CODE_TYPE = "ocrparasplit"
+
 # Soft-boundary character classes used when splitting long text into batches.
 _SENTENCE_END_CHARS = "。！？!?…；;"
 _CLAUSE_END_CHARS = "，、,"
@@ -292,6 +300,71 @@ def load_batch_max_chars() -> int:
 
         entry = db.session.scalar(
             select(CodeDictionary).where(CodeDictionary.code_type == BATCH_MAX_CHARS_CODE_TYPE)
+        )
+        if not entry:
+            return 4100
+        n = int(entry.code_name)
+        return max(100, min(200000, n))
+    except Exception:
+        return 4100
+
+
+# ---------------------------------------------------------------------------
+# OCR-text batch splitting (视频模型参数 → 多个段落合并送检)
+#
+# Same toggle/limit semantics as the wpdf loaders above, but backed by their
+# own code_dictionary rows so OCR-derived text (video frame OCR) can be tuned
+# independently of the Word/PDF tab. Missing rows fall back to the same
+# defaults as the wpdf settings (merge ON, 4100 chars, para split ON).
+# ---------------------------------------------------------------------------
+
+
+def load_ocr_batch_split() -> bool:
+    """Load the OCR-text paragraph-merging / batch-split toggle (default True)."""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == OCR_BATCH_SPLIT_CODE_TYPE)
+        )
+        if not entry:
+            return True
+        return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return True
+
+
+def load_ocr_para_split() -> bool:
+    """Load the OCR-text within-paragraph split toggle (default True)."""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == OCR_PARA_SPLIT_CODE_TYPE)
+        )
+        if not entry:
+            return True
+        return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return True
+
+
+def load_ocr_batch_max_chars() -> int:
+    """Load the OCR-text per-batch max character count (default 4100, range 100~200000)."""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == OCR_BATCH_MAX_CHARS_CODE_TYPE)
         )
         if not entry:
             return 4100

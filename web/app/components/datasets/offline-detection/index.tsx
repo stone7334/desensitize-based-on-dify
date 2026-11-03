@@ -505,7 +505,7 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
       toast.error(t('sensitiveDetection.selectDocuments', { ns: 'datasetDocuments' }))
       return
     }
-    setNewTaskName(`文档敏感检测（批量任务） ${new Date().toLocaleString()}`)
+    setNewTaskName(`文档敏感信息检测 ${new Date().toLocaleString()}`)
     setNewTaskDesc('')
     setCreateTaskLoadingFalse()
     setShowCreateTaskDialog(true)
@@ -615,7 +615,7 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
     if (!currentTask) {
       try {
         const task = await createDetectionTask(datasetId, {
-          name: `文档敏感检测（批量任务） ${new Date().toLocaleString()}`,
+          name: `文档敏感信息检测 ${new Date().toLocaleString()}`,
           file_paths: selectedPaths,
           kind: TASK_KIND_OFFLINE_BATCH,
         })

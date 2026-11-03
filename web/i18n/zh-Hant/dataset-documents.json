@@ -196,7 +196,7 @@
   "docMasking.stageVFrame": "視軌關鍵幀抽樣",
   "docMasking.stageVMask": "音軌脫敏",
   "docMasking.stageVOcr": "視軌畫面文字識別",
-  "docMasking.stageVPaint": "解碼→畫框→重編碼",
+  "docMasking.stageVPaint": "解碼→人馬賽克+敏感文字遮擋→重編碼",
   "docMasking.stageVRemux": "音軌混流輸出",
   "docMasking.stageVVad": "音軌切段",
   "docMasking.stageVad": "VAD切段",

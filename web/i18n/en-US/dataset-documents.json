@@ -253,7 +253,7 @@
   "docMasking.stageVFrame": "Video keyframe sampling",
   "docMasking.stageVMask": "Audio track masking",
   "docMasking.stageVOcr": "Video on-screen text OCR",
-  "docMasking.stageVPaint": "Decode → Paint → Re-encode",
+  "docMasking.stageVPaint": "Decode → Face mosaic + text mask → Re-encode",
   "docMasking.stageVRemux": "Audio remux",
   "docMasking.stageVVad": "Audio VAD segmentation",
   "docMasking.stageVad": "VAD segmentation",
