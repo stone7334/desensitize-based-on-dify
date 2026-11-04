@@ -90,6 +90,8 @@ type TypeFormState = {
   rule_note_en: string
   // 编辑态用纯文本维护（逗号/换行分隔），保存时拆成数组
   aliases: string
+  // GB/T 42460 标识符类别：'direct'(直接标识符) | 'quasi'(准标识符) | ''(非标识符，不参与标识度评估)
+  identifier_kind: string
   // 图像遮盖字符规则：maskUseCustom=false = 全部遮盖（默认）；
   // true = 按 maskStart/maskEnd（1-based，负数倒数，end 留空=到最后）区间遮盖
   maskUseCustom: boolean
@@ -124,6 +126,7 @@ const blankTypeForm = (level: string): TypeFormState => ({
   rule_en: '',
   rule_note_en: '',
   aliases: '',
+  identifier_kind: '',
   maskUseCustom: false,
   maskStart: '',
   maskEnd: '',
@@ -345,6 +348,7 @@ const MemprivacyScopeSection = () => {
     rule_en: row.rule_en ?? '',
     rule_note_en: row.rule_note_en ?? '',
     aliases: (row.aliases ?? []).join(', '),
+    identifier_kind: row.identifier_kind ?? '',
     ...parseMaskRule(row.mask_char_rule),
     sort_order: row.sort_order ?? 0,
     is_builtin: row.is_builtin,
@@ -400,6 +404,7 @@ const MemprivacyScopeSection = () => {
         rule_note_en: typeForm.rule_note_en.trim(),
         aliases: aliasList,
         mask_char_rule: maskCharRule,
+        identifier_kind: typeForm.identifier_kind || undefined,
       }
       if (typeForm.isNew) {
         const res = await createMemprivacyCustomType({
@@ -420,6 +425,7 @@ const MemprivacyScopeSection = () => {
           rule_note_en: payload.rule_note_en,
           aliases: aliasList,
           mask_char_rule: maskCharRule,
+          identifier_kind: typeForm.identifier_kind || undefined,
           is_builtin: false,
           enabled: true,
           sort_order: nextSortOrder,
@@ -449,6 +455,7 @@ const MemprivacyScopeSection = () => {
             rule_note_en: payload.rule_note_en,
             aliases: aliasList,
             mask_char_rule: maskCharRule,
+            identifier_kind: typeForm.identifier_kind || undefined,
             sort_order: typeForm.sort_order,
           }
         }))
@@ -585,6 +592,16 @@ const MemprivacyScopeSection = () => {
       return null
     return { level: first.level, group: first.groups[0]?.raw ?? null }
   }, [selectedNode, treeData])
+
+  // GB/T 42460 标识符清单：按 identifier_kind 拆分为直接 / 准标识符，供下方卡片只读展示
+  const directTypes = useMemo(
+    () => types.filter(t => t.identifier_kind === 'direct').sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)),
+    [types],
+  )
+  const quasiTypes = useMemo(
+    () => types.filter(t => t.identifier_kind === 'quasi').sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)),
+    [types],
+  )
 
   // 级别弹窗中 Definition / Core Standard 的中文参考翻译，按当前编辑级别取。
   // i18n key 必须以字面量传入（动态变量会被宽化为 string 而无法通过类型检查）；
@@ -823,6 +840,27 @@ const MemprivacyScopeSection = () => {
                       >
                         {item.label_en}
                       </td>
+                      {/* GB/T 42460 标识符类别：direct=直接，quasi=准，空=非标识符 */}
+                      <td
+                        className="w-24 cursor-pointer px-3 py-1 align-middle text-xs"
+                        onClick={() => openViewType(item)}
+                      >
+                        {item.identifier_kind === 'direct' && (
+                          <span className="inline-block rounded bg-[#fee2e2] px-1.5 py-0.5 text-[10px] text-[#b91c1c]">
+                            {t('form.mpScope.kindDirect', { ns: 'datasetSettings' })}
+                          </span>
+                        )}
+                        {item.identifier_kind === 'quasi' && (
+                          <span className="inline-block rounded bg-[#fef3c7] px-1.5 py-0.5 text-[10px] text-[#b45309]">
+                            {t('form.mpScope.kindQuasi', { ns: 'datasetSettings' })}
+                          </span>
+                        )}
+                        {!item.identifier_kind && (
+                          <span className="text-[10px] text-text-placeholder">
+                            {t('form.mpScope.kindNone', { ns: 'datasetSettings' })}
+                          </span>
+                        )}
+                      </td>
                       {/* 规则要点：单元格内最多显示 5 行，超出省略；点击整格打开只读查阅弹窗 */}
                       <td
                         className="cursor-pointer px-3 py-1 align-middle text-xs leading-4 text-text-tertiary"
@@ -970,6 +1008,9 @@ const MemprivacyScopeSection = () => {
                             <th className="w-28 px-3 py-1 text-xs font-semibold text-text-primary">
                               {t('form.mpScope.colTag', { ns: 'datasetSettings' })}
                             </th>
+                            <th className="w-24 px-3 py-1 text-xs font-semibold text-text-primary">
+                              {t('form.mpScope.colIdentifierKind', { ns: 'datasetSettings' })}
+                            </th>
                             <th className="px-3 py-1 text-xs font-semibold text-text-primary">
                               {t('form.mpScope.colRule', { ns: 'datasetSettings' })}
                             </th>
@@ -991,6 +1032,89 @@ const MemprivacyScopeSection = () => {
         )}
 
       </div>
+
+      {/* GB/T 42460 标识符清单：只读汇总当前已配置的直接 / 准标识符 */}
+      {loaded && (directTypes.length > 0 || quasiTypes.length > 0) && (
+        <div className="mt-4 max-w-[1152px] rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
+          <div className="mb-3 flex items-center gap-2">
+            <i className="i-ri-shield-keyhole-line size-3.5 shrink-0 text-text-tertiary" />
+            <span className="system-md-semibold text-text-secondary">
+              {t('form.mpScope.identifierListTitle', { ns: 'datasetSettings' })}
+            </span>
+            <span className="text-[11px] text-text-tertiary">
+              {t('form.mpScope.identifierListHint', { ns: 'datasetSettings' })}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {/* 直接标识符 */}
+            <div className="rounded-lg border border-divider-subtle bg-components-input-bg-normal p-3">
+              <div className="mb-2 flex items-center gap-1.5">
+                <span className="inline-block rounded bg-[#fee2e2] px-1.5 py-0.5 text-[10px] font-medium text-[#b91c1c]">
+                  {t('form.mpScope.kindDirect', { ns: 'datasetSettings' })}
+                </span>
+                <span className="text-[11px] text-text-tertiary">
+                  {t('form.mpScope.identifierCount', { count: directTypes.length, ns: 'datasetSettings' })}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {directTypes.length === 0 && (
+                  <span className="text-[11px] text-text-placeholder">{t('form.mpScope.identifierEmpty', { ns: 'datasetSettings' })}</span>
+                )}
+                {Array.from(
+                  directTypes.reduce<Map<string, typeof directTypes>>((m, it) => {
+                    const g = it.group || '其它'
+                    if (!m.has(g))
+                      m.set(g, [])
+                    m.get(g)!.push(it)
+                    return m
+                  }, new Map()),
+                ).map(([group, items]) => (
+                  <div key={group} className="text-[11px] leading-relaxed">
+                    <span className="text-text-secondary">
+                      {group}
+                      ：
+                    </span>
+                    <span className="text-text-tertiary">{items.map(i => i.label_zh).join('、')}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            {/* 准标识符 */}
+            <div className="rounded-lg border border-divider-subtle bg-components-input-bg-normal p-3">
+              <div className="mb-2 flex items-center gap-1.5">
+                <span className="inline-block rounded bg-[#fef3c7] px-1.5 py-0.5 text-[10px] font-medium text-[#b45309]">
+                  {t('form.mpScope.kindQuasi', { ns: 'datasetSettings' })}
+                </span>
+                <span className="text-[11px] text-text-tertiary">
+                  {t('form.mpScope.identifierCount', { count: quasiTypes.length, ns: 'datasetSettings' })}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {quasiTypes.length === 0 && (
+                  <span className="text-[11px] text-text-placeholder">{t('form.mpScope.identifierEmpty', { ns: 'datasetSettings' })}</span>
+                )}
+                {Array.from(
+                  quasiTypes.reduce<Map<string, typeof quasiTypes>>((m, it) => {
+                    const g = it.group || '其它'
+                    if (!m.has(g))
+                      m.set(g, [])
+                    m.get(g)!.push(it)
+                    return m
+                  }, new Map()),
+                ).map(([group, items]) => (
+                  <div key={group} className="text-[11px] leading-relaxed">
+                    <span className="text-text-secondary">
+                      {group}
+                      ：
+                    </span>
+                    <span className="text-text-tertiary">{items.map(i => i.label_zh).join('、')}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Prompt 固定段落参数：独立只读框体（默认折叠），内容为 detect.txt 骨架中不走结构化编辑的 7 段 */}
       {loaded && Object.keys(staticSections).length > 0 && (
@@ -1107,6 +1231,24 @@ const MemprivacyScopeSection = () => {
                   ))}
                 </RadioGroup>
               </div>
+              {/* GB/T 42460 标识符类别：直接标识符(附录A) / 准标识符(附录B) / 空(非标识符，不参与标识度评估) */}
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldIdentifierKind', { ns: 'datasetSettings' })}
+                </span>
+                <select
+                  value={typeForm.identifier_kind}
+                  onChange={e => updateFormField('identifier_kind', e.target.value)}
+                  className="border-components-input-border h-8 w-full rounded-md border bg-components-input-bg-normal px-2 text-xs text-text-primary focus:border-components-input-border-active focus:outline-none"
+                >
+                  <option value="">{t('form.mpScope.kindNoneOption', { ns: 'datasetSettings' })}</option>
+                  <option value="direct">{t('form.mpScope.kindDirectOption', { ns: 'datasetSettings' })}</option>
+                  <option value="quasi">{t('form.mpScope.kindQuasiOption', { ns: 'datasetSettings' })}</option>
+                </select>
+                <span className="text-[11px] leading-4 text-text-tertiary">
+                  {t('form.mpScope.identifierKindHint', { ns: 'datasetSettings' })}
+                </span>
+              </label>
               {/* 排序权重：数字越小越靠前，仅影响同级别内的排列；新建类型自动追加末尾 */}
               {!typeForm.isNew && (
                 <label className="flex flex-col gap-1">
@@ -1325,6 +1467,17 @@ const MemprivacyScopeSection = () => {
                   ))}
                 </RadioGroup>
               </div>
+              {/* GB/T 42460 标识符类别（只读） */}
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-text-secondary">
+                  {t('form.mpScope.fieldIdentifierKind', { ns: 'datasetSettings' })}
+                </span>
+                <div className="text-xs text-text-secondary">
+                  {viewType.identifier_kind === 'direct' && t('form.mpScope.kindDirectOption', { ns: 'datasetSettings' })}
+                  {viewType.identifier_kind === 'quasi' && t('form.mpScope.kindQuasiOption', { ns: 'datasetSettings' })}
+                  {!viewType.identifier_kind && t('form.mpScope.kindNoneOption', { ns: 'datasetSettings' })}
+                </div>
+              </label>
               {/* 排序权重（只读） */}
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-text-secondary">

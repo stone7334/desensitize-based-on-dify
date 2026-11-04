@@ -19,6 +19,13 @@ import {
 const rowClass = 'flex gap-x-1'
 
 const VL_OPTS_CODE_TYPE = 'qwenvlopts'
+// Image-specific OCR batch keys consumed by internal/masking_common.py
+// (load_img_ocr_batch_split / load_img_ocr_batch_max_chars /
+// load_img_ocr_para_split). Kept separate from 画面文字检测's ocrbatch /
+// ocrmaxchars / ocrparasplit so image OCR is tuned independently.
+const IMG_OCR_BATCH_SPLIT_CODE_TYPE = 'imgocrbatch'
+const IMG_OCR_BATCH_MAX_CHARS_CODE_TYPE = 'imgocrmaxchars'
+const IMG_OCR_PARA_SPLIT_CODE_TYPE = 'imgocrparasplit'
 const DEFAULT_VL_OPTS = {
   temperature: 0,
   top_p: 0.1,
@@ -33,6 +40,21 @@ type VLOptsForm = {
   num_ctx: number
 }
 
+// OCR batch defaults mirror internal/masking_common.py (merge ON, 4100 chars,
+// para split ON) so the UI matches the backend when the rows are missing.
+const DEFAULT_OCR_BATCH_SPLIT = true
+const DEFAULT_OCR_BATCH_MAX_CHARS = 4100
+const OCR_BATCH_MAX_CHARS_MIN = 100
+const OCR_BATCH_MAX_CHARS_MAX = 200000
+const DEFAULT_OCR_PARA_SPLIT = true
+
+const parseNumber = (raw: string | null | undefined, fallback: number, min: number, max: number): number => {
+  const n = Number(raw)
+  if (!Number.isFinite(n))
+    return fallback
+  return Math.max(min, Math.min(max, n))
+}
+
 const cardBase = 'rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur px-4 pt-4 pb-1.5 shadow-xs'
 
 const ImageDetectionSection = () => {
@@ -45,6 +67,9 @@ const ImageDetectionSection = () => {
   const [maskMode, setMaskMode] = useState<'highlight' | 'blackout'>('highlight')
   const [vlOpts, setVlOpts] = useState<VLOptsForm>({ ...DEFAULT_VL_OPTS })
   const [vlPrompt, setVlPrompt] = useState('')
+  const [ocrBatchSplit, setOcrBatchSplit] = useState<boolean>(DEFAULT_OCR_BATCH_SPLIT)
+  const [ocrBatchMaxChars, setOcrBatchMaxChars] = useState<number>(DEFAULT_OCR_BATCH_MAX_CHARS)
+  const [ocrParaSplit, setOcrParaSplit] = useState<boolean>(DEFAULT_OCR_PARA_SPLIT)
 
   // Defaults loaded from backend — used by 恢复默认 to revert
   const [vlPromptDefault, setVlPromptDefault] = useState('')
@@ -58,10 +83,14 @@ const ImageDetectionSection = () => {
     maskMode: 'highlight' | 'blackout'
     vlOpts: VLOptsForm
     vlPrompt: string
+    ocrBatchSplit: boolean
+    ocrBatchMaxChars: number
+    ocrParaSplit: boolean
   } | null>(null)
 
   const [savingSettings, setSavingSettings] = useState(false)
   const [savingPrompt, setSavingPrompt] = useState(false)
+  const [savingOcrBatch, setSavingOcrBatch] = useState(false)
 
   // ---- Load current values from backend ----
   useEffect(() => {
@@ -72,7 +101,10 @@ const ImageDetectionSection = () => {
       fetchCodeDictionary('ocrdevice').catch(() => null),
       fetchCodeDictionary(VL_OPTS_CODE_TYPE).catch(() => null),
       fetchVlPrompt().catch(() => null),
-    ]).then(([imgdetect, engine, maskmode, ocrdevice, vlopts, vlprompt]) => {
+      fetchCodeDictionary(IMG_OCR_BATCH_SPLIT_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(IMG_OCR_BATCH_MAX_CHARS_CODE_TYPE).catch(() => null),
+      fetchCodeDictionary(IMG_OCR_PARA_SPLIT_CODE_TYPE).catch(() => null),
+    ]).then(([imgdetect, engine, maskmode, ocrdevice, vlopts, vlprompt, ocrBatchSplitEntry, ocrBatchMaxCharsEntry, ocrParaSplitEntry]) => {
       const enabled = imgdetect && imgdetect.entries.length > 0
         ? imgdetect.entries[0].code_name === 'true'
         : false
@@ -120,6 +152,23 @@ const ImageDetectionSection = () => {
       setVlPromptDefault(promptDefault)
       setVlPromptCustomized(promptCustom)
 
+      const nextOcrBatchSplit = ocrBatchSplitEntry && ocrBatchSplitEntry.entries.length > 0
+        ? ocrBatchSplitEntry.entries[0]?.code_name !== 'false'
+        : DEFAULT_OCR_BATCH_SPLIT
+      const nextOcrBatchMaxChars = Math.round(parseNumber(
+        ocrBatchMaxCharsEntry?.entries[0]?.code_name,
+        DEFAULT_OCR_BATCH_MAX_CHARS,
+        OCR_BATCH_MAX_CHARS_MIN,
+        OCR_BATCH_MAX_CHARS_MAX,
+      ))
+      const nextOcrParaSplit = ocrParaSplitEntry && ocrParaSplitEntry.entries.length > 0
+        ? ocrParaSplitEntry.entries[0]?.code_name !== 'false'
+        : DEFAULT_OCR_PARA_SPLIT
+
+      setOcrBatchSplit(nextOcrBatchSplit)
+      setOcrBatchMaxChars(nextOcrBatchMaxChars)
+      setOcrParaSplit(nextOcrParaSplit)
+
       savedRef.current = {
         imageDetectionEnabled: enabled,
         imageDetectionEngine: engineVal,
@@ -127,6 +176,9 @@ const ImageDetectionSection = () => {
         maskMode: maskVal,
         vlOpts: { ...opts },
         vlPrompt: prompt,
+        ocrBatchSplit: nextOcrBatchSplit,
+        ocrBatchMaxChars: nextOcrBatchMaxChars,
+        ocrParaSplit: nextOcrParaSplit,
       }
     })
   }, [])
@@ -257,6 +309,67 @@ const ImageDetectionSection = () => {
       setSavingPrompt(false)
     }
   }, [savingPrompt, vlOpts, vlPrompt, vlPromptDefault, t])
+
+  // ---- Save Card 3: OCR batch settings (ocrmaxchars / ocrbatch / ocrparasplit) ----
+  const handleSaveOcrBatch = useCallback(async () => {
+    if (savingOcrBatch)
+      return
+    if (!savedRef.current)
+      return
+
+    const saved = savedRef.current
+    const tasks: Promise<void>[] = []
+
+    if (ocrBatchSplit !== saved.ocrBatchSplit) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: IMG_OCR_BATCH_SPLIT_CODE_TYPE,
+          code_name: ocrBatchSplit ? 'true' : 'false',
+        }).then(() => {
+          saved.ocrBatchSplit = ocrBatchSplit
+        }),
+      )
+    }
+
+    if (ocrBatchMaxChars !== saved.ocrBatchMaxChars) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: IMG_OCR_BATCH_MAX_CHARS_CODE_TYPE,
+          code_name: String(ocrBatchMaxChars),
+        }).then(() => {
+          saved.ocrBatchMaxChars = ocrBatchMaxChars
+        }),
+      )
+    }
+
+    if (ocrParaSplit !== saved.ocrParaSplit) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: IMG_OCR_PARA_SPLIT_CODE_TYPE,
+          code_name: ocrParaSplit ? 'true' : 'false',
+        }).then(() => {
+          saved.ocrParaSplit = ocrParaSplit
+        }),
+      )
+    }
+
+    if (tasks.length === 0) {
+      toast.success(t('form.imageDetection.saveSuccess', { ns: 'datasetSettings' }))
+      return
+    }
+
+    setSavingOcrBatch(true)
+    try {
+      await Promise.all(tasks)
+      toast.success(t('form.imageDetection.saveSuccess', { ns: 'datasetSettings' }))
+    }
+    catch {
+      toast.error(t('form.imageDetection.saveError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setSavingOcrBatch(false)
+    }
+  }, [savingOcrBatch, ocrBatchSplit, ocrBatchMaxChars, ocrParaSplit, t])
 
   // ---- Reset: VL opts (4 params) + VL prompt to defaults; switch / engine / maskMode untouched ----
   const handleResetDefault = useCallback(() => {
@@ -505,6 +618,82 @@ const ImageDetectionSection = () => {
           </Button>
           <Button variant="primary" size="small" onClick={handleSavePrompt} loading={savingPrompt}>
             {savingPrompt ? '保存中...' : '保存'}
+          </Button>
+        </div>
+      </div>
+
+      {/* ====== Card 3: 多个段落合并送检 (OCR batch) ====== */}
+      <div className="mt-4 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+        <i className="i-ri-stack-line size-4 shrink-0 text-text-secondary" />
+        {t('form.imageDetection.ocrBatch.title', { ns: 'datasetSettings' })}
+      </div>
+      <div className={`mt-2 ${cardBase}`}>
+        {/* Merge OCR rows into batches */}
+        <div className={rowClass}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.imageDetection.ocrBatch.batchSplitLabel', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="flex grow items-center gap-2">
+            <Switch
+              checked={ocrBatchSplit}
+              onCheckedChange={setOcrBatchSplit}
+              disabled={!imageDetectionEnabled}
+            />
+            <span className="text-xs text-text-tertiary">
+              {t('form.imageDetection.ocrBatch.batchSplitDesc', { ns: 'datasetSettings' })}
+            </span>
+          </div>
+        </div>
+
+        {/* Max characters per batch */}
+        <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.imageDetection.ocrBatch.batchMaxCharsLabel', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="flex grow items-center gap-2">
+            <Input
+              type="number"
+              step="100"
+              min={OCR_BATCH_MAX_CHARS_MIN}
+              max={OCR_BATCH_MAX_CHARS_MAX}
+              value={ocrBatchMaxChars}
+              disabled={!imageDetectionEnabled || (!ocrBatchSplit && !ocrParaSplit)}
+              onChange={e => setOcrBatchMaxChars(Math.max(OCR_BATCH_MAX_CHARS_MIN, Math.min(OCR_BATCH_MAX_CHARS_MAX, Number.parseInt(e.target.value || String(DEFAULT_OCR_BATCH_MAX_CHARS), 10) || DEFAULT_OCR_BATCH_MAX_CHARS)))}
+              className="h-7 w-24 text-xs"
+            />
+            <span className="text-xs text-text-tertiary">
+              {t('form.imageDetection.ocrBatch.batchMaxCharsDesc', { ns: 'datasetSettings' })}
+            </span>
+          </div>
+        </div>
+
+        {/* Split an over-long row into sentence/clause pieces */}
+        <div className={`${rowClass} mt-4`}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="flex h-7 items-center pt-1 system-sm-regular text-text-secondary">
+              {t('form.imageDetection.ocrBatch.paraSplitLabel', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="flex grow items-center gap-2">
+            <Switch
+              checked={ocrParaSplit}
+              onCheckedChange={setOcrParaSplit}
+              disabled={!imageDetectionEnabled}
+            />
+            <span className="text-xs text-text-tertiary">
+              {t('form.imageDetection.ocrBatch.paraSplitDesc', { ns: 'datasetSettings' })}
+            </span>
+          </div>
+        </div>
+
+        {/* Card 3 bottom: Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button variant="primary" size="small" onClick={handleSaveOcrBatch} loading={savingOcrBatch}>
+            {savingOcrBatch ? '保存中...' : '保存'}
           </Button>
         </div>
       </div>

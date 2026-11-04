@@ -48,6 +48,7 @@ from tasks.detection_task import _clean_up_single_document
 
 from .ner import (
     LOCAL_FILE_ALLOWED_EXTENSIONS,
+    LOCAL_FILE_DETECTION_EXTRA_EXTENSIONS,
     _validate_local_path,
     get_current_pii_mode,
 )
@@ -203,12 +204,19 @@ def _serialize_task(task: DetectionTask, include_files: bool = False, files: lis
     return result
 
 
-def _validate_local_file_paths(paths: list[str]) -> list[tuple[str, str]]:
+def _validate_local_file_paths(paths: list[str], extra_extensions: set[str] | None = None) -> list[tuple[str, str]]:
     """Validate and normalise a list of local file paths.
 
     Returns a list of ``(normalized_path, extension)`` tuples.
     Raises ``Forbidden`` / ``NotFound`` on invalid paths.
+
+    ``extra_extensions`` widens the allowed-extension set for callers whose
+    pipeline supports more formats than the default (e.g. kind=3 offline
+    detection accepts pptx via internal.pptx_mask; kind=2 keeps the base
+    set because its knowledge-base extractors cannot parse pptx without a
+    configured unstructured API).
     """
+    allowed_extensions = LOCAL_FILE_ALLOWED_EXTENSIONS | (extra_extensions or set())
     validated: list[tuple[str, str]] = []
     seen: set[str] = set()
     for raw in paths:
@@ -228,7 +236,7 @@ def _validate_local_file_paths(paths: list[str]) -> list[tuple[str, str]]:
 
             raise NotFound(f"File not found: {raw}")
         ext = os.path.splitext(norm)[1].lstrip(".").lower()
-        if ext not in LOCAL_FILE_ALLOWED_EXTENSIONS:
+        if ext not in allowed_extensions:
             from werkzeug.exceptions import Forbidden
 
             raise Forbidden(f"Unsupported file extension .{ext} for file: {raw}")
@@ -430,7 +438,12 @@ class DetectionTaskListApi(Resource):
             else:
                 local_paths.append(raw)
 
-        validated = _validate_local_file_paths(local_paths)
+        # kind=3（文档禁传检测）走 internal.pptx_mask 直接检测 pptx，本地
+        # 路径与文档库文件都放行 pptx；kind=2 的解析仍依赖知识库 extractor
+        # （无 pptx 能力），保持基础扩展名集合。
+        offline_extra = LOCAL_FILE_DETECTION_EXTRA_EXTENSIONS if args.kind == TaskKind.OFFLINE_BATCH else None
+        validated = _validate_local_file_paths(local_paths, extra_extensions=offline_extra)
+        allowed_library_extensions = LOCAL_FILE_ALLOWED_EXTENSIONS | (offline_extra or set())
 
         # 解析文档库标识：校验归属当前用户/数据集、扩展名受支持，并
         # 归一化为 ``filemanager://<file_id>/<original_name>``。
@@ -453,7 +466,7 @@ class DetectionTaskListApi(Resource):
             ext = (row.ext or "").lower().lstrip(".")
             if not ext:
                 ext = os.path.splitext(row.original_name)[1].lstrip(".").lower()
-            if ext not in LOCAL_FILE_ALLOWED_EXTENSIONS:
+            if ext not in allowed_library_extensions:
                 from werkzeug.exceptions import Forbidden
 
                 raise Forbidden(f"Unsupported file extension .{ext} for file: {row.original_name}")

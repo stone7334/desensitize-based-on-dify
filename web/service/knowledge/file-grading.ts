@@ -167,6 +167,8 @@ export type FileGradingReport = {
   detail: FileGradingReportDetailItem[]
   detected_at: string | null
   graded_at: string | null
+  /** Real-time source tag: "masking" = sensitive-info masking, "detection" = sensitive-info detection. */
+  data_source: 'masking' | 'detection'
   rules: FileGradingReportRule[]
   suggestion: string
 }

@@ -46,6 +46,7 @@ from sqlalchemy import func, or_, select
 from extensions.ext_database import db
 from libs.datetime_utils import beijing_now
 from models.detection_task import DetectionTask, DetectionTaskFile, TaskFileStatus
+from models.doc_masking_task import DocMaskingTaskFile, DocMaskingTaskFileStatus
 from models.file_grading import FileGradingRecord
 from models.user_upload import UserUploadFile, UserUploadFolder
 
@@ -293,6 +294,69 @@ def _collect_entities(row: DetectionTaskFile) -> list[dict[str, Any]]:
         if isinstance(field, list):
             entities.extend(ent for ent in field if isinstance(ent, dict))
     return entities
+
+
+def _collect_masking_entities(row: DocMaskingTaskFile) -> list[dict[str, Any]]:
+    """Collect entities from a completed masking row (same schema as detection)."""
+    entities: list[dict[str, Any]] = []
+    for field in (row.masked_text_entities, row.masked_image_entities):
+        if isinstance(field, list):
+            entities.extend(ent for ent in field if isinstance(ent, dict))
+    return entities
+
+
+def _load_latest_maskings(
+    tenant_id: str, dataset_id: str
+) -> dict[str, DocMaskingTaskFile]:
+    """Return the latest COMPLETED masking row per ``file_path``.
+
+    Only rows that actually carry persisted entities are considered.
+    """
+    stmt = select(DocMaskingTaskFile).where(
+        DocMaskingTaskFile.tenant_id == tenant_id,
+        DocMaskingTaskFile.dataset_id == dataset_id,
+        DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+    )
+    rows = db.session.scalars(stmt).all()
+    latest: dict[str, DocMaskingTaskFile] = {}
+    for row in rows:
+        if not (row.masked_text_entities or row.masked_image_entities):
+            continue
+        key = row.file_path or row.file_name
+        current = latest.get(key)
+        if current is None or _later(row.masked_at, current.masked_at):
+            latest[key] = row
+    return latest
+
+
+# Data-source tag returned alongside grading results so the UI can show
+# "数据来源于：敏感信息脱敏 / 敏感信息检测".
+SOURCE_MASKING = "masking"
+SOURCE_DETECTION = "detection"
+
+
+def collect_entities_with_source(
+    tenant_id: str, dataset_id: str, file_path: str
+) -> tuple[list[dict[str, Any]], str, datetime | None]:
+    """Collect entities for one file with source priority: masking → detection.
+
+    Returns ``(entities, source_tag, timestamp)``.  ``timestamp`` is the
+    ``masked_at`` / ``detected_at`` of whichever row the entities came from,
+    so the caller can show a single "数据时间" that matches the source.
+    """
+    maskings = _load_latest_maskings(tenant_id, dataset_id)
+    masking_row = maskings.get(file_path)
+    if masking_row is not None:
+        ents = _collect_masking_entities(masking_row)
+        if ents:
+            return ents, SOURCE_MASKING, masking_row.masked_at
+
+    detections = _load_latest_detections(tenant_id, dataset_id)
+    det_row = detections.get(file_path)
+    if det_row is not None:
+        return _collect_entities(det_row), SOURCE_DETECTION, det_row.detected_at
+
+    return [], SOURCE_DETECTION, None
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -701,7 +765,16 @@ def list_file_grading_records(
 
 
 def get_grading_report(tenant_id: str, dataset_id: str, record_id: str) -> dict[str, Any] | None:
-    """Full report payload for one grading record (None when not found)."""
+    """Full report payload for one grading record — real-time calculation.
+
+    Unlike the old snapshot-based implementation this function recomputes
+    every number (grade, PL counts, type distribution, hit detail) from
+    live masking rows first, falling back to detection rows when no
+    masking exists for the file.  The persisted ``FileGradingRecord``
+    is only used as a lookup key to resolve ``file_path`` / ``file_name``
+    / ``report_no``; its historical grade/pl2/pl3/pl4 columns are ignored
+    so the report always reflects the current source of truth.
+    """
     record = db.session.scalar(
         select(FileGradingRecord).where(
             FileGradingRecord.id == record_id,
@@ -712,38 +785,42 @@ def get_grading_report(tenant_id: str, dataset_id: str, record_id: str) -> dict[
     if record is None:
         return None
 
-    # Hit detail with masked samples, rebuilt from the latest detection row.
-    detail: list[dict[str, Any]] = []
-    detection = _load_latest_detections(tenant_id, dataset_id).get(record.file_path)
-    if detection is not None:
-        grouped: dict[str, dict[str, Any]] = {}
-        for entity in _collect_entities(detection):
-            key = _entity_type_key(entity)
-            item = grouped.setdefault(
-                key,
-                {"type": key, "level": resolve_entity_level(entity), "count": 0, "sample": ""},
-            )
-            item["count"] += 1
-            if not item["sample"]:
-                raw = _entity_sample_text(entity)
-                if raw:
-                    item["sample"] = _mask_sample(raw)
-        detail = sorted(grouped.values(), key=lambda item: -item["count"])
+    # --- real-time entity resolution with source priority ---
+    entities, data_source, data_timestamp = collect_entities_with_source(
+        tenant_id, dataset_id, record.file_path
+    )
+    info = compute_file_grade(entities)
+
+    # --- rebuild hit detail grouped by entity type ---
+    grouped: dict[str, dict[str, Any]] = {}
+    for entity in entities:
+        key = _entity_type_key(entity)
+        item = grouped.setdefault(
+            key,
+            {"type": key, "level": resolve_entity_level(entity), "count": 0, "sample": ""},
+        )
+        item["count"] += 1
+        if not item["sample"]:
+            raw = _entity_sample_text(entity)
+            if raw:
+                item["sample"] = _mask_sample(raw)
+    detail = sorted(grouped.values(), key=lambda item: -item["count"])
 
     return {
         "report_no": record.report_no,
         "file_name": record.file_name,
         "file_path": record.file_path,
         "ext": record.ext,
-        "grade": record.grade,
-        "entity_count": record.entity_count,
-        "pl4_count": record.pl4_count,
-        "pl3_count": record.pl3_count,
-        "pl2_count": record.pl2_count,
-        "type_distribution": record.type_distribution or [],
+        "grade": info["grade"],
+        "entity_count": info["entity_count"],
+        "pl4_count": info["pl4_count"],
+        "pl3_count": info["pl3_count"],
+        "pl2_count": info["pl2_count"],
+        "type_distribution": _type_distribution(entities),
         "detail": detail,
-        "detected_at": _iso(record.detected_at),
-        "graded_at": _iso(record.graded_at),
+        "detected_at": _iso(data_timestamp),
+        "graded_at": _iso(beijing_now()),
+        "data_source": data_source,
         "rules": _grading_rules(),
-        "suggestion": GRADE_SUGGESTIONS.get(record.grade, ""),
+        "suggestion": GRADE_SUGGESTIONS.get(info["grade"], ""),
     }

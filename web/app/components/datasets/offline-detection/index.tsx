@@ -53,8 +53,29 @@ type IOfflineDetectionProps = {
 
 const TASK_POLL_INTERVAL = 2000
 
-// 检测预览页能渲染的扩展名（与后端 LOCAL_FILE_ALLOWED_EXTENSIONS 对齐）。
-const DETECTION_PREVIEW_EXTS = new Set(['doc', 'docx', 'pdf', 'txt', 'csv', 'xls', 'xlsx', 'html', 'htm'])
+// 检测预览页能渲染的扩展名（与后端 LOCAL_FILE_ALLOWED_EXTENSIONS +
+// LOCAL_FILE_DETECTION_EXTRA_EXTENSIONS 对齐：kind=3 管线支持 pptx 与独立图片，
+// pptx 复用脱敏侧 pptx→pdf 通道，图片复用 ImageFileCompare 的 detectionOnly
+// 模式）。
+const DETECTION_PREVIEW_EXTS = new Set([
+  'doc',
+  'docx',
+  'pdf',
+  'txt',
+  'csv',
+  'xls',
+  'xlsx',
+  'html',
+  'htm',
+  'pptx',
+  'jpg',
+  'jpeg',
+  'png',
+  'bmp',
+  'webp',
+  'tif',
+  'tiff',
+])
 
 const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
   const { t } = useTranslation()

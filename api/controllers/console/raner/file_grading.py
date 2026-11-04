@@ -31,6 +31,7 @@ from services.file_grading_service import (
     list_file_grading_records,
     list_graded_files,
 )
+from services.gbt_grading_service import GbtEnvironment, build_gbt_trace
 
 
 def _check_dataset_access(dataset_id: str) -> None:
@@ -203,3 +204,77 @@ class FileGradingReportPdfApi(Resource):
                 "Content-Length": str(len(pdf_bytes)),
             },
         )
+
+
+# ---------------------------------------------------------------------------
+# GB/T 42460 去标识化效果评估
+# ---------------------------------------------------------------------------
+
+# 环境参数默认值（取标准附录 D.2 示例）
+_DEFAULT_ENV: GbtEnvironment = {
+    "sharing_type": "enclave",
+    "risk_control": "high",
+    "motivation_ability": "mid",
+    "breach_capability": "high",
+    "population_ratio": 0.00108,
+    "acquaintance_count": 150,
+    "acceptable_threshold": 0.05,
+    "age_band": 5,
+}
+
+_VALID_SHARING = {"public", "controlled", "enclave"}
+_VALID_LEVEL = {"high", "mid", "low"}
+
+
+def _normalize_environment(raw: dict | None) -> GbtEnvironment:
+    """将前端传入的环境参数归一化，缺失项回退到标准默认值。"""
+    raw = raw or {}
+    sharing_type = raw.get("sharing_type")
+    risk_control = raw.get("risk_control")
+    motivation_ability = raw.get("motivation_ability")
+    breach_capability = raw.get("breach_capability")
+    env: GbtEnvironment = {
+        "sharing_type": (
+            sharing_type if sharing_type in _VALID_SHARING else _DEFAULT_ENV["sharing_type"]
+        ),
+        "risk_control": risk_control if risk_control in _VALID_LEVEL else _DEFAULT_ENV["risk_control"],
+        "motivation_ability": (
+            motivation_ability if motivation_ability in _VALID_LEVEL else _DEFAULT_ENV["motivation_ability"]
+        ),
+        "breach_capability": (
+            breach_capability if breach_capability in _VALID_LEVEL else _DEFAULT_ENV["breach_capability"]
+        ),
+        "population_ratio": float(raw.get("population_ratio", _DEFAULT_ENV["population_ratio"])),
+        "acquaintance_count": int(raw.get("acquaintance_count", _DEFAULT_ENV["acquaintance_count"])),
+        "acceptable_threshold": float(raw.get("acceptable_threshold", _DEFAULT_ENV["acceptable_threshold"])),
+        "age_band": int(raw.get("age_band", _DEFAULT_ENV["age_band"])),
+    }
+    return env
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/file-grading/gbt-trace")
+class FileGradingGbtTraceApi(Resource):
+    """GB/T 42460-2023 去标识化效果评估完整 trace（实时计算，不持久化）。"""
+
+    @console_ns.doc("get_gbt_trace")
+    @console_ns.doc(description="Compute GB/T 42460 de-identification grading trace for one file")
+    @console_ns.doc(params={"dataset_id": "Dataset ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self, dataset_id: UUID):
+        dataset_id_str = str(dataset_id)
+        _check_dataset_access(dataset_id_str)
+
+        payload = request.get_json(silent=True) or {}
+        record_id = str(payload.get("record_id") or "").strip()
+        if not record_id:
+            raise NotFound("record_id is required.")
+
+        environment = _normalize_environment(payload.get("environment"))
+
+        _, tenant_id = current_account_with_tenant()
+        trace = build_gbt_trace(tenant_id, dataset_id_str, record_id, environment)
+        if trace is None:
+            raise NotFound("Grading record not found.")
+        return trace, 200

@@ -42,7 +42,7 @@ from .doc_masking_tasks import (
     _rewrite_html_refs_to_api,
     _validate_local_file_path,
 )
-from .ner import LOCAL_FILE_ALLOWED_EXTENSIONS
+from .ner import LOCAL_FILE_ALLOWED_EXTENSIONS, LOCAL_FILE_DETECTION_EXTRA_EXTENSIONS
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +92,13 @@ class DetectionTaskFileByPathApi(Resource):
         else:
             # Validates whitelist / traversal and confirms the original exists
             # (the preview window needs to stream the file afterwards anyway).
-            normalized = _validate_local_file_path(path, LOCAL_FILE_ALLOWED_EXTENSIONS)
+            # kind=3-only endpoint, so the offline-pipeline extras (pptx and
+            # standalone images) are always allowed here — mirrors the
+            # task-creation check.
+            normalized = _validate_local_file_path(
+                path,
+                LOCAL_FILE_ALLOWED_EXTENSIONS | LOCAL_FILE_DETECTION_EXTRA_EXTENSIONS,
+            )
 
         conditions = [
             DetectionTask.tenant_id == current_tenant_id,

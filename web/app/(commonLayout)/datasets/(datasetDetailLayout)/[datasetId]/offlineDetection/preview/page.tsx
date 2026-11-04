@@ -6,6 +6,7 @@ import { use, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import Loading from '@/app/components/base/loading'
 import HtmlFileCompare from '@/app/components/datasets/doc-masking/components/html-file-compare'
+import ImageFileCompare from '@/app/components/datasets/doc-masking/components/image-file-compare'
 import MaskingFileCompare from '@/app/components/datasets/doc-masking/components/masking-file-compare'
 import PdfFileCompare from '@/app/components/datasets/doc-masking/components/pdf-file-compare'
 import TxtFileCompare from '@/app/components/datasets/doc-masking/components/txt-file-compare'
@@ -29,12 +30,17 @@ type IProps = {
 /** MaskedTextEntityLocation may carry xlsx sheet/cell fields — narrow them out. */
 type XlsxLocationFields = { sheet_index?: number, row?: number, col?: number }
 
+/** 独立图片格式（与后端 LOCAL_FILE_DETECTION_EXTRA_EXTENSIONS 的图片部分对齐）。 */
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'bmp', 'webp', 'tif', 'tiff'])
+
 /**
  * 文档禁传检测（批量任务）detection-result preview window.
  *
  * Mirrors the doc-masking preview page's extension dispatch (doc/docx →
- * docx-preview, pdf → react-pdf-highlighter, txt → plain text,
- * xls/xlsx/csv → Univer) but runs every compare component in its
+ * docx-preview, pdf/pptx → react-pdf-highlighter with the backend
+ * converting pptx→pdf on the fly, txt → plain text,
+ * xls/xlsx/csv → Univer, images → ImageFileCompare original panel) but runs
+ * every compare component in its
  * `detectionOnly` single-panel mode: only the original file is rendered,
  * with the sensitive-entity highlights + type sidebar coming from the
  * offline pipeline's stored entities (by-file → entities). No masked
@@ -63,7 +69,14 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
     // 通道：该接口用 convert_doc_to_docx 即时转成 .docx 再流式返回。
     // file-manager 的原始 preview 接口会原样返回二进制 .doc，docx-preview
     // 解析失败 → 预览空白、敏感信息高亮无法渲染。
-    if (extension === 'doc') {
+    // pptx 同理：local-file-download 用 convert_pptx_to_pdf 即时转成 .pdf
+    // （slide N → page N，与脱敏预览同一通道），而 file-manager preview
+    // 原样返回 pptx 字节，pdfjs 无法解析。
+    // legacy .xls 同理：local-file-download 用 convert_xls_bytes_to_xlsx_bytes
+    // 即时转成 OOXML；文档库上传（save_direct_upload）不做该转换，所以库里
+    // 的 .xls 仍是原始 BIFF 字节，file-manager preview 原样返回时 Univer
+    // 无法解析 → 预览空白、实体高亮失效。
+    if (extension === 'doc' || extension === 'pptx' || extension === 'xls') {
       return (getAbortController?: (controller: AbortController) => void) =>
         fetchLocalDocxArrayBuffer(datasetId, filePath, getAbortController)
     }
@@ -144,6 +157,10 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
       kind: 'image' as const,
       image_index: e.image_index,
       image_bbox: e.image_bbox,
+      // OCR-only per-character boxes: XlsxFileCompare's jumpToImage prefers
+      // them to centre the pulse on the hit text; dropping them here would
+      // fall back to the whole OCR row (same standard as the masking preview).
+      image_char_bboxes: e.image_char_bboxes,
       sheetIndex: (e as MaskedImageEntity & XlsxLocationFields).sheet_index,
     }))
     return [...text, ...image]
@@ -166,6 +183,10 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
   // Extension dispatch mirrors docMasking/preview/page.tsx; every component
   // runs in detectionOnly single-panel mode with injected entities.
   // ``extension`` 已在函数开头解析（loader 选择需要它），此处直接复用。
+  // pptx 与 pdf 共用 PdfFileCompare：后端 local-file-download 把 pptx 即时
+  // 转成 pdf（slide N → page N）；pptx 文本实体无 PDF 页面几何，由组件内置
+  // 的全文搜索 fallback 定位，图片实体的全局 image_index 映射到 slide 页——
+  // 与脱敏预览完全同一套渲染路径。
   // csv 也走 Univer 表格视图（univer-file-import 原生支持 csv）：csv_mask
   // 的实体定位是 {row, col}（无 sheet_index），上方映射已兜底到 sheet 0，
   // XlsxFileCompare 按单 sheet 处理，高亮/跳转与脱敏预览对齐。
@@ -182,7 +203,7 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
       />
     )
   }
-  if (extension === 'pdf') {
+  if (extension === 'pdf' || extension === 'pptx') {
     return (
       <PdfFileCompare
         datasetId={datasetId}
@@ -225,6 +246,22 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
         entitiesLoading={entitiesLoading}
         taskFileId={taskFile?.id}
         dataLoader={htmlLoader}
+      />
+    )
+  }
+
+  if (IMAGE_EXTS.has(extension)) {
+    // 独立图片复用脱敏侧 ImageFileCompare 的 detectionOnly 单栏模式：左侧原文
+    // （ImagePreview 走 local-file-download，图片原样返回 / tif→png 转码），
+    // 叠加层与侧栏来自离线管线存入的 image_entities（0-1000 归一化 bbox）。
+    return (
+      <ImageFileCompare
+        datasetId={datasetId}
+        filePath={filePath}
+        onBack={handleBack}
+        detectionOnly
+        externalEntities={entities}
+        externalEntitiesLoading={entitiesLoading}
       />
     )
   }

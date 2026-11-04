@@ -216,8 +216,8 @@ class MemprivacyScopeContext:
     Attributes:
         types: taxonomy rows as dicts (``id``/``code``/``privacy_level``/
             ``label_en``/``label_zh``/``group``/``group_en``/``rule``/
-            ``rule_en``/``rule_note_en``/``aliases``/
-            ``is_builtin``/``enabled``), ordered for the settings table.
+            ``rule_en``/``rule_note_en``/``aliases``/``mask_char_rule``/
+            ``identifier_kind``/``is_builtin``/``enabled``), ordered for the settings table.
         alias_to_code: English label / alias variant -> canonical code.
         code_to_zh: canonical code -> Chinese display name (stored on
             detected entities' ``entity_type``).
@@ -256,6 +256,7 @@ class MemprivacyScopeContext:
                     "rule_note_en": r.rule_note_en,
                     "aliases": aliases,
                     "mask_char_rule": r.mask_char_rule,
+                    "identifier_kind": r.identifier_kind,
                     "is_builtin": r.is_builtin,
                     "enabled": r.enabled,
                     "ui_disabled": r.ui_disabled,

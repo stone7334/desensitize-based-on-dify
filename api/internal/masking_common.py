@@ -193,6 +193,13 @@ OCR_BATCH_SPLIT_CODE_TYPE = "ocrbatch"
 OCR_BATCH_MAX_CHARS_CODE_TYPE = "ocrmaxchars"
 OCR_PARA_SPLIT_CODE_TYPE = "ocrparasplit"
 
+# code_dictionary keys for image OCR-text batch settings (settings UI: 图像检测
+# 模型设置 → 多个段落合并送检). Deliberately separate from the "ocr" rows above
+# so image OCR and video frame OCR are tuned independently.
+IMG_OCR_BATCH_SPLIT_CODE_TYPE = "imgocrbatch"
+IMG_OCR_BATCH_MAX_CHARS_CODE_TYPE = "imgocrmaxchars"
+IMG_OCR_PARA_SPLIT_CODE_TYPE = "imgocrparasplit"
+
 # Soft-boundary character classes used when splitting long text into batches.
 _SENTENCE_END_CHARS = "。！？!?…；;"
 _CLAUSE_END_CHARS = "，、,"
@@ -365,6 +372,61 @@ def load_ocr_batch_max_chars() -> int:
 
         entry = db.session.scalar(
             select(CodeDictionary).where(CodeDictionary.code_type == OCR_BATCH_MAX_CHARS_CODE_TYPE)
+        )
+        if not entry:
+            return 4100
+        n = int(entry.code_name)
+        return max(100, min(200000, n))
+    except Exception:
+        return 4100
+
+
+def load_img_ocr_batch_split() -> bool:
+    """Load the image OCR-text batch-split toggle (default True)."""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == IMG_OCR_BATCH_SPLIT_CODE_TYPE)
+        )
+        if not entry:
+            return True
+        return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return True
+
+
+def load_img_ocr_para_split() -> bool:
+    """Load the image OCR-text within-paragraph split toggle (default True)."""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == IMG_OCR_PARA_SPLIT_CODE_TYPE)
+        )
+        if not entry:
+            return True
+        return entry.code_name.strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return True
+
+
+def load_img_ocr_batch_max_chars() -> int:
+    """Load the image OCR-text per-batch max character count (default 4100, range 100~200000)."""
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == IMG_OCR_BATCH_MAX_CHARS_CODE_TYPE)
         )
         if not entry:
             return 4100

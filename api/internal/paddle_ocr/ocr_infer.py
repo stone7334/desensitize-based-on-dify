@@ -890,6 +890,71 @@ def _project_entity_bbox(
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class _OcrBatchPiece:
+    """One contiguous slice of OCR text belonging to a single row."""
+
+    batch_start: int
+    line: OcrLine
+    line_offset: int
+
+
+def _build_ocr_batches(
+    lines: list[OcrLine],
+    *,
+    batch_split: bool,
+    max_chars: int,
+    para_split: bool,
+) -> list[tuple[str, list[_OcrBatchPiece]]]:
+    """Split OCR rows into detection batches per the OCR batch settings.
+
+    Mirrors the batching in ``internal.video_mask.masker._detect_frames_batch``
+    so image OCR text honours the same ``ocrbatch`` / ``ocrmaxchars`` /
+    ``ocrparasplit`` switches as video frames. Each batch keeps the row slice
+    it came from so entity offsets can be mapped back to page coordinates.
+    """
+    from internal.masking_common import split_text_by_chars
+
+    batches: list[tuple[str, list[_OcrBatchPiece]]] = []
+    current: list[str] = []
+    pieces: list[_OcrBatchPiece] = []
+    current_chars = 0
+
+    for line in lines:
+        text = line.text
+        spans = split_text_by_chars(text, max_chars) if para_split else [(0, len(text))]
+        for span_start, span_end in spans:
+            slice_text = text[span_start:span_end]
+            if not slice_text:
+                continue
+            if not batch_split:
+                batches.append((slice_text, [_OcrBatchPiece(0, line, span_start)]))
+                continue
+            sep_len = 1 if current else 0
+            if current and current_chars + sep_len + len(slice_text) > max_chars:
+                batches.append(("\n".join(current), pieces))
+                current, pieces, current_chars = [], [], 0
+                sep_len = 0
+            piece_start = current_chars + sep_len
+            current.append(slice_text)
+            pieces.append(_OcrBatchPiece(piece_start, line, span_start))
+            current_chars = piece_start + len(slice_text)
+
+    if current:
+        batches.append(("\n".join(current), pieces))
+    return batches
+
+
+def _locate_batch_piece(
+    pieces: list[_OcrBatchPiece], batch_len: int, start: int
+) -> _OcrBatchPiece | None:
+    for idx, piece in enumerate(pieces):
+        end = pieces[idx + 1].batch_start - 1 if idx + 1 < len(pieces) else batch_len
+        if piece.batch_start <= start <= end:
+            return piece
+    return None
+
+
 def detect_image_sensitive_entities_via_ocr(
     img_bytes: bytes,
     image_url: str,
@@ -968,16 +1033,55 @@ def detect_image_sensitive_entities_via_ocr(
     )
 
     # Step 3: text-mode sensitive-entity detection on the OCR'd text.
-    # Lazy import to avoid pulling RaNER/MemPrivacy at module-import time,
-    # matching the import style in `ner.py` for image detection.
+    # The page text is split into batches using the image-specific
+    # code_dictionary switches (imgocrbatch / imgocrmaxchars / imgocrparasplit),
+    # kept separate from the video-frame OCR settings so a text-heavy or
+    # repetitive image is never sent to the model as one oversized request.
+    # Entity offsets are mapped back to page coordinates so the row alignment
+    # below keeps working.
+    from internal.masking_common import (
+        load_img_ocr_batch_max_chars,
+        load_img_ocr_batch_split,
+        load_img_ocr_para_split,
+    )
     from internal.raner_local.raner_infer import get_all_sensitive_info
 
-    entities = get_all_sensitive_info(
-        page.full_text,
-        mode=mode,
-        tenant_id=tenant_id,
-        return_metadata=False,
-    )
+    batch_split = load_img_ocr_batch_split()
+    batch_max_chars = load_img_ocr_batch_max_chars()
+    para_split = load_img_ocr_para_split()
+
+    entities: list[dict] = []
+    for batch_text, pieces in _build_ocr_batches(
+        page.lines,
+        batch_split=batch_split,
+        max_chars=batch_max_chars,
+        para_split=para_split,
+    ):
+        if not batch_text.strip():
+            continue
+        batch_entities = get_all_sensitive_info(
+            batch_text,
+            mode=mode,
+            tenant_id=tenant_id,
+            return_metadata=False,
+        )
+        for ent in batch_entities or []:
+            ent_start = int(ent.get("start", 0) or 0)
+            ent_end = int(ent.get("end", 0) or 0)
+            piece = _locate_batch_piece(pieces, len(batch_text), ent_start)
+            if piece is None:
+                # Offsets outside any known slice: keep the entity untouched
+                # (as before) so the row-text alignment below still gets a
+                # chance to place it instead of silently dropping it.
+                entities.append(ent)
+                continue
+            mapped_start = piece.line.char_start + piece.line_offset + (ent_start - piece.batch_start)
+            mapped_end = min(
+                mapped_start + max(0, ent_end - ent_start),
+                piece.line.char_end,
+            )
+            entities.append({**ent, "start": mapped_start, "end": mapped_end})
+
     if not entities:
         return []
 

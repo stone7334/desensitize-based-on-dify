@@ -24,7 +24,7 @@
   "center.empty": "暂无定级记录，点击右上角一键全库定级",
   "center.entities": "{{count}} 项敏感信息",
   "center.filterAll": "全部等级",
-  "center.gbtReport": "详细定级过程报告",
+  "center.gbtReport": "文件定级报告",
   "center.gradeAll": "一键全库定级",
   "center.gradeAllDone": "完成 {{graded}}/{{total}} 个文件定级",
   "center.gradeAllFailed": "全库定级失败",

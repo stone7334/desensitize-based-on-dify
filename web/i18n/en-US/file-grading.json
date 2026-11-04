@@ -24,7 +24,7 @@
   "center.empty": "No grading records yet. Click Grade All in the top right to get started.",
   "center.entities": "{{count}} entities",
   "center.filterAll": "All Grades",
-  "center.gbtReport": "Detailed Grading Trace",
+  "center.gbtReport": "File Grading Report",
   "center.gradeAll": "Grade All Files",
   "center.gradeAllDone": "Graded {{graded}}/{{total}} files",
   "center.gradeAllFailed": "Grade-all failed",

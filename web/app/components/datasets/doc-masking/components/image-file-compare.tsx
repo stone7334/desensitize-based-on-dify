@@ -19,6 +19,15 @@ type ImageFileCompareProps = {
   /** 指定预览的脱敏版本（task_file id）；缺省展示最新版本。 */
   taskFileId?: string | null
   onBack: () => void
+  /**
+   * 检测预览模式（文档敏感信息检测（批次））：该管线不产出脱敏副本、也没有
+   * task_file 行，因此只渲染左栏原文，实体改为使用 externalEntities 注入。
+   * 默认 false，脱敏侧行为完全不变。
+   */
+  detectionOnly?: boolean
+  /** 检测侧已取回的实体（detectionOnly 时使用）。 */
+  externalEntities?: UnifiedEntity[]
+  externalEntitiesLoading?: boolean
 }
 
 /** "#295eff" -> "41, 94, 255" (entity config colours are hex). */
@@ -342,10 +351,18 @@ const RESIZE_STORAGE_KEY = 'doc-masking-compare-left-width'
 const DEFAULT_LEFT_WIDTH = 50
 const MIN_WIDTH = 20
 
-const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, taskFileId: requestedTaskFileId = null, onBack }) => {
+const ImageFileCompare: FC<ImageFileCompareProps> = ({
+  datasetId,
+  filePath,
+  taskFileId: requestedTaskFileId = null,
+  onBack,
+  detectionOnly = false,
+  externalEntities,
+  externalEntitiesLoading = false,
+}) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
-  const [loadingMasked, setLoadingMasked] = useState(true)
+  const [loadingMasked, setLoadingMasked] = useState(!detectionOnly)
   const [maskedNotFound, setMaskedNotFound] = useState(false)
   const [taskFileId, setTaskFileId] = useState<string | null>(null)
   const [showSidebar, setShowSidebar] = useState(true)
@@ -355,10 +372,12 @@ const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, task
   const { data: entitiesData } = useQuery({
     queryKey: ['doc-masking-file-entities', datasetId, taskFileId],
     queryFn: () => getMaskedTaskFileEntities(datasetId, taskFileId as string),
-    enabled: !!taskFileId,
+    enabled: !!taskFileId && !detectionOnly,
   })
 
   const entities = useMemo<UnifiedEntity[]>(() => {
+    if (detectionOnly)
+      return externalEntities ?? []
     if (!entitiesData)
       return []
     return (entitiesData.image_entities || []).map((e: MaskedImageEntity, i) => ({
@@ -372,7 +391,7 @@ const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, task
       image_index: e.image_index,
       image_bbox: e.image_bbox,
     }))
-  }, [entitiesData])
+  }, [detectionOnly, externalEntities, entitiesData])
 
   // uid -> entity palette hex, reused by the persistent overlays, the pulse
   // colour family and the connecting line stroke.
@@ -411,6 +430,9 @@ const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, task
   const originalName = filePath.split(/[\\/]/).pop() || filePath
 
   useEffect(() => {
+    // 检测预览没有脱敏副本，跳过“找脱敏版本”的查询。
+    if (detectionOnly)
+      return
     let cancelled = false
     getMaskedFileByOriginalPath(datasetId, filePath, requestedTaskFileId)
       .then((res) => {
@@ -434,7 +456,7 @@ const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, task
     return () => {
       cancelled = true
     }
-  }, [datasetId, filePath, requestedTaskFileId])
+  }, [datasetId, filePath, requestedTaskFileId, detectionOnly])
 
   const containerRef = useRef<HTMLDivElement>(null)
   const [leftPercent, setLeftPercent] = useState<number>(() => {
@@ -509,7 +531,7 @@ const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, task
             <span className="truncate system-sm-semibold text-text-secondary" title={originalName}>{originalName}</span>
           </div>
           <div className="flex shrink-0 items-center">
-            {taskFileId && (
+            {(taskFileId || detectionOnly) && (
               <button
                 type="button"
                 aria-label={t('docMasking.toggleEntitySidebar', { ns: 'datasetDocuments' })}
@@ -534,7 +556,7 @@ const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, task
         >
           <div
             className="flex min-w-0 shrink-0 flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg"
-            style={{ width: `${leftPercent}%` }}
+            style={{ width: detectionOnly ? '100%' : `${leftPercent}%` }}
           >
             <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
               <span className="i-ri-image-line size-4 shrink-0 text-text-tertiary" />
@@ -556,59 +578,63 @@ const ImageFileCompare: FC<ImageFileCompareProps> = ({ datasetId, filePath, task
             </div>
           </div>
 
-          <div
-            onMouseDown={handleResizeStart}
-            className={`group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center ${
-              isDraggingRef.current ? 'bg-text-accent/30' : 'hover:bg-text-accent/20'
-            }`}
-          >
-            <div className={`h-8 w-0.5 rounded-full transition-colors ${
-              isDraggingRef.current ? 'bg-text-accent' : 'bg-text-tertiary/50 group-hover:bg-text-accent'
-            }`}
-            />
-          </div>
-
-          <div className="flex min-w-0 grow flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg">
-            <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
-              <span className="i-ri-image-line size-4 shrink-0 text-text-tertiary" />
-              <span className="truncate system-sm-semibold text-text-secondary" title={maskedName}>
-                {t('docMasking.maskedFileLabel', { ns: 'datasetDocuments', name: maskedName || '-' })}
-              </span>
-            </div>
-            <div className="relative min-h-0 grow">
-              {loadingMasked && <Loading type="area" />}
-              {!loadingMasked && maskedNotFound && (
-                <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
-                  {notFoundText}
-                </div>
-              )}
-              {!loadingMasked && !maskedNotFound && maskedPath && (
-                <ImagePreview
-                  datasetId={datasetId}
-                  path={maskedPath}
-                  mode="masked"
-                  errorText={loadErrorText}
-                  overlays={overlays}
-                  jumpUid={jumpUid}
-                  jumpNonce={jumpNonce}
-                  scrollRef={rightPreviewRef}
+          {!detectionOnly && (
+            <>
+              <div
+                onMouseDown={handleResizeStart}
+                className={`group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center ${
+                  isDraggingRef.current ? 'bg-text-accent/30' : 'hover:bg-text-accent/20'
+                }`}
+              >
+                <div className={`h-8 w-0.5 rounded-full transition-colors ${
+                  isDraggingRef.current ? 'bg-text-accent' : 'bg-text-tertiary/50 group-hover:bg-text-accent'
+                }`}
                 />
-              )}
-            </div>
-          </div>
+              </div>
 
-          {/* Connecting line between the selected entity's two overlays */}
-          <ConnectionOverlay
-            wrapperRef={containerRef}
-            leftRef={leftPreviewRef}
-            rightRef={rightPreviewRef}
-            jumpUid={jumpUid}
-            jumpNonce={jumpNonce}
-            colorMap={entityColorMap}
-          />
+              <div className="flex min-w-0 grow flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg">
+                <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
+                  <span className="i-ri-image-line size-4 shrink-0 text-text-tertiary" />
+                  <span className="truncate system-sm-semibold text-text-secondary" title={maskedName}>
+                    {t('docMasking.maskedFileLabel', { ns: 'datasetDocuments', name: maskedName || '-' })}
+                  </span>
+                </div>
+                <div className="relative min-h-0 grow">
+                  {loadingMasked && <Loading type="area" />}
+                  {!loadingMasked && maskedNotFound && (
+                    <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
+                      {notFoundText}
+                    </div>
+                  )}
+                  {!loadingMasked && !maskedNotFound && maskedPath && (
+                    <ImagePreview
+                      datasetId={datasetId}
+                      path={maskedPath}
+                      mode="masked"
+                      errorText={loadErrorText}
+                      overlays={overlays}
+                      jumpUid={jumpUid}
+                      jumpNonce={jumpNonce}
+                      scrollRef={rightPreviewRef}
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Connecting line between the selected entity's two overlays */}
+              <ConnectionOverlay
+                wrapperRef={containerRef}
+                leftRef={leftPreviewRef}
+                rightRef={rightPreviewRef}
+                jumpUid={jumpUid}
+                jumpNonce={jumpNonce}
+                colorMap={entityColorMap}
+              />
+            </>
+          )}
         </div>
 
-        {showSidebar && taskFileId && (
+        {showSidebar && (detectionOnly ? !externalEntitiesLoading : !!taskFileId) && (
           <MaskingEntitySidebar
             entities={entities}
             onEntityClick={handleEntityClick}

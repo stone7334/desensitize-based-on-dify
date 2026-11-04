@@ -49,6 +49,12 @@ class MemprivacyScopeType(TypeBase):
                        ``"start,end"`` 1-based inclusive indexes, negative
                        counts from the end, empty end = through the last
                        character; ``NULL`` masks every character (default).
+    - ``identifier_kind`` — GB/T 42460 identifier category for the
+                       de-identification grading feature: ``"direct"``
+                       (直接标识符, 附录 A) / ``"quasi"`` (准标识符, 附录 B) /
+                       ``NULL`` (不参与标识度评估，如安全凭证、通信内容).
+                       Builtin rows are seeded by migration; custom rows
+                       default to NULL and are admin-editable.
     - ``enabled``    — the per-type checkbox of the detection-scope feature
                        (replaces the ``mpscope`` code_dictionary rows).
     - ``ui_disabled``— admin lock: when True the type is permanently hidden
@@ -92,6 +98,12 @@ class MemprivacyScopeType(TypeBase):
     rule_note_en: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     aliases: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)
     mask_char_rule: Mapped[str | None] = mapped_column(sa.String(32), nullable=True, default=None)
+    identifier_kind: Mapped[str | None] = mapped_column(
+        sa.String(16),
+        nullable=True,
+        default=None,
+        comment="GB/T 42460 identifier category: direct / quasi / NULL (not an identifier)",
+    )
     is_builtin: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, server_default=sa.text("false"), default=False)
     sort_order: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     enabled: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, server_default=sa.text("true"), default=True)

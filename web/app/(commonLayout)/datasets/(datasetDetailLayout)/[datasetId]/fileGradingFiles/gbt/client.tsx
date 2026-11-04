@@ -28,7 +28,7 @@ const GbtGradingTrace: FC<{ datasetId: string }> = ({ datasetId }) => {
     enabled: !!recordId,
   })
 
-  const src = useMemo(() => (record ? buildGbtTraceUrl(record) : ''), [record])
+  const src = useMemo(() => (record ? buildGbtTraceUrl(record, datasetId, recordId) : ''), [record, datasetId, recordId])
 
   return (
     <div className="flex h-full flex-col bg-background-default-subtle">

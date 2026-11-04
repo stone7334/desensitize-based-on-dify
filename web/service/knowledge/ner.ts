@@ -619,6 +619,13 @@ export type MpScopeType = {
    * string / undefined = mask every character (the default).
    */
   mask_char_rule?: string
+  /**
+   * GB/T 42460 identifier category for the de-identification grading
+   * feature: 'direct' (直接标识符 / 附录 A), 'quasi' (准标识符 / 附录 B),
+   * or empty string / undefined (not an identifier — e.g. security
+   * credentials, communication content).
+   */
+  identifier_kind?: string
   is_builtin: boolean
   enabled: boolean
   /**
@@ -687,6 +694,7 @@ export type CreateMemprivacyCustomTypeRequest = {
   rule_en?: string
   rule_note_en?: string
   aliases?: string[]
+  identifier_kind?: string
 }
 
 export function createMemprivacyCustomType(

@@ -70,17 +70,37 @@ LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xls", "
 
 # Extra extensions the local-file browse endpoint lists only for the
 # doc-masking page (``masking=1`` query param).  PPTX files can be masked
-# (internal.pptx_mask) but the sensitive-detection pipeline has no pptx
-# extractor, so they must stay out of LOCAL_FILE_ALLOWED_EXTENSIONS (which
-# also gates detection task creation).  Audio containers are masked by
-# internal.audio_mask (FunASR SenseVoiceSmall, ffmpeg decode/encode) — same
-# masking-only restriction.  Video containers are masked by
-# internal.video_mask (方案A), which reuses the audio pipeline for the track
-# and adds a PP-OCR 画面文字 report for keyframes.
+# (internal.pptx_mask) but the kind=2 upload-and-index detection pipeline
+# parses documents through the knowledge-base extractors, whose pptx path
+# (UnstructuredPPTXExtractor) needs a configured unstructured API — so pptx
+# stays out of LOCAL_FILE_ALLOWED_EXTENSIONS (which also gates kind=2 task
+# creation).  The kind=3 offline pipeline (tasks/offline_detection_task.py)
+# detects pptx directly via internal.pptx_mask.mask_pptx_file instead and
+# needs no extractor; detection-side entry points widen the allowed set
+# with LOCAL_FILE_DETECTION_EXTRA_EXTENSIONS below.  Audio containers are
+# masked by internal.audio_mask (FunASR SenseVoiceSmall, ffmpeg
+# decode/encode) — same masking-only restriction.  Video containers are
+# masked by internal.video_mask (方案A), which reuses the audio pipeline
+# for the track and adds a PP-OCR 画面文字 report for keyframes.
 LOCAL_FILE_BROWSE_MASKING_EXTRA_EXTENSIONS: set[str] = {
     "pptx", "jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff",
     "wav", "mp3", "flac", "m4a", "aac", "ogg", "opus", "amr",
     "mp4", "mov", "m4v", "mkv", "avi", "webm", "flv", "wmv", "mpg", "mpeg", "ts",
+}
+
+# Extra extensions supported only by the kind=3 offline detection pipeline
+# (文档敏感信息检测（批次）): pptx is detected in place by
+# internal.pptx_mask.mask_pptx_file (text + slide-image coverage identical
+# to the doc-masking pipeline, which is the reference standard), and
+# standalone images are detected by internal.image_mask.mask_image_file
+# (whole-image OCR / Qwen2-VL + 0-1000 bbox entities, same schema the
+# masking pipeline stores).  Only the kind=3 entry points union this set in —
+# kind=2 (upload→index→detect via the knowledge-base extractors) must keep
+# rejecting these, and audio/video stay masking-only because the offline
+# masker dispatch has no branch for them.
+LOCAL_FILE_DETECTION_EXTRA_EXTENSIONS: set[str] = {
+    "pptx",
+    "jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff",
 }
 
 
@@ -1526,6 +1546,19 @@ class MemprivacyPromptLevelApi(Resource):
         return {"success": True, "level": row.level}, 200
 
 
+def _normalize_identifier_kind(value: object) -> str | None:
+    """Normalize the GB/T 42460 identifier-category value.
+
+    Accepts ``"direct"`` / ``"quasi"`` (case-insensitive); any other value
+    (empty string, None, unknown) maps to ``None`` = not an identifier,
+    which is how security credentials / communication content are stored.
+    """
+    text = str(value or "").strip().lower()
+    if text in {"direct", "quasi"}:
+        return text
+    return None
+
+
 @console_ns.route("/inner/raner/memprivacy-scope")
 class MemprivacyScopeApi(Resource):
     """Read/write the MemPrivacy detection taxonomy (text modes 2/3).
@@ -1569,6 +1602,7 @@ class MemprivacyScopeApi(Resource):
                 "rule_note_en": str(t.get("rule_note_en") or ""),
                 "aliases": list(t["aliases"]),
                 "mask_char_rule": str(t.get("mask_char_rule") or ""),
+                "identifier_kind": str(t.get("identifier_kind") or ""),
                 "is_builtin": bool(t["is_builtin"]),
                 "enabled": bool(t["enabled"]),
                 "ui_disabled": bool(t.get("ui_disabled") or False),
@@ -1809,6 +1843,10 @@ class MemprivacyCustomTypesApi(Resource):
                 "rule_en": fields.String(required=False, description="English rule fragment rendered into the prompt"),
                 "rule_note_en": fields.String(required=False, description="Optional *[Note]* sub-bullet"),
                 "aliases": fields.List(fields.String(), required=False, description="Variant labels"),
+                "identifier_kind": fields.String(
+                    required=False,
+                    description="GB/T 42460 identifier category: 'direct' / 'quasi' / empty (not an identifier)",
+                ),
             },
         )
     )
@@ -1825,6 +1863,7 @@ class MemprivacyCustomTypesApi(Resource):
         label_en = str(data.get("label_en") or "").strip()
         label_zh = str(data.get("label_zh") or "").strip()
         privacy_level = str(data.get("privacy_level") or "").strip().upper()
+        identifier_kind = _normalize_identifier_kind(data.get("identifier_kind"))
 
         if not label_en or not label_zh:
             return {"error": "label_en and label_zh are required"}, 400
@@ -1862,6 +1901,7 @@ class MemprivacyCustomTypesApi(Resource):
             rule_en=(str(data.get("rule_en") or "").strip() or None),
             rule_note_en=(str(data.get("rule_note_en") or "").strip() or None),
             aliases=",".join(aliases),
+            identifier_kind=identifier_kind,
             is_builtin=False,
             sort_order=int(max_sort) + 1,
             enabled=True,
@@ -1899,6 +1939,10 @@ class MemprivacyCustomTypeApi(Resource):
                 "rule_note_en": fields.String(required=False),
                 "aliases": fields.List(fields.String(), required=False),
                 "sort_order": fields.Integer(required=False),
+                "identifier_kind": fields.String(
+                    required=False,
+                    description="GB/T 42460 identifier category: 'direct' / 'quasi' / empty (not an identifier)",
+                ),
             },
         )
     )
@@ -1978,6 +2022,8 @@ class MemprivacyCustomTypeApi(Resource):
             if sort_order < 0:
                 return {"error": "sort_order must be >= 0"}, 400
             row.sort_order = sort_order
+        if "identifier_kind" in data:
+            row.identifier_kind = _normalize_identifier_kind(data["identifier_kind"])
 
         db.session.commit()
         # Builtin text fields are read from this table when the prompt is

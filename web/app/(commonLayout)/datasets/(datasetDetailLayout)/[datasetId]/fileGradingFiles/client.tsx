@@ -5,8 +5,7 @@ import { Button } from '@langgenius/dify-ui/button'
 import { cn } from '@langgenius/dify-ui/cn'
 import { Input } from '@langgenius/dify-ui/input'
 import { Select, SelectContent, SelectItem, SelectItemIndicator, SelectItemText, SelectTrigger } from '@langgenius/dify-ui/select'
-import { toast } from '@langgenius/dify-ui/toast'
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -17,7 +16,7 @@ import Loading from '@/app/components/base/loading'
 import FolderTree from '@/app/components/datasets/file-manager/folder-tree'
 import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
 import { useRouter } from '@/next/navigation'
-import { FILE_GRADES, gradeAllFiles, listFileGradingRecords } from '@/service/knowledge/file-grading'
+import { FILE_GRADES, listFileGradingRecords } from '@/service/knowledge/file-grading'
 import { fetchFolderTree, filterFolderTree, RESTRICTED_SYSTEM_FOLDER_KINDS } from '@/service/knowledge/file-manager'
 import { buildGbtTraceUrl } from './gbt/trace-url'
 import GradeStamp from './grade-stamp'
@@ -88,7 +87,6 @@ const GradeBadge: FC<{ grade: FileGrade, label: string }> = ({ grade, label }) =
 const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
   const { t } = useTranslation()
   const router = useRouter()
-  const queryClient = useQueryClient()
   const media = useBreakpoints()
   const isMobile = media === MediaType.mobile
 
@@ -315,17 +313,6 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
   const selectedRecord = records.find(r => r.id === selectedId) ?? records[0] ?? null
   const selectedIdResolved = selectedRecord?.id ?? null
 
-  const gradeAllMutation = useMutation({
-    mutationFn: () => gradeAllFiles(datasetId),
-    onSuccess: (res) => {
-      toast.success(t('center.gradeAllDone', { ns: 'fileGrading', graded: res.graded, total: res.total }))
-      queryClient.invalidateQueries({ queryKey: ['file-grading-records', datasetId] })
-    },
-    onError: (e: Error) => {
-      toast.error(e?.message || t('center.gradeAllFailed', { ns: 'fileGrading' }))
-    },
-  })
-
   const gradeLabel = (g: FileGrade): string => t(`grade.${g}`, { ns: 'fileGrading' })
 
   const topTypes = useMemo(
@@ -334,11 +321,6 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
   )
   const topTypeMax = topTypes[0]?.count ?? 0
 
-  const handleViewReport = () => {
-    if (selectedRecord)
-      router.push(`/datasets/${datasetId}/fileGradingFiles/report?recordId=${selectedRecord.id}`)
-  }
-
   const handleGbtTrace = () => {
     if (selectedRecord)
       router.push(`/datasets/${datasetId}/fileGradingFiles/gbt?recordId=${selectedRecord.id}`)
@@ -346,11 +328,7 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
 
   const handleOpenTraceInNewTab = () => {
     if (selectedRecord)
-      window.open(buildGbtTraceUrl(selectedRecord), '_blank', 'noopener,noreferrer')
-  }
-
-  const handleRecheck = () => {
-    router.push(`/datasets/${datasetId}/offlineDetection`)
+      window.open(buildGbtTraceUrl(selectedRecord, datasetId, selectedRecord.id), '_blank', 'noopener,noreferrer')
   }
 
   return (
@@ -368,32 +346,30 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button
             variant="primary"
-            disabled={gradeAllMutation.isPending}
-            onClick={() => gradeAllMutation.mutate()}
+            disabled
+            title="暂不可用，定级已迁移至「文件定级报告」入口实时计算"
           >
-            {gradeAllMutation.isPending && <span className="i-ri-loader-4-line size-4 animate-spin" aria-hidden="true" />}
-            {gradeAllMutation.isPending
-              ? t('center.grading', { ns: 'fileGrading' })
-              : t('center.gradeAll', { ns: 'fileGrading' })}
+            {t('center.gradeAll', { ns: 'fileGrading' })}
           </Button>
           <Button
-            variant="secondary"
-            disabled={!selectedRecord}
-            onClick={handleViewReport}
+            variant="primary"
+            disabled
+            title="暂不可用，定级报告已迁移至「文件定级报告」入口"
           >
             {t('center.viewReport', { ns: 'fileGrading' })}
-            <span className="i-ri-arrow-right-line size-4" aria-hidden="true" />
           </Button>
           <Button
-            variant="secondary"
+            variant="primary"
             disabled={!selectedRecord}
             onClick={handleGbtTrace}
           >
-            <span className="i-ri-file-chart-line size-4" aria-hidden="true" />
             {t('center.gbtReport', { ns: 'fileGrading' })}
           </Button>
-          <Button variant="secondary" onClick={handleRecheck}>
-            <span className="i-ri-refresh-line size-4" aria-hidden="true" />
+          <Button
+            variant="primary"
+            disabled
+            title="暂不可用，请从「敏感信息检测」菜单发起检测任务"
+          >
             {t('center.recheck', { ns: 'fileGrading' })}
           </Button>
           <button
@@ -559,8 +535,8 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                                       className={cn(
                                         'h-8 cursor-pointer border-b border-divider-subtle',
                                         active
-                                          ? 'bg-background-default-subtle'
-                                          : 'hover:bg-background-default-hover',
+                                          ? 'bg-[rgba(0,0,0,0.1)]'
+                                          : 'hover:bg-[rgba(0,0,0,0.07)]',
                                       )}
                                     >
                                       <td className="pl-3">
