@@ -144,6 +144,13 @@ class DetectionTask(TypeBase):
     current_file_name: Mapped[str | None] = mapped_column(sa.String(500), nullable=True, default=None)
     current_chunk_index: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     current_chunk_total: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
+    # Audio/video detection only: the masker stage currently running
+    # (audio: decode/vad/asr/detect; video: v_decode/v_vad/v_asr/v_adetect/
+    # v_frame/v_ocr/v_detect).  Mirrors ``DocMaskingTask.current_stage``;
+    # masking-only stages (mask/v_mask/v_paint/v_remux) are never reported
+    # here — the detection task discards the masked output, so the frontend
+    # renders only the detection stage bars.  NULL for other formats.
+    current_stage: Mapped[str | None] = mapped_column(sa.String(20), nullable=True, default=None)
     current_file_indexing_status: Mapped[str | None] = mapped_column(sa.String(50), nullable=True, default=None)
     current_file_completed_segments: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, server_default=sa.text("0"), default=0
@@ -239,6 +246,31 @@ class DetectionTaskFile(TypeBase):
     # kind 1/2 tasks.
     sensitive_text_entities: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     sensitive_image_entities: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    # Audio/video detection only: mirrors the columns on
+    # ``DocMaskingTaskFile`` (same maskers, same JSON shape):
+    # - ``transcript_segments``: VAD sentence segments from the audio masker
+    #   (``[{index, start_ms, end_ms, text}]``).
+    # - ``frame_ocr_segments``: complete OCR text of every stable video
+    #   picture (``[{index, start_ms, end_ms, text}]``).
+    # - ``images_masked_count``: integer, 0 for audio / non-image pipelines.
+    # Detection-only mode never writes masked copies, so images_masked_count
+    # stays 0; the masker output just records how many frame entities
+    # were actually paint-ready. NULL/default 0 for rows predating the
+    # migration and for non-audio/video formats.
+    transcript_segments: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    frame_ocr_segments: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    images_masked_count: Mapped[int] = mapped_column(
+        sa.Integer,
+        nullable=False,
+        server_default=sa.text("0"),
+        default=0,
+    )
+    # Audio/video detection only: per-stage progress trail consumed by the
+    # read-only history modal — ``[{stage, processed, total, status}]``, same
+    # JSON shape as ``DocMaskingTaskFile.progress_history``.  The detection
+    # task records only its detection stages (masking-only masker stages are
+    # filtered out); NULL when nothing was ever reported.
+    progress_history: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     uploaded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     detected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     total_tokens: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)

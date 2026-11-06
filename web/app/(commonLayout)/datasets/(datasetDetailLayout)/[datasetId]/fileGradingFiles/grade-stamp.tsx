@@ -1,21 +1,19 @@
 'use client'
 import type { FC } from 'react'
-import type { FileGrade } from '@/service/knowledge/file-grading'
 import { useId } from 'react'
 
-// Stamp ink colors follow the grade palette of the analysis page (slightly
+// Stamp ink colors follow the GB/T level palette of the trace page (slightly
 // deepened so the stamp reads like real ink on white paper).
-const GRADE_STAMP_COLORS: Record<FileGrade, string> = {
-  'PL4': '#dc2626',
-  'PL3-3': '#ea580c',
-  'PL3-2': '#d97706',
-  'PL3-1': '#2563eb',
-  'PL2': '#16a34a',
-  'PL1': '#6b7280',
+const GB_LEVEL_STAMP_COLORS: Record<number, string> = {
+  1: '#dc2626',
+  2: '#d97706',
+  3: '#16a34a',
+  4: '#6b7280',
 }
 
 type GradeStampProps = {
-  grade: FileGrade
+  /** GB/T 42460-2023 level (1~4); null = legacy row not yet re-graded. */
+  level: number | null
   /** Arc text around the ring, e.g. 敏感信息定级 · FILE GRADING · */
   arcText: string
   size?: number
@@ -26,13 +24,12 @@ type GradeStampProps = {
  * Circular grading seal: double outer ring, arc text via textPath, big grade
  * in the middle, tilted -8deg with a light distressed-ink texture.
  */
-const GradeStamp: FC<GradeStampProps> = ({ grade, arcText, size = 168, className }) => {
+const GradeStamp: FC<GradeStampProps> = ({ level, arcText, size = 168, className }) => {
   const stampId = useId().replace(/[^a-z0-9]/gi, '')
   const arcId = `grade-stamp-arc-${stampId}`
   const roughId = `grade-stamp-rough-${stampId}`
-  const color = GRADE_STAMP_COLORS[grade]
-  // PL3-3 / PL3-2 / PL3-1 are 5 chars — shrink the center text a bit.
-  const gradeFontSize = grade.length > 3 ? 30 : 40
+  const color = (level != null ? GB_LEVEL_STAMP_COLORS[level] : undefined) ?? '#6b7280'
+  const label = level != null ? `${level}级` : '—'
 
   return (
     <svg
@@ -42,7 +39,7 @@ const GradeStamp: FC<GradeStampProps> = ({ grade, arcText, size = 168, className
       className={className}
       style={{ transform: 'rotate(-8deg)' }}
       role="img"
-      aria-label={grade}
+      aria-label={label}
     >
       <defs>
         <path
@@ -69,12 +66,12 @@ const GradeStamp: FC<GradeStampProps> = ({ grade, arcText, size = 168, className
           textAnchor="middle"
           dominantBaseline="central"
           fill={color}
-          fontSize={gradeFontSize}
+          fontSize={36}
           fontWeight="800"
           fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
           letterSpacing="1"
         >
-          {grade}
+          {label}
         </text>
         {/* inner ticks above/below the grade, like a real seal */}
         <line x1="56" y1="66" x2="144" y2="66" stroke={color} strokeWidth="1" opacity="0.6" />

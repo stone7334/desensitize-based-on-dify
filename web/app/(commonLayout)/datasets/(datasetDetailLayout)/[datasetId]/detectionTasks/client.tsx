@@ -99,23 +99,37 @@ const VIDEO_STAGE_ORDER = [
 // 历史进度行的计数单位：画面相关阶段按帧计数，其余按段计数
 const FRAME_UNIT_STAGES = new Set(['v_frame', 'v_ocr', 'v_detect'])
 
+// 文档敏感信息检测（kind=3）只渲染检测阶段子集：检测管线复用音频/视频
+// masker 但丢弃其脱敏产物，masking-only 阶段（mask/v_mask/v_paint/v_remux）
+// 在后端 report_stage 已过滤、不会出现在 current_stage / progress_history，
+// 这里再挡一层，保证检测任务 UI 永远不出现"脱敏"阶段条。
+const DETECTION_AUDIO_STAGE_ORDER = ['decode', 'vad', 'asr', 'detect']
+const DETECTION_VIDEO_STAGE_ORDER = ['v_decode', 'v_vad', 'v_asr', 'v_adetect', 'v_frame', 'v_ocr', 'v_detect']
+const MASKING_ONLY_STAGES = new Set(['mask', 'v_mask', 'v_paint', 'v_remux'])
+
 // 把文件的 progress_history 渲染成只读弹窗里的多行纯文本：
 // 已完成 → "音轨解码: 共 120 段, 已完成"；失败/中断 → "音轨转写: 60/120 段, 失败"
+// ``includeMaskingStages``：脱敏任务展示全部阶段；检测任务（kind=1/2/3）
+// 过滤 masking-only 阶段（音轨脱敏/涂遮/混流），与详情页阶段条口径一致。
 const formatProgressHistoryLines = (
   t: TFunction,
   entries: NonNullable<DetectionTaskFile['progress_history']>,
-): string => entries.map((e) => {
-  const labelKey = e.stage === 'paragraph'
-    ? 'docMasking.progressParagraph'
-    : MASKING_STAGE_LABEL_KEYS[e.stage]
-  // defaultValue 兼作未知 stage 的兜底文本（同时让动态 key 满足 i18next 严格类型）
-  const label = labelKey ? t(labelKey, { ns: 'datasetDocuments', defaultValue: e.stage }) : e.stage
-  const unit = t(FRAME_UNIT_STAGES.has(e.stage) ? 'docMasking.unitFrame' : 'docMasking.unitSegment', { ns: 'datasetDocuments' })
-  if (e.status === 'completed')
-    return t('docMasking.historyCompleted', { ns: 'datasetDocuments', label, total: e.total, unit })
-  const status = t(e.status === 'interrupted' ? 'docMasking.historyStatusInterrupted' : 'docMasking.historyStatusFailed', { ns: 'datasetDocuments' })
-  return t('docMasking.historyPartial', { ns: 'datasetDocuments', label, processed: e.processed, total: e.total, unit, status })
-}).join('\n')
+  includeMaskingStages = true,
+): string => entries
+  .filter(e => includeMaskingStages || !MASKING_ONLY_STAGES.has(e.stage))
+  .map((e) => {
+    const labelKey = e.stage === 'paragraph'
+      ? 'docMasking.progressParagraph'
+      : MASKING_STAGE_LABEL_KEYS[e.stage]
+    // defaultValue 兼作未知 stage 的兜底文本（同时让动态 key 满足 i18next 严格类型）
+    const label = labelKey ? t(labelKey, { ns: 'datasetDocuments', defaultValue: e.stage }) : e.stage
+    const unit = t(FRAME_UNIT_STAGES.has(e.stage) ? 'docMasking.unitFrame' : 'docMasking.unitSegment', { ns: 'datasetDocuments' })
+    if (e.status === 'completed')
+      return t('docMasking.historyCompleted', { ns: 'datasetDocuments', label, total: e.total, unit })
+    const status = t(e.status === 'interrupted' ? 'docMasking.historyStatusInterrupted' : 'docMasking.historyStatusFailed', { ns: 'datasetDocuments' })
+    return t('docMasking.historyPartial', { ns: 'datasetDocuments', label, processed: e.processed, total: e.total, unit, status })
+  })
+  .join('\n')
 
 // Backend list endpoints cap per-request limit at 100; the 全部 view fetches
 // every page of both sources and paginates the merged rows on the client.
@@ -887,6 +901,22 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     router.push(`/datasets/${datasetId}/documents/${documentId}`)
   }, [datasetId, router])
 
+  // 检测任务文件列表 → 独立预览页（offlineDetection/preview）。
+  // 所有检测产物（docx / pdf / mp4 / wav / 图片...）都走这个路由，
+  // 因为预览页有完整的扩展名 dispatch + entity sidebar（敏感信息项侧边栏）。
+  // 脱敏任务（kind=4）走 docMasking/preview — 同样的扩展名 dispatch + 左右
+  // 对比面板。两套预览页各自独立，互不可互（脱敏有 masked copy，检测没有）。
+  // 关键：kind 必须从文件所属任务推导，不能从当前选中任务的 kind 读——
+  // 在"全部"tab 下用户可能选中了脱敏任务但点击的是检测任务的文件。
+  const handlePreviewFile = useCallback((filePath: string) => {
+    // taskFiles 只包含当前选中任务的文件，taskDetail.kind 就是正确的 kind。
+    // 检测任务（kind=3）→ offlineDetection/preview
+    // 脱敏任务（kind=4）→ docMasking/preview
+    const isMasking = Number(taskDetail?.kind) === TASK_KIND_MASKING
+    const base = isMasking ? 'docMasking' : 'offlineDetection'
+    router.push(`/datasets/${datasetId}/${base}/preview?path=${encodeURIComponent(filePath)}`)
+  }, [datasetId, router, taskDetail?.kind])
+
   const handleApplyFilters = useCallback(() => {
     const filters: { name?: string, dateFrom?: string, dateTo?: string } = {}
     if (filterName.trim())
@@ -1002,17 +1032,50 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
     ? 'w-36'
     : 'w-[120px]'
 
-  // 当前文件要渲染的多阶段进度条顺序。视频回传 v_ 前缀的阶段名 → 视频
-  // 10 条（音轨 5 条：音轨解码 / 音轨切段 / 音轨转写 / 音轨文字检测 /
-  // 音轨脱敏，视轨 3 条：视轨关键帧抽样 / 视轨画面文字识别 /
-  // 视轨文字实体检测，输出 2 条：解码→画框→重编码 / 音轨混流输出）；音频回传
-  // decode/vad/asr/detect/mask → 音频 5 条；其余格式 null → 回退到单条
-  // "段落脱敏进度"。
-  const maskingStageOrder: readonly string[] | null = taskDetail?.current_stage?.startsWith('v_')
-    ? VIDEO_STAGE_ORDER
-    : (taskDetail?.current_stage && AUDIO_STAGE_ORDER.includes(taskDetail.current_stage))
-        ? AUDIO_STAGE_ORDER
-        : null
+  // 阶段进度条顺序：按任务类型取不同的阶段集合。
+  // 脱敏任务（kind=4）：视频回传 v_* → 全部 10 条（音轨 5 条：音轨解码 /
+  // 音轨切段 / 音轨转写 / 音轨文字检测 / 音轨脱敏，视轨 3 条：视轨关键帧
+  // 抽样 / 视轨画面文字识别 / 视轨文字实体检测，输出 2 条：解码→画框→
+  // 重编码 / 音轨混流输出），音频 5 条（decode…mask）；文档敏感信息检测
+  // （kind=3）：只渲染检测阶段子集（视频 7 条，音频 4 条）——检测管线丢弃
+  // 脱敏产物，masking-only 阶段不出现在 UI；其余格式 null → 回退到单条
+  // 通用进度条。
+  const stageBarOrder: readonly string[] | null = (() => {
+    const stage = taskDetail?.current_stage
+    if (!stage)
+      return null
+    const kind = Number(taskDetail?.kind)
+    if (kind === TASK_KIND_MASKING)
+      return stage.startsWith('v_') ? VIDEO_STAGE_ORDER : AUDIO_STAGE_ORDER.includes(stage) ? AUDIO_STAGE_ORDER : null
+    if (kind === TASK_KIND_OFFLINE_BATCH)
+      return stage.startsWith('v_') ? DETECTION_VIDEO_STAGE_ORDER : DETECTION_AUDIO_STAGE_ORDER.includes(stage) ? DETECTION_AUDIO_STAGE_ORDER : null
+    return null
+  })()
+
+  // 阶段进度条数据：current_stage 一定在 stageBarOrder 内（后端已过滤
+  // masking-only 阶段）；防御性 clamp：未知阶段视为全部完成而非全部 0%。
+  // 在组件体内算好（而非 JSX 内 IIFE），React Compiler 才能正常优化。
+  const stageBars: { stage: string, fillPct: number, counter: string }[] = (() => {
+    if (!stageBarOrder || !taskDetail)
+      return []
+    const rawIdx = stageBarOrder.indexOf(taskDetail.current_stage as string)
+    const currentIdx = rawIdx === -1 ? stageBarOrder.length : rawIdx
+    return stageBarOrder.map((stage, stageIdx) => {
+      const isDone = currentIdx > stageIdx
+      const isCurrent = currentIdx === stageIdx
+      const fillPct = isDone
+        ? 100
+        : isCurrent
+          ? Math.round((taskDetail.current_chunk_index / Math.max(taskDetail.current_chunk_total, 1)) * 100)
+          : 0
+      const counter = isCurrent
+        ? `${taskDetail.current_chunk_index}/${taskDetail.current_chunk_total}`
+        : isDone
+          ? '100%'
+          : ''
+      return { stage, fillPct, counter }
+    })
+  })()
 
   // 状态语义（后端已实现租户级严格串行调度，见 api/tasks/detection_task.py
   // 的 _try_claim_serial_execution）：RUNNING 表示任务正在执行检测全流程，
@@ -1546,6 +1609,34 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                       />
                                     </div>
                                   </div>
+                                  {/* 检测任务（kind=3）音频/视频管线：在侧边栏卡片里也显示
+                                      当前阶段的迷你进度条，对齐右侧详情面板的分阶段展示。
+                                      脱敏侧卡片保持原样不动。
+                                      current_stage 在后端已过滤 masking-only 阶段。 */}
+                                  {task.kind === TASK_KIND_OFFLINE_BATCH
+                                    && task.current_stage
+                                    && !MASKING_ONLY_STAGES.has(task.current_stage) && (
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="shrink-0 text-[10px] whitespace-nowrap text-text-tertiary">
+                                        {MASKING_STAGE_LABEL_KEYS[task.current_stage]
+                                          ? t(MASKING_STAGE_LABEL_KEYS[task.current_stage] as string, { ns: 'datasetDocuments' })
+                                          : task.current_stage}
+                                      </span>
+                                      <span className="shrink-0 text-[10px] font-medium text-text-accent tabular-nums">
+                                        {task.current_chunk_index}
+                                        /
+                                        {task.current_chunk_total}
+                                      </span>
+                                      <div className="h-[2px] min-w-0 flex-1 overflow-hidden rounded-full bg-util-colors-blue-brand-blue-brand-100">
+                                        <div
+                                          className="h-full rounded-full bg-util-colors-blue-blue-500 transition-[width] duration-300"
+                                          style={{
+                                            width: `${Math.round((task.current_chunk_index / Math.max(task.current_chunk_total, 1)) * 100)}%`,
+                                          }}
+                                        />
+                                      </div>
+                                    </div>
+                                  )}
                                 </div>
                               )}
                               {task.status === 'failed' && task.failed_files > 0 && (
@@ -1954,52 +2045,37 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           </div>
                         </div>
                       )}
-                      {/* 文档禁传检测（kind=3）复用脱敏的"段落进度"口径：
-                          masker 按批次回调段落进度到 current_chunk_*。
-                          视频/音频脱敏回传 current_stage 时一次性渲染全部
-                          阶段进度条（已完成→100%，当前→实时 done/total，
-                          未开始→0%）：视频 10 条（v_decode…v_remux），音频 5 条
-                          （decode…mask）；其余格式回退到单条"段落脱敏进度"。 */}
-                      {Number(taskDetail.kind) === TASK_KIND_MASKING && maskingStageOrder
+                      {/* 音频/视频文件按阶段渲染进度条：脱敏任务（kind=4）
+                          全部 10/5 条；文档禁传检测（kind=3）只渲染检测阶段
+                          子集（后端 report_stage 已过滤 masking-only 阶段，
+                          current_stage / progress_history 只含检测阶段）。
+                          已完成→100%，当前→实时 done/total，未开始→0%；
+                          其余格式回退到单条通用进度条。 */}
+                      {stageBarOrder
+                        && (Number(taskDetail.kind) === TASK_KIND_MASKING || Number(taskDetail.kind) === TASK_KIND_OFFLINE_BATCH)
                         ? (
                             <div className="space-y-2">
-                              {maskingStageOrder.map((stage) => {
-                                const currentIdx = maskingStageOrder.indexOf(taskDetail.current_stage as string)
-                                const stageIdx = maskingStageOrder.indexOf(stage)
-                                const isDone = currentIdx > stageIdx
-                                const isCurrent = currentIdx === stageIdx
-                                const fillPct = isDone
-                                  ? 100
-                                  : isCurrent
-                                    ? Math.round((taskDetail.current_chunk_index / Math.max(taskDetail.current_chunk_total, 1)) * 100)
-                                    : 0
-                                const counter = isCurrent
-                                  ? `${taskDetail.current_chunk_index}/${taskDetail.current_chunk_total}`
-                                  : isDone
-                                    ? '100%'
-                                    : ''
-                                return (
-                                  <div key={stage}>
-                                    <div className="flex items-center justify-between text-xs text-text-tertiary">
-                                      <span>{t(MASKING_STAGE_LABEL_KEYS[stage] as string, { ns: 'datasetDocuments' })}</span>
-                                      {counter && <span>{counter}</span>}
-                                    </div>
-                                    <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
-                                      <div
-                                        className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
-                                        style={{ width: `${fillPct}%` }}
-                                      />
-                                    </div>
+                              {stageBars.map(({ stage, fillPct, counter }) => (
+                                <div key={stage}>
+                                  <div className="flex items-center justify-between text-xs text-text-tertiary">
+                                    <span>{t(MASKING_STAGE_LABEL_KEYS[stage] as string, { ns: 'datasetDocuments' })}</span>
+                                    {counter && <span>{counter}</span>}
                                   </div>
-                                )
-                              })}
+                                  <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/20">
+                                    <div
+                                      className="h-full rounded-full bg-util-colors-blue-blue-400 transition-all duration-300"
+                                      style={{ width: `${fillPct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              ))}
                             </div>
                           )
                         : (
                             <div>
                               <div className="flex items-center justify-between text-xs text-text-tertiary">
                                 <span>
-                                  {(Number(taskDetail.kind) === TASK_KIND_MASKING || Number(taskDetail.kind) === TASK_KIND_OFFLINE_BATCH)
+                                  {Number(taskDetail.kind) === TASK_KIND_MASKING
                                     ? t('docMasking.progressParagraph', { ns: 'datasetDocuments' })
                                     : t('sensitiveDetection.progressChunk', { ns: 'datasetDocuments' })}
                                   :
@@ -2113,19 +2189,19 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                             aria-label={t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
                                             className="h-6 w-6 cursor-pointer rounded-md border-none p-1 hover:bg-state-base-hover"
                                             onClick={() => handleViewDocument(file.document_id!)}
+                                            title={t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
                                           >
-                                            <span className="i-ri-more-fill inline-block size-4 align-middle text-components-button-secondary-text" />
+                                            <span className="i-ri-book-open-line inline-block size-4 align-middle text-components-button-secondary-text" />
                                           </button>
                                         </div>
                                       )}
                                     </div>
                                     <h3
-                                      className={cn('truncate text-sm leading-5 font-normal text-text-primary', file.document_id && 'cursor-pointer hover:text-text-accent')}
+                                      className="cursor-pointer truncate text-sm leading-5 font-normal text-text-primary hover:text-text-accent"
                                       title={file.file_name}
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        if (file.document_id)
-                                          handleViewDocument(file.document_id)
+                                        handlePreviewFile(file.file_path)
                                       }}
                                     >
                                       <span className="font-normal text-text-tertiary">
@@ -2265,16 +2341,29 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                       <td>
                                         <div className="mr-6 flex max-w-[460px] items-center">
                                           <span
-                                            className="grow cursor-pointer truncate text-sm text-text-primary"
+                                            className="grow cursor-pointer truncate text-sm text-text-primary hover:text-text-accent"
                                             title={file.file_name}
                                             onClick={(e) => {
                                               e.stopPropagation()
-                                              if (file.document_id)
-                                                handleViewDocument(file.document_id)
+                                              handlePreviewFile(file.file_path)
                                             }}
                                           >
                                             {file.file_name}
                                           </span>
+                                          {file.document_id && (
+                                            <button
+                                              type="button"
+                                              className="ml-1 h-5 w-5 shrink-0 cursor-pointer rounded-md border-none p-0 hover:bg-state-base-hover"
+                                              title={t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
+                                              aria-label={t('sensitiveDetection.viewDetail', { ns: 'datasetDocuments' })}
+                                              onClick={(e) => {
+                                                e.stopPropagation()
+                                                handleViewDocument(file.document_id!)
+                                              }}
+                                            >
+                                              <span className="i-ri-book-open-line inline-block size-3.5 align-middle text-text-tertiary" />
+                                            </button>
+                                          )}
                                         </div>
                                       </td>
                                       <td className="w-24 px-3 py-1.5 text-xs text-text-tertiary">
@@ -2420,7 +2509,11 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                 {progressHistoryFile.file_name}
               </div>
               <pre className="mt-3 max-h-[50dvh] overflow-y-auto rounded-md bg-background-section-burn p-3 font-mono text-xs leading-5 whitespace-pre-wrap text-text-secondary">
-                {formatProgressHistoryLines(t, progressHistoryFile.progress_history ?? [])}
+                {formatProgressHistoryLines(
+                  t,
+                  progressHistoryFile.progress_history ?? [],
+                  Number(taskDetail?.kind) === TASK_KIND_MASKING,
+                )}
               </pre>
             </>
           )}

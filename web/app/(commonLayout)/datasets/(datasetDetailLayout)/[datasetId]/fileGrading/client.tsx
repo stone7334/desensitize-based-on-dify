@@ -1,7 +1,7 @@
 'use client'
 import type { EChartsOption } from 'echarts'
 import type { FC } from 'react'
-import type { FileGrade } from '@/service/knowledge/file-grading'
+import type { GbLevel } from '@/service/knowledge/file-grading'
 import { cn } from '@langgenius/dify-ui/cn'
 import { PaginationContent, PaginationNavigation, PaginationNext, PaginationPageJump, PaginationPageSize, PaginationPrevious, PaginationRoot } from '@langgenius/dify-ui/pagination'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
@@ -12,26 +12,22 @@ import { useTranslation } from 'react-i18next'
 import Loading from '@/app/components/base/loading'
 import { useDatasetDetailContextWithSelector } from '@/context/dataset-detail'
 import { useRouter } from '@/next/navigation'
-import { FILE_GRADES, getFileGradingSummary, listGradedFiles } from '@/service/knowledge/file-grading'
+import { GB_LEVELS, getFileGradingSummary, listGradedFiles } from '@/service/knowledge/file-grading'
 
-// Grade accents follow the design mockup: red (PL4) → orange → amber →
-// blue (PL3-1) → green (PL2) → gray (PL1, nothing detected).
-const GRADE_BADGE: Record<FileGrade, { bg: string, text: string, dot: string }> = {
-  'PL4': { bg: 'bg-red-50', text: 'text-red-600', dot: 'bg-red-500' },
-  'PL3-3': { bg: 'bg-orange-50', text: 'text-orange-600', dot: 'bg-orange-500' },
-  'PL3-2': { bg: 'bg-amber-50', text: 'text-amber-600', dot: 'bg-amber-500' },
-  'PL3-1': { bg: 'bg-blue-50', text: 'text-blue-600', dot: 'bg-blue-500' },
-  'PL2': { bg: 'bg-green-50', text: 'text-green-600', dot: 'bg-green-500' },
-  'PL1': { bg: 'bg-gray-100', text: 'text-gray-600', dot: 'bg-gray-400' },
+// GB/T 42460-2023 level accents: 1级 red (highest risk) → 2级 amber →
+// 3级 green → 4级 gray (no identifier).
+const GB_LEVEL_BADGE: Record<GbLevel, { bg: string, text: string, dot: string }> = {
+  1: { bg: 'bg-red-50', text: 'text-red-600', dot: 'bg-red-500' },
+  2: { bg: 'bg-amber-50', text: 'text-amber-600', dot: 'bg-amber-500' },
+  3: { bg: 'bg-green-50', text: 'text-green-600', dot: 'bg-green-500' },
+  4: { bg: 'bg-gray-100', text: 'text-gray-600', dot: 'bg-gray-400' },
 }
 
-const GRADE_DONUT_COLORS: Record<FileGrade, string> = {
-  'PL4': '#ef4444',
-  'PL3-3': '#f97316',
-  'PL3-2': '#eab308',
-  'PL3-1': '#3b82f6',
-  'PL2': '#22c55e',
-  'PL1': '#9ca3af',
+const GB_LEVEL_DONUT_COLORS: Record<GbLevel, string> = {
+  1: '#ef4444',
+  2: '#f59e0b',
+  3: '#22c55e',
+  4: '#9ca3af',
 }
 
 const formatNumber = (n: number): string => n.toLocaleString('zh-CN')
@@ -71,7 +67,7 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
   const router = useRouter()
   const dataset = useDatasetDetailContextWithSelector(s => s.dataset)
 
-  const [selectedGrade, setSelectedGrade] = useState<FileGrade | ''>('')
+  const [selectedLevel, setSelectedLevel] = useState<GbLevel | ''>('')
   const [selectedExt, setSelectedExt] = useState('')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(50)
@@ -82,26 +78,27 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
   })
 
   const { data: fileListData, isLoading: filesLoading } = useQuery({
-    queryKey: ['file-grading-files', datasetId, selectedGrade, page, pageSize],
+    queryKey: ['file-grading-files', datasetId, selectedLevel, page, pageSize],
     queryFn: () => listGradedFiles(datasetId, {
       page,
       limit: pageSize,
-      grade: selectedGrade || undefined,
+      gbLevel: selectedLevel || undefined,
     }),
     placeholderData: keepPreviousData,
   })
 
-  const gradeLabel = (grade: FileGrade): string => t(`grade.${grade}`, { ns: 'fileGrading' })
-  const gradeRule = (grade: FileGrade): string => t(`rule.${grade}`, { ns: 'fileGrading' })
+  const gbLevelLabel = (level: GbLevel): string => t(`gbLevel.${level}`, { ns: 'fileGrading' })
+  const gbLevelRule = (level: GbLevel): string => t(`rule.gb${level}`, { ns: 'fileGrading' })
+  const levelCount = (level: GbLevel): number => summary?.grade_counts?.[String(level)] ?? 0
 
   const gradeCounts = summary?.grade_counts
 
   const donutOption: EChartsOption = useMemo(() => {
     if (!gradeCounts)
       return {}
-    const data = FILE_GRADES
-      .filter(g => (gradeCounts[g] ?? 0) > 0)
-      .map(g => ({ name: t(`grade.${g}`, { ns: 'fileGrading' }), value: gradeCounts[g] ?? 0, itemStyle: { color: GRADE_DONUT_COLORS[g] } }))
+    const data = GB_LEVELS
+      .filter(level => (gradeCounts[String(level)] ?? 0) > 0)
+      .map(level => ({ name: t(`gbLevel.${level}`, { ns: 'fileGrading' }), value: gradeCounts[String(level)] ?? 0, itemStyle: { color: GB_LEVEL_DONUT_COLORS[level] } }))
     return {
       tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
       legend: {
@@ -182,20 +179,20 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
         axisLabel: { fontSize: 11, color: '#9ca3af' },
         splitLine: { lineStyle: { color: '#f3f4f6' } },
       },
-      series: (['PL4', 'PL3-3', 'PL3-2', 'PL3-1', 'PL2'] as FileGrade[]).map(g => ({
-        name: t(`grade.${g}`, { ns: 'fileGrading' }),
+      series: GB_LEVELS.map(level => ({
+        name: t(`gbLevel.${level}`, { ns: 'fileGrading' }),
         type: 'bar' as const,
         stack: 'total',
         barWidth: 26,
-        itemStyle: { color: GRADE_DONUT_COLORS[g] },
+        itemStyle: { color: GB_LEVEL_DONUT_COLORS[level] },
         emphasis: { focus: 'series' as const },
-        data: rows.map(r => r[g as 'PL4']),
+        data: rows.map(r => r[String(level) as '1']),
       })),
     }
   }, [summary, t])
 
-  // 14-day grading trend (line) — same chart as the analysis page, fed by
-  // the summary's trend_14d (PL3 sub-grades merged server-side).
+  // 14-day grading trend (line) — fed by the summary's trend_14d, one
+  // series per GB/T level.
   const trendOption: EChartsOption = useMemo(() => {
     const rows = summary?.trend_14d ?? []
     if (rows.length === 0)
@@ -221,37 +218,19 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
         axisLabel: { fontSize: 11, color: '#9ca3af' },
         splitLine: { lineStyle: { color: '#f3f4f6' } },
       },
-      series: [
-        {
-          name: t('grade.PL4', { ns: 'fileGrading' }),
-          type: 'line',
-          smooth: true,
-          symbolSize: 5,
-          itemStyle: { color: GRADE_DONUT_COLORS.PL4 },
-          data: rows.map(r => r.PL4),
-        },
-        {
-          name: t('analysis.trendPL3', { ns: 'fileGrading' }),
-          type: 'line',
-          smooth: true,
-          symbolSize: 5,
-          itemStyle: { color: GRADE_DONUT_COLORS['PL3-2'] },
-          data: rows.map(r => r.PL3),
-        },
-        {
-          name: t('grade.PL2', { ns: 'fileGrading' }),
-          type: 'line',
-          smooth: true,
-          symbolSize: 5,
-          itemStyle: { color: GRADE_DONUT_COLORS.PL2 },
-          data: rows.map(r => r.PL2),
-        },
-      ],
+      series: GB_LEVELS.map(level => ({
+        name: t(`gbLevel.${level}`, { ns: 'fileGrading' }),
+        type: 'line' as const,
+        smooth: true,
+        symbolSize: 5,
+        itemStyle: { color: GB_LEVEL_DONUT_COLORS[level] },
+        data: rows.map(r => r[`L${level}` as 'L1']),
+      })),
     }
   }, [summary, t])
 
-  const selectGrade = (grade: FileGrade | '') => {
-    setSelectedGrade(grade)
+  const selectLevel = (level: GbLevel | '') => {
+    setSelectedLevel(level)
     setPage(1)
   }
 
@@ -312,8 +291,8 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                         icon={<span className="i-ri-file-chart-line size-5" />}
                       />
                       <StatCard
-                        label={t('stats.pl4Files', { ns: 'fileGrading' })}
-                        value={formatNumber(gradeCounts?.PL4 ?? 0)}
+                        label={t('stats.level1Files', { ns: 'fileGrading' })}
+                        value={formatNumber(levelCount(1))}
                         accent="bg-red-100 text-red-600"
                         icon={<span className="i-ri-alarm-warning-line size-5" />}
                       />
@@ -405,22 +384,22 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-divider-subtle">
-                              {FILE_GRADES.filter(g => g !== 'PL1').map(g => (
-                                <tr key={g}>
+                              {GB_LEVELS.map(level => (
+                                <tr key={level}>
                                   <td className="px-2 py-1.5">
                                     <span className={cn(
                                       'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 system-xs-regular whitespace-nowrap',
-                                      GRADE_BADGE[g].bg,
-                                      GRADE_BADGE[g].text,
+                                      GB_LEVEL_BADGE[level].bg,
+                                      GB_LEVEL_BADGE[level].text,
                                     )}
                                     >
-                                      <span className={cn('h-1.5 w-1.5 rounded-full', GRADE_BADGE[g].dot)} />
-                                      {gradeLabel(g)}
+                                      <span className={cn('h-1.5 w-1.5 rounded-full', GB_LEVEL_BADGE[level].dot)} />
+                                      {gbLevelLabel(level)}
                                     </span>
                                   </td>
-                                  <td className="px-2 py-1.5 system-xs-regular text-text-tertiary">{gradeRule(g)}</td>
+                                  <td className="px-2 py-1.5 system-xs-regular text-text-tertiary">{gbLevelRule(level)}</td>
                                   <td className="px-2 py-1.5 text-right system-sm-medium text-text-secondary">
-                                    {formatNumber(gradeCounts?.[g] ?? 0)}
+                                    {formatNumber(levelCount(level))}
                                   </td>
                                 </tr>
                               ))}
@@ -435,9 +414,9 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                         />
                         <div className="space-y-3">
                           {([
-                            { label: t('analysis.coverageHigh', { ns: 'fileGrading' }), value: (gradeCounts?.PL4 ?? 0) + (gradeCounts?.['PL3-3'] ?? 0) + (gradeCounts?.['PL3-2'] ?? 0), color: 'bg-red-500' },
-                            { label: t('analysis.coverageMid', { ns: 'fileGrading' }), value: gradeCounts?.['PL3-1'] ?? 0, color: 'bg-blue-500' },
-                            { label: t('analysis.coverageLow', { ns: 'fileGrading' }), value: gradeCounts?.PL2 ?? 0, color: 'bg-green-500' },
+                            { label: t('analysis.coverageHigh', { ns: 'fileGrading' }), value: levelCount(1), color: 'bg-red-500' },
+                            { label: t('analysis.coverageMid', { ns: 'fileGrading' }), value: levelCount(2), color: 'bg-amber-500' },
+                            { label: t('analysis.coverageLow', { ns: 'fileGrading' }), value: levelCount(3) + levelCount(4), color: 'bg-green-500' },
                           ]).map(row => (
                             <div key={row.label}>
                               <div className="mb-1 flex items-center justify-between system-xs-regular">
@@ -499,7 +478,7 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                         />
                         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                           {visibleTopRisk.map((file) => {
-                            const badge = GRADE_BADGE[file.grade]
+                            const badge = GB_LEVEL_BADGE[file.gb_level]
                             return (
                               <div key={file.id} className="rounded-lg border border-divider-subtle p-3 transition-colors hover:bg-state-base-hover">
                                 <div className="flex items-center gap-2">
@@ -515,7 +494,7 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                                     {file.file_name}
                                   </button>
                                   <span
-                                    title={gradeRule(file.grade)}
+                                    title={gbLevelRule(file.gb_level)}
                                     className={cn(
                                       'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 system-xs-regular',
                                       badge.bg,
@@ -523,7 +502,7 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                                     )}
                                   >
                                     <span className={cn('h-1.5 w-1.5 rounded-full', badge.dot)} />
-                                    {gradeLabel(file.grade)}
+                                    {gbLevelLabel(file.gb_level)}
                                   </span>
                                 </div>
                                 <div className="mt-2 flex items-center justify-between gap-2">
@@ -554,10 +533,10 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                     <div className="mt-4 flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => selectGrade('')}
+                        onClick={() => selectLevel('')}
                         className={cn(
                           'rounded-full border px-3 py-1 system-xs-regular transition-colors',
-                          selectedGrade === ''
+                          selectedLevel === ''
                             ? 'border-text-accent bg-components-button-primary-bg text-text-primary-on-surface'
                             : 'border-divider-subtle bg-components-panel-bg text-text-secondary hover:bg-state-base-hover',
                         )}
@@ -566,15 +545,15 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                         {' '}
                         {formatNumber(summary.total_files)}
                       </button>
-                      {FILE_GRADES.map((g) => {
-                        const count = gradeCounts?.[g] ?? 0
-                        const active = selectedGrade === g
+                      {GB_LEVELS.map((level) => {
+                        const count = levelCount(level)
+                        const active = selectedLevel === level
                         return (
                           <button
-                            key={g}
+                            key={level}
                             type="button"
-                            title={gradeRule(g)}
-                            onClick={() => selectGrade(g)}
+                            title={gbLevelRule(level)}
+                            onClick={() => selectLevel(level)}
                             className={cn(
                               'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 system-xs-regular transition-colors',
                               active
@@ -582,8 +561,8 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                                 : 'border-divider-subtle bg-components-panel-bg text-text-secondary hover:bg-state-base-hover',
                             )}
                           >
-                            <span className={cn('h-1.5 w-1.5 rounded-full', GRADE_BADGE[g].dot)} />
-                            {gradeLabel(g)}
+                            <span className={cn('h-1.5 w-1.5 rounded-full', GB_LEVEL_BADGE[level].dot)} />
+                            {gbLevelLabel(level)}
                             {' '}
                             {formatNumber(count)}
                           </button>
@@ -596,11 +575,11 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                       <SectionTitle
                         icon={<span className="i-ri-file-list-3-line size-4" />}
                         title={t('fileList', { ns: 'fileGrading' })}
-                        action={selectedGrade
+                        action={selectedLevel !== ''
                           ? (
                               <button
                                 type="button"
-                                onClick={() => selectGrade('')}
+                                onClick={() => selectLevel('')}
                                 className="system-xs-regular text-text-accent hover:underline"
                               >
                                 {t('filter.clear', { ns: 'fileGrading' })}
@@ -650,15 +629,15 @@ const FileGrading: FC<{ datasetId: string }> = ({ datasetId }) => {
                                         </td>
                                         <td className="px-3 py-2.5">
                                           <span
-                                            title={gradeRule(file.grade)}
+                                            title={gbLevelRule(file.gb_level)}
                                             className={cn(
                                               'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 system-xs-regular',
-                                              GRADE_BADGE[file.grade].bg,
-                                              GRADE_BADGE[file.grade].text,
+                                              GB_LEVEL_BADGE[file.gb_level].bg,
+                                              GB_LEVEL_BADGE[file.gb_level].text,
                                             )}
                                           >
-                                            <span className={cn('h-1.5 w-1.5 rounded-full', GRADE_BADGE[file.grade].dot)} />
-                                            {gradeLabel(file.grade)}
+                                            <span className={cn('h-1.5 w-1.5 rounded-full', GB_LEVEL_BADGE[file.gb_level].dot)} />
+                                            {gbLevelLabel(file.gb_level)}
                                           </span>
                                         </td>
                                         <td className="px-3 py-2.5 system-sm-regular text-text-secondary">

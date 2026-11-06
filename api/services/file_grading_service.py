@@ -2,28 +2,28 @@
 
 Purpose
 -------
-Powers the 文件定级 (file grading) overview page.  After 本地脱敏检测
+Powers the 文件定级 (file grading) pages.  After 本地脱敏检测
 (offline batch detection) each file row in ``datasets_detection_task_files``
 carries the detected entities as JSON (``sensitive_text_entities`` /
 ``sensitive_image_entities``).  This service aggregates those rows into:
 
-- a per-file privacy grade (PL4 / PL3-3 / PL3-2 / PL3-1 / PL2 / PL1), and
+- a per-file GB/T 42460-2023 grade (1级 highest risk … 4级 no identifier), and
 - dataset-level summary statistics (grade counts, entity totals, type
   distribution).
 
-Grading rule ("higher rather than lower", mirroring the MemPrivacy prompt
-standards):
+Grading 口径
+------------
+As of 2026-11 the file grade uses the GB/T 42460-2023 pipeline exclusively
+(:func:`services.gbt_grading_service.compute_gb_level_for_entities`, default
+environment parameters):
 
-- any PL4-level entity           → ``PL4``
-- else PL3 entity count >= 20    → ``PL3-3``
-- else PL3 entity count 5..19    → ``PL3-2``
-- else PL3 entity count 1..4     → ``PL3-1``
-- else only PL2 entities (> 0)   → ``PL2``
-- else (file detected, 0 hits)   → ``PL1`` (nothing sensitive found)
+- no identifiers at all      → ``4级``
+- any direct identifier      → ``1级``
+- quasi-identifiers only     → quantitative: ``R < 可接受阈值`` → ``3级`` else ``2级``
 
-Entity level resolution order: ``privacy_level`` field (MemPrivacy output)
-→ ``code`` prefix (P2xx/P3xx/P4xx) → Chinese ``entity_type`` lookup
-(RaNER / regex / historical rows) → default PL2.
+The legacy PL pipeline (PL4 / PL3-3 / PL3-2 / PL3-1 / PL2 / PL1,
+``compute_file_grade``) is commented out below for reference; the database
+PL columns keep their historical values and are no longer updated.
 
 Dedup: the same ``file_path`` may have been detected by several tasks;
 only the latest detection (max ``detected_at``) is graded so the page
@@ -52,22 +52,25 @@ from models.user_upload import UserUploadFile, UserUploadFolder
 
 logger = logging.getLogger(__name__)
 
-# Grade keys returned to the frontend / used as filter values.
-GRADE_PL4 = "PL4"
-GRADE_PL3_3 = "PL3-3"
-GRADE_PL3_2 = "PL3-2"
-GRADE_PL3_1 = "PL3-1"
-GRADE_PL2 = "PL2"
-GRADE_PL1 = "PL1"
-ALL_GRADES = (GRADE_PL4, GRADE_PL3_3, GRADE_PL3_2, GRADE_PL3_1, GRADE_PL2, GRADE_PL1)
+# --- PL 口径（已停用，仅保留注释备查；界面与快照统一使用 GB/T 1级~4级） ---
+# GRADE_PL4 = "PL4"
+# GRADE_PL3_3 = "PL3-3"
+# GRADE_PL3_2 = "PL3-2"
+# GRADE_PL3_1 = "PL3-1"
+# GRADE_PL2 = "PL2"
+# GRADE_PL1 = "PL1"
+# ALL_GRADES = (GRADE_PL4, GRADE_PL3_3, GRADE_PL3_2, GRADE_PL3_1, GRADE_PL2, GRADE_PL1)
+
+# GB/T 42460-2023 等级（1级最高风险 ~ 4级无标识符），用作筛选值与统计键。
+GB_LEVELS = (1, 2, 3, 4)
 
 # 文档库文件标识：``filemanager://<file_id>/<original_name>``。定级记录沿用
 # 该标识保存文档库文件，因此「按目录过滤」用文件 id 前缀匹配即可。
 LIBRARY_FILE_PREFIX = "filemanager://"
 
-# PL3 sub-grade thresholds (confirmed with the user: 20+ / 5-19 / 1-4).
-PL3_COUNT_HIGH = 20
-PL3_COUNT_MID_MIN = 5
+# --- PL3 sub-grade thresholds (PL 口径，已停用) ---
+# PL3_COUNT_HIGH = 20
+# PL3_COUNT_MID_MIN = 5
 
 # Chinese entity-type fallbacks for rows without ``privacy_level``/``code``
 # (RaNER / regex engines and historical data).  Mirrors
@@ -99,12 +102,13 @@ _PL3_TYPES = {
 }
 
 
-class FileGradeInfo(TypedDict):
-    grade: str
-    pl4_count: int
-    pl3_count: int
-    pl2_count: int
-    entity_count: int
+# --- PL 口径文件定级（已停用，仅保留注释备查） ---
+# class FileGradeInfo(TypedDict):
+#     grade: str
+#     pl4_count: int
+#     pl3_count: int
+#     pl2_count: int
+#     entity_count: int
 
 
 class GradedFileRow(TypedDict):
@@ -114,11 +118,8 @@ class GradedFileRow(TypedDict):
     file_path: str
     ext: str
     file_size: int | None
-    grade: str
+    gb_level: int
     entity_count: int
-    pl4_count: int
-    pl3_count: int
-    pl2_count: int
     top_types: list[dict[str, Any]]
     detected_at: str | None
 
@@ -128,44 +129,41 @@ class TopRiskFile(TypedDict):
     file_name: str
     file_path: str
     ext: str
-    grade: str
+    gb_level: int
     entity_count: int
-    pl4_count: int
-    pl3_count: int
-    pl2_count: int
     top_types: list[dict[str, Any]]
 
 
-# Per-extension grade composition row for the stacked-bar chart. Grade keys
-# contain "-" (not valid in class-based TypedDict syntax), so the functional
-# form is required.
+# Per-extension grade composition row for the stacked-bar chart. Level keys
+# are numeric strings ("1"~"4", not valid in class-based TypedDict syntax),
+# so the functional form is required.
 ExtGradeRow = TypedDict(
     "ExtGradeRow",
     {
         "ext": str,
-        "PL4": int,
-        "PL3-3": int,
-        "PL3-2": int,
-        "PL3-1": int,
-        "PL2": int,
+        "1": int,
+        "2": int,
+        "3": int,
+        "4": int,
     },
 )
 
 
 class TrendDayRow(TypedDict):
-    """One day of the 14-day grading trend (PL3 sub-grades merged)."""
+    """One day of the 14-day grading trend, keyed by GB/T level."""
 
     date: str  # MM-DD
-    PL4: int
-    PL3: int
-    PL2: int
+    L1: int
+    L2: int
+    L3: int
+    L4: int
 
 
 class FileGradingSummary(TypedDict):
     total_files: int
-    grade_counts: dict[str, int]
+    grade_counts: dict[str, int]  # GB/T 等级 "1"~"4" → 文件数
     total_entities: int
-    high_risk_ratio: int  # PL3 及以上文件占比（百分比整数）
+    high_risk_ratio: int  # 1级文件占比（百分比整数）
     entity_type_distribution: list[dict[str, Any]]
     top_risk_files: list[TopRiskFile]
     ext_grade_distribution: list[ExtGradeRow]
@@ -197,38 +195,55 @@ def resolve_entity_level(entity: dict[str, Any]) -> str:
     return "PL2"
 
 
-def compute_file_grade(entities: list[dict[str, Any]]) -> FileGradeInfo:
-    """Compute the grade of one file from its detected-entity dicts."""
-    pl4 = pl3 = pl2 = 0
-    for entity in entities:
-        level = resolve_entity_level(entity)
-        if level == "PL4":
-            pl4 += 1
-        elif level == "PL3":
-            pl3 += 1
-        else:
-            pl2 += 1
+# --- PL 口径文件定级（已停用，仅保留注释备查） ---
+# 规则（"就高不就低"）：任意 PL4 → PL4；PL3 ≥ 20 → PL3-3；PL3 5~19 → PL3-2；
+# PL3 1~4 → PL3-1；仅 PL2 → PL2；无命中 → PL1。
+# def compute_file_grade(entities: list[dict[str, Any]]) -> FileGradeInfo:
+#     """Compute the grade of one file from its detected-entity dicts."""
+#     pl4 = pl3 = pl2 = 0
+#     for entity in entities:
+#         level = resolve_entity_level(entity)
+#         if level == "PL4":
+#             pl4 += 1
+#         elif level == "PL3":
+#             pl3 += 1
+#         else:
+#             pl2 += 1
+#
+#     if pl4 > 0:
+#         grade = GRADE_PL4
+#     elif pl3 >= PL3_COUNT_HIGH:
+#         grade = GRADE_PL3_3
+#     elif pl3 >= PL3_COUNT_MID_MIN:
+#         grade = GRADE_PL3_2
+#     elif pl3 > 0:
+#         grade = GRADE_PL3_1
+#     elif pl2 > 0:
+#         grade = GRADE_PL2
+#     else:
+#         grade = GRADE_PL1
+#
+#     return FileGradeInfo(
+#         grade=grade,
+#         pl4_count=pl4,
+#         pl3_count=pl3,
+#         pl2_count=pl2,
+#         entity_count=pl4 + pl3 + pl2,
+#     )
 
-    if pl4 > 0:
-        grade = GRADE_PL4
-    elif pl3 >= PL3_COUNT_HIGH:
-        grade = GRADE_PL3_3
-    elif pl3 >= PL3_COUNT_MID_MIN:
-        grade = GRADE_PL3_2
-    elif pl3 > 0:
-        grade = GRADE_PL3_1
-    elif pl2 > 0:
-        grade = GRADE_PL2
-    else:
-        grade = GRADE_PL1
 
-    return FileGradeInfo(
-        grade=grade,
-        pl4_count=pl4,
-        pl3_count=pl3,
-        pl2_count=pl2,
-        entity_count=pl4 + pl3 + pl2,
-    )
+def _load_scope_types() -> list[dict[str, Any]]:
+    """Load the MemPrivacy scope taxonomy once for a batch GB/T grading pass."""
+    from internal.memprivacy.memprivacy_infer import load_memprivacy_scope_context
+
+    return list(load_memprivacy_scope_context().types)
+
+
+def _compute_gb_level(entities: list[dict[str, Any]], scope_types: list[dict[str, Any]]) -> int:
+    """GB/T 42460-2023 等级（默认环境参数）。延迟导入避免循环依赖。"""
+    from services.gbt_grading_service import compute_gb_level_for_entities
+
+    return compute_gb_level_for_entities(entities, scope_types=scope_types)
 
 
 def _entity_type_key(entity: dict[str, Any]) -> str:
@@ -370,10 +385,15 @@ def _file_ext(file_name: str) -> str:
 
 
 def get_file_grading_summary(tenant_id: str, dataset_id: str) -> FileGradingSummary:
-    """Aggregate the dataset-wide grading summary for the overview page."""
-    latest = _load_latest_detections(tenant_id, dataset_id)
+    """Aggregate the dataset-wide grading summary for the overview page.
 
-    grade_counts = dict.fromkeys(ALL_GRADES, 0)
+    Per-file grade uses the GB/T 42460-2023 pipeline (default environment);
+    ``high_risk_ratio`` is the share of 1级 files among all graded files.
+    """
+    latest = _load_latest_detections(tenant_id, dataset_id)
+    scope_types = _load_scope_types()
+
+    grade_counts = {str(level): 0 for level in GB_LEVELS}
     total_entities = 0
     type_counter: Counter[str] = Counter()
     graded_rows: list[TopRiskFile] = []
@@ -386,27 +406,24 @@ def get_file_grading_summary(tenant_id: str, dataset_id: str) -> FileGradingSumm
 
     for row in latest.values():
         entities = _collect_entities(row)
-        info = compute_file_grade(entities)
-        grade_counts[info["grade"]] += 1
-        total_entities += info["entity_count"]
+        gb_level = _compute_gb_level(entities, scope_types)
+        level_key = str(gb_level)
+        grade_counts[level_key] += 1
+        total_entities += len(entities)
         file_types = Counter(_entity_type_key(entity) for entity in entities)
         type_counter.update(file_types)
         ext = _file_ext(row.file_name)
-        if info["grade"] != GRADE_PL1:
-            ext_grade_counts.setdefault(ext, Counter())[info["grade"]] += 1
+        ext_grade_counts.setdefault(ext, Counter())[level_key] += 1
         if row.detected_at is not None:
-            trend_by_day.setdefault(row.detected_at.date(), Counter())[info["grade"]] += 1
+            trend_by_day.setdefault(row.detected_at.date(), Counter())[level_key] += 1
         graded_rows.append(
             TopRiskFile(
                 id=row.id,
                 file_name=row.file_name,
                 file_path=row.file_path,
                 ext=ext,
-                grade=info["grade"],
-                entity_count=info["entity_count"],
-                pl4_count=info["pl4_count"],
-                pl3_count=info["pl3_count"],
-                pl2_count=info["pl2_count"],
+                gb_level=gb_level,
+                entity_count=len(entities),
                 top_types=[
                     {"entity_type": name, "count": count}
                     for name, count in file_types.most_common(5)
@@ -414,20 +431,18 @@ def get_file_grading_summary(tenant_id: str, dataset_id: str) -> FileGradingSumm
             )
         )
 
-    graded_total = sum(grade_counts[g] for g in ALL_GRADES if g != GRADE_PL1)
-    high_risk = sum(grade_counts[g] for g in (GRADE_PL4, GRADE_PL3_3, GRADE_PL3_2, GRADE_PL3_1))
-    high_risk_ratio = round(high_risk / graded_total * 100) if graded_total else 0
+    graded_total = sum(grade_counts.values())
+    high_risk_ratio = round(grade_counts["1"] / graded_total * 100) if graded_total else 0
 
     distribution = [
         {"entity_type": name, "count": count}
         for name, count in type_counter.most_common(10)
     ]
 
-    # Rank by grade severity first, then by entity amount.
-    grade_rank = {grade: index for index, grade in enumerate(ALL_GRADES)}
+    # Rank by GB/T level (1级 highest risk first), then by entity amount.
     top_risk = sorted(
-        (r for r in graded_rows if r["grade"] != GRADE_PL1),
-        key=lambda r: (grade_rank.get(r["grade"], len(ALL_GRADES)), -r["entity_count"]),
+        graded_rows,
+        key=lambda r: (r["gb_level"], -r["entity_count"]),
     )[:8]
 
     # Stacked-bar rows: busiest extensions first (total count desc, then ext).
@@ -435,15 +450,14 @@ def get_file_grading_summary(tenant_id: str, dataset_id: str) -> FileGradingSumm
         (
             {
                 "ext": ext,
-                "PL4": counter.get(GRADE_PL4, 0),
-                "PL3-3": counter.get(GRADE_PL3_3, 0),
-                "PL3-2": counter.get(GRADE_PL3_2, 0),
-                "PL3-1": counter.get(GRADE_PL3_1, 0),
-                "PL2": counter.get(GRADE_PL2, 0),
+                "1": counter.get("1", 0),
+                "2": counter.get("2", 0),
+                "3": counter.get("3", 0),
+                "4": counter.get("4", 0),
             }
             for ext, counter in ext_grade_counts.items()
         ),
-        key=lambda r: -(r["PL4"] + r["PL3-3"] + r["PL3-2"] + r["PL3-1"] + r["PL2"]),
+        key=lambda r: -(r["1"] + r["2"] + r["3"] + r["4"]),
     )
 
     # 14-day trend: fixed window ending today (Beijing), zero-filled so the
@@ -456,9 +470,10 @@ def get_file_grading_summary(tenant_id: str, dataset_id: str) -> FileGradingSumm
         trend_14d.append(
             TrendDayRow(
                 date=day.strftime("%m-%d"),
-                PL4=counter.get(GRADE_PL4, 0) if counter else 0,
-                PL3=sum(counter.get(g, 0) for g in (GRADE_PL3_3, GRADE_PL3_2, GRADE_PL3_1)) if counter else 0,
-                PL2=counter.get(GRADE_PL2, 0) if counter else 0,
+                L1=counter.get("1", 0) if counter else 0,
+                L2=counter.get("2", 0) if counter else 0,
+                L3=counter.get("3", 0) if counter else 0,
+                L4=counter.get("4", 0) if counter else 0,
             )
         )
 
@@ -479,21 +494,22 @@ def list_graded_files(
     dataset_id: str,
     page: int = 1,
     limit: int = 50,
-    grade: str | None = None,
+    gb_level: int | None = None,
     search: str = "",
 ) -> dict[str, Any]:
     """Return one graded row per file (latest detection wins), paginated.
 
-    ``grade`` filters by one of :data:`ALL_GRADES`; ``search`` does a
+    ``gb_level`` filters by one of :data:`GB_LEVELS`; ``search`` does a
     case-insensitive substring match on file name / path.
     """
     latest = _load_latest_detections(tenant_id, dataset_id)
+    scope_types = _load_scope_types()
 
     rows: list[GradedFileRow] = []
     for row in latest.values():
         entities = _collect_entities(row)
-        info = compute_file_grade(entities)
-        if grade and info["grade"] != grade:
+        level = _compute_gb_level(entities, scope_types)
+        if gb_level in GB_LEVELS and level != gb_level:
             continue
         if search:
             haystack = f"{row.file_name}\n{row.file_path}".lower()
@@ -509,11 +525,8 @@ def list_graded_files(
                 file_path=row.file_path,
                 ext=_file_ext(row.file_name),
                 file_size=row.file_size,
-                grade=info["grade"],
-                entity_count=info["entity_count"],
-                pl4_count=info["pl4_count"],
-                pl3_count=info["pl3_count"],
-                pl2_count=info["pl2_count"],
+                gb_level=level,
+                entity_count=len(entities),
                 top_types=[
                     {"entity_type": name, "count": count}
                     for name, count in type_counter.most_common(3)
@@ -534,32 +547,32 @@ def list_graded_files(
     }
 
 
-# --- Grading-record persistence (snapshot + report) ----------------------
+# --- Grading-record persistence (snapshot) --------------------------------
 
-# One-line Chinese disposal suggestion per grade, surfaced on the report.
-GRADE_SUGGESTIONS = {
-    GRADE_PL4: "立即进行脱敏或加密处理，限制访问权限，并评估泄露风险",
-    GRADE_PL3_3: "尽快进行脱敏处理，严格限制文件传播范围",
-    GRADE_PL3_2: "建议进行脱敏处理，控制访问与共享范围",
-    GRADE_PL3_1: "建议按需脱敏，避免对外共享原文",
-    GRADE_PL2: "注意内部使用规范，对外提供前进行人工复核",
-    GRADE_PL1: "未检出敏感信息，可按常规流程管理",
-}
-
-
-def _grading_rules() -> list[dict[str, str]]:
-    """Static grading-rule explanations (thresholds reference the constants)."""
-    return [
-        {"grade": GRADE_PL4, "description": "含任意 PL4 级敏感信息"},
-        {"grade": GRADE_PL3_3, "description": f"无 PL4 级信息，且 PL3 级信息 ≥ {PL3_COUNT_HIGH} 项"},
-        {
-            "grade": GRADE_PL3_2,
-            "description": f"无 PL4 级信息，且 PL3 级信息 {PL3_COUNT_MID_MIN}–{PL3_COUNT_HIGH - 1} 项",
-        },
-        {"grade": GRADE_PL3_1, "description": f"无 PL4 级信息，且 PL3 级信息 1–{PL3_COUNT_MID_MIN - 1} 项"},
-        {"grade": GRADE_PL2, "description": "仅含 PL2 级敏感信息（≥ 1 项）"},
-        {"grade": GRADE_PL1, "description": "已检测但未检出敏感信息"},
-    ]
+# --- PL 报告（已下线，仅保留注释备查；单文件报告由 GB/T trace 页承载） ---
+# GRADE_SUGGESTIONS = {
+#     GRADE_PL4: "立即进行脱敏或加密处理，限制访问权限，并评估泄露风险",
+#     GRADE_PL3_3: "尽快进行脱敏处理，严格限制文件传播范围",
+#     GRADE_PL3_2: "建议进行脱敏处理，控制访问与共享范围",
+#     GRADE_PL3_1: "建议按需脱敏，避免对外共享原文",
+#     GRADE_PL2: "注意内部使用规范，对外提供前进行人工复核",
+#     GRADE_PL1: "未检出敏感信息，可按常规流程管理",
+# }
+#
+#
+# def _grading_rules() -> list[dict[str, str]]:
+#     """Static grading-rule explanations (thresholds reference the constants)."""
+#     return [
+#         {"grade": GRADE_PL4, "description": "含任意 PL4 级敏感信息"},
+#         {"grade": GRADE_PL3_3, "description": f"无 PL4 级信息，且 PL3 级信息 ≥ {PL3_COUNT_HIGH} 项"},
+#         {
+#             "grade": GRADE_PL3_2,
+#             "description": f"无 PL4 级信息，且 PL3 级信息 {PL3_COUNT_MID_MIN}–{PL3_COUNT_HIGH - 1} 项",
+#         },
+#         {"grade": GRADE_PL3_1, "description": f"无 PL4 级信息，且 PL3 级信息 1–{PL3_COUNT_MID_MIN - 1} 项"},
+#         {"grade": GRADE_PL2, "description": "仅含 PL2 级敏感信息（≥ 1 项）"},
+#         {"grade": GRADE_PL1, "description": "已检测但未检出敏感信息"},
+#     ]
 
 
 def _new_report_no() -> str:
@@ -600,11 +613,14 @@ def _type_distribution(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def grade_all_files(tenant_id: str, dataset_id: str) -> dict[str, int]:
     """Grade every detected file of the dataset and upsert snapshot rows.
 
-    Re-grading keeps the existing ``report_no`` (so already-downloaded
-    reports stay valid) and refreshes ``graded_at``.  Zero-hit kind-3
-    files are included and grade to ``PL1``.
+    Per-file grade uses the GB/T 42460-2023 pipeline (default environment)
+    and is persisted to ``gb_level``.  Re-grading keeps the existing
+    ``report_no`` and refreshes ``graded_at``.  Zero-hit kind-3 files are
+    included and grade to ``4级`` (无标识符).  The legacy PL columns keep
+    their historical values and are no longer updated.
     """
     latest = _load_latest_detections(tenant_id, dataset_id, include_zero_hit=True)
+    scope_types = _load_scope_types()
 
     existing = {
         record.file_path: record
@@ -619,7 +635,7 @@ def grade_all_files(tenant_id: str, dataset_id: str) -> dict[str, int]:
     now = beijing_now()
     for row in latest.values():
         entities = _collect_entities(row)
-        info = compute_file_grade(entities)
+        gb_level = _compute_gb_level(entities, scope_types)
         file_path = row.file_path or row.file_name
 
         record = existing.get(file_path)
@@ -635,17 +651,69 @@ def grade_all_files(tenant_id: str, dataset_id: str) -> dict[str, int]:
 
         record.file_name = row.file_name
         record.ext = _file_ext(row.file_name)
-        record.grade = info["grade"]
-        record.pl4_count = info["pl4_count"]
-        record.pl3_count = info["pl3_count"]
-        record.pl2_count = info["pl2_count"]
-        record.entity_count = info["entity_count"]
+        record.gb_level = gb_level
+        record.entity_count = len(entities)
         record.type_distribution = _type_distribution(entities)
+        # grade-all uses the detection-snapshot pipeline so the source is
+        # always "detection"; rows re-graded via the 选中定级 button use
+        # collect_entities_with_source and may flip to "masking".
+        record.data_source = SOURCE_DETECTION
         record.detected_at = row.detected_at
         record.graded_at = now
 
     db.session.commit()
     return {"graded": len(latest), "total": len(latest)}
+
+
+MAX_REGRADE_RECORDS = 100
+
+
+def regrade_records(
+    tenant_id: str, dataset_id: str, record_ids: list[str]
+) -> dict[str, int]:
+    """Re-grade selected records using the 报告实时口径.
+
+    Reuses :func:`collect_entities_with_source` (脱敏优先 → 检测 data
+    source, whichever is newer) so the row numbers stay consistent with
+    the GB/T trace page.  The per-file grade is computed with the GB/T
+    42460-2023 pipeline (default environment) and persisted to
+    ``gb_level``; the legacy PL columns keep their historical values and
+    are no longer updated.  ``report_no`` is preserved across re-grades.
+
+    Caps at :data:`MAX_REGRADE_RECORDS` per call to keep the request bounded.
+    Records that are not found for the given (tenant, dataset, id) are
+    skipped silently — the returned count reflects rows that were actually
+    re-graded.
+    """
+    if not record_ids:
+        return {"graded": 0, "total": 0}
+
+    ids = list(dict.fromkeys(record_ids))[:MAX_REGRADE_RECORDS]
+
+    records = db.session.scalars(
+        select(FileGradingRecord).where(
+            FileGradingRecord.tenant_id == tenant_id,
+            FileGradingRecord.dataset_id == dataset_id,
+            FileGradingRecord.id.in_(ids),
+        )
+    ).all()
+
+    scope_types = _load_scope_types()
+    now = beijing_now()
+    for record in records:
+        entities, source_tag, data_ts = collect_entities_with_source(
+            tenant_id, dataset_id, record.file_path
+        )
+
+        record.gb_level = _compute_gb_level(entities, scope_types)
+        record.entity_count = len(entities)
+        record.type_distribution = _type_distribution(entities)
+        record.data_source = source_tag
+        record.detected_at = data_ts
+        record.graded_at = now
+
+    db.session.commit()
+    return {"graded": len(records), "total": len(ids)}
 
 
 def _serialize_record(record: FileGradingRecord) -> dict[str, Any]:
@@ -654,13 +722,11 @@ def _serialize_record(record: FileGradingRecord) -> dict[str, Any]:
         "file_name": record.file_name,
         "file_path": record.file_path,
         "ext": record.ext,
-        "grade": record.grade,
+        "gb_level": record.gb_level,
         "entity_count": record.entity_count,
-        "pl4_count": record.pl4_count,
-        "pl3_count": record.pl3_count,
-        "pl2_count": record.pl2_count,
         "type_distribution": record.type_distribution or [],
         "report_no": record.report_no,
+        "data_source": record.data_source,
         "detected_at": _iso(record.detected_at),
         "graded_at": _iso(record.graded_at),
     }
@@ -717,23 +783,24 @@ def list_file_grading_records(
     tenant_id: str,
     dataset_id: str,
     keyword: str | None = None,
-    grade: str | None = None,
+    gb_level: int | None = None,
     folder_id: str | None = None,
     page: int = 1,
     limit: int = 20,
 ) -> dict[str, Any]:
-    """Paginated grading-record list with keyword / grade / folder filters.
+    """Paginated grading-record list with keyword / GB/T level / folder filters.
 
-    ``folder_id`` scopes the list to files under that document-library folder
-    (including sub-folders). Records graded from local absolute paths have no
-    library folder, so they drop out whenever a folder is selected.
+    ``gb_level`` filters by one of :data:`GB_LEVELS`. ``folder_id`` scopes
+    the list to files under that document-library folder (including
+    sub-folders). Records graded from local absolute paths have no library
+    folder, so they drop out whenever a folder is selected.
     """
     stmt = select(FileGradingRecord).where(
         FileGradingRecord.tenant_id == tenant_id,
         FileGradingRecord.dataset_id == dataset_id,
     )
-    if grade and grade in ALL_GRADES:
-        stmt = stmt.where(FileGradingRecord.grade == grade)
+    if gb_level in GB_LEVELS:
+        stmt = stmt.where(FileGradingRecord.gb_level == gb_level)
     if keyword:
         like = f"%{keyword}%"
         stmt = stmt.where(
@@ -764,16 +831,12 @@ def list_file_grading_records(
     }
 
 
-def get_grading_report(tenant_id: str, dataset_id: str, record_id: str) -> dict[str, Any] | None:
-    """Full report payload for one grading record — real-time calculation.
+def get_file_grading_record(tenant_id: str, dataset_id: str, record_id: str) -> dict[str, Any] | None:
+    """Single persisted grading record (serialized), or ``None`` if missing.
 
-    Unlike the old snapshot-based implementation this function recomputes
-    every number (grade, PL counts, type distribution, hit detail) from
-    live masking rows first, falling back to detection rows when no
-    masking exists for the file.  The persisted ``FileGradingRecord``
-    is only used as a lookup key to resolve ``file_path`` / ``file_name``
-    / ``report_no``; its historical grade/pl2/pl3/pl4 columns are ignored
-    so the report always reflects the current source of truth.
+    Used by the GB/T trace page to resolve file name / path / report_no for
+    the iframe header; the trace itself is computed separately via
+    :func:`services.gbt_grading_service.build_gbt_trace`.
     """
     record = db.session.scalar(
         select(FileGradingRecord).where(
@@ -784,43 +847,67 @@ def get_grading_report(tenant_id: str, dataset_id: str, record_id: str) -> dict[
     )
     if record is None:
         return None
+    return _serialize_record(record)
 
-    # --- real-time entity resolution with source priority ---
-    entities, data_source, data_timestamp = collect_entities_with_source(
-        tenant_id, dataset_id, record.file_path
-    )
-    info = compute_file_grade(entities)
 
-    # --- rebuild hit detail grouped by entity type ---
-    grouped: dict[str, dict[str, Any]] = {}
-    for entity in entities:
-        key = _entity_type_key(entity)
-        item = grouped.setdefault(
-            key,
-            {"type": key, "level": resolve_entity_level(entity), "count": 0, "sample": ""},
-        )
-        item["count"] += 1
-        if not item["sample"]:
-            raw = _entity_sample_text(entity)
-            if raw:
-                item["sample"] = _mask_sample(raw)
-    detail = sorted(grouped.values(), key=lambda item: -item["count"])
-
-    return {
-        "report_no": record.report_no,
-        "file_name": record.file_name,
-        "file_path": record.file_path,
-        "ext": record.ext,
-        "grade": info["grade"],
-        "entity_count": info["entity_count"],
-        "pl4_count": info["pl4_count"],
-        "pl3_count": info["pl3_count"],
-        "pl2_count": info["pl2_count"],
-        "type_distribution": _type_distribution(entities),
-        "detail": detail,
-        "detected_at": _iso(data_timestamp),
-        "graded_at": _iso(beijing_now()),
-        "data_source": data_source,
-        "rules": _grading_rules(),
-        "suggestion": GRADE_SUGGESTIONS.get(info["grade"], ""),
-    }
+# --- PL 单文件报告（已下线，仅保留注释备查；由 GB/T trace 页替代） ---
+# def get_grading_report(tenant_id: str, dataset_id: str, record_id: str) -> dict[str, Any] | None:
+#     """Full report payload for one grading record — real-time calculation.
+#
+#     Unlike the old snapshot-based implementation this function recomputes
+#     every number (grade, PL counts, type distribution, hit detail) from
+#     live masking rows first, falling back to detection rows when no
+#     masking exists for the file.  The persisted ``FileGradingRecord``
+#     is only used as a lookup key to resolve ``file_path`` / ``file_name``
+#     / ``report_no``; its historical grade/pl2/pl3/pl4 columns are ignored
+#     so the report always reflects the current source of truth.
+#     """
+#     record = db.session.scalar(
+#         select(FileGradingRecord).where(
+#             FileGradingRecord.id == record_id,
+#             FileGradingRecord.tenant_id == tenant_id,
+#             FileGradingRecord.dataset_id == dataset_id,
+#         )
+#     )
+#     if record is None:
+#         return None
+#
+#     # --- real-time entity resolution with source priority ---
+#     entities, data_source, data_timestamp = collect_entities_with_source(
+#         tenant_id, dataset_id, record.file_path
+#     )
+#     info = compute_file_grade(entities)
+#
+#     # --- rebuild hit detail grouped by entity type ---
+#     grouped: dict[str, dict[str, Any]] = {}
+#     for entity in entities:
+#         key = _entity_type_key(entity)
+#         item = grouped.setdefault(
+#             key,
+#             {"type": key, "level": resolve_entity_level(entity), "count": 0, "sample": ""},
+#         )
+#         item["count"] += 1
+#         if not item["sample"]:
+#             raw = _entity_sample_text(entity)
+#             if raw:
+#                 item["sample"] = _mask_sample(raw)
+#     detail = sorted(grouped.values(), key=lambda item: -item["count"])
+#
+#     return {
+#         "report_no": record.report_no,
+#         "file_name": record.file_name,
+#         "file_path": record.file_path,
+#         "ext": record.ext,
+#         "grade": info["grade"],
+#         "entity_count": info["entity_count"],
+#         "pl4_count": info["pl4_count"],
+#         "pl3_count": info["pl3_count"],
+#         "pl2_count": info["pl2_count"],
+#         "type_distribution": _type_distribution(entities),
+#         "detail": detail,
+#         "detected_at": _iso(data_timestamp),
+#         "graded_at": _iso(beijing_now()),
+#         "data_source": data_source,
+#         "rules": _grading_rules(),
+#         "suggestion": GRADE_SUGGESTIONS.get(info["grade"], ""),
+#     }

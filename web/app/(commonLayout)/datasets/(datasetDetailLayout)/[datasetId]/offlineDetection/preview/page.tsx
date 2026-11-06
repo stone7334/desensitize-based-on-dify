@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { use, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import Loading from '@/app/components/base/loading'
+import AudioFileCompare from '@/app/components/datasets/doc-masking/components/audio-file-compare'
 import HtmlFileCompare from '@/app/components/datasets/doc-masking/components/html-file-compare'
 import ImageFileCompare from '@/app/components/datasets/doc-masking/components/image-file-compare'
 import MaskingFileCompare from '@/app/components/datasets/doc-masking/components/masking-file-compare'
@@ -32,6 +33,12 @@ type XlsxLocationFields = { sheet_index?: number, row?: number, col?: number }
 
 /** 独立图片格式（与后端 LOCAL_FILE_DETECTION_EXTRA_EXTENSIONS 的图片部分对齐）。 */
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'bmp', 'webp', 'tif', 'tiff'])
+
+/** 音频容器扩展名（与后端 AUDIO_EXTENSIONS 保持一致，走 audio_mask 管线）。 */
+const AUDIO_EXTS = new Set(['wav', 'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'amr'])
+
+/** 视频容器扩展名（与后端 VIDEO_EXTENSIONS 保持一致，走 video_mask 方案A 管线）。 */
+const VIDEO_EXTS = new Set(['mp4', 'mov', 'm4v', 'mkv', 'avi', 'webm', 'flv', 'wmv', 'mpg', 'mpeg', 'ts'])
 
 /**
  * 文档禁传检测（批量任务）detection-result preview window.
@@ -157,6 +164,11 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
       kind: 'image' as const,
       image_index: e.image_index,
       image_bbox: e.image_bbox,
+      // Video frame entities from video_mask: carry timeline positions so
+      // AudioFileCompare can show frame OCR tab, sidebar click seeking
+      // and playhead highlight — same contract as doc-masking-tasks.
+      frameStartMs: (e as MaskedImageEntity & { frame_start_ms?: number }).frame_start_ms,
+      frameUnmatched: (e as MaskedImageEntity & { frame_unmatched?: boolean }).frame_unmatched,
       // OCR-only per-character boxes: XlsxFileCompare's jumpToImage prefers
       // them to centre the pulse on the hit text; dropping them here would
       // fall back to the whole OCR row (same standard as the masking preview).
@@ -246,6 +258,45 @@ const OfflineDetectionPreviewPage = (props: IProps) => {
         entitiesLoading={entitiesLoading}
         taskFileId={taskFile?.id}
         dataLoader={htmlLoader}
+      />
+    )
+  }
+
+  // Audio containers — detectionOnly single-panel mode (no masked track,
+  // scroll sync, connecting line), original audio player + transcript
+  // highlight driven by the detection-line entities / transcript_segments.
+  if (AUDIO_EXTS.has(extension)) {
+    return (
+      <AudioFileCompare
+        datasetId={datasetId}
+        filePath={filePath}
+        onBack={handleBack}
+        mediaKind="audio"
+        detectionOnly
+        entities={entities}
+        entitiesLoading={entitiesLoading}
+        taskFileId={taskFile?.id ?? null}
+        transcriptSegments={entitiesData?.transcript_segments}
+      />
+    )
+  }
+
+  // Video containers — same AudioFileCompare component, mediaKind='video'
+  // drives the <video> player + frame OCR tab (画面文字) alongside the
+  // audio-track transcript tab.
+  if (VIDEO_EXTS.has(extension)) {
+    return (
+      <AudioFileCompare
+        datasetId={datasetId}
+        filePath={filePath}
+        onBack={handleBack}
+        mediaKind="video"
+        detectionOnly
+        entities={entities}
+        entitiesLoading={entitiesLoading}
+        taskFileId={taskFile?.id ?? null}
+        transcriptSegments={entitiesData?.transcript_segments}
+        frameOcrSegments={entitiesData?.frame_ocr_segments}
       />
     )
   }

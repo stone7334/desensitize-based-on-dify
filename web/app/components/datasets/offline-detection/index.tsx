@@ -75,6 +75,27 @@ const DETECTION_PREVIEW_EXTS = new Set([
   'webp',
   'tif',
   'tiff',
+  // Audio containers (mirror backend AUDIO_EXTENSIONS; AudioFileCompare + mediaKind='audio')
+  'wav',
+  'mp3',
+  'flac',
+  'm4a',
+  'aac',
+  'ogg',
+  'opus',
+  'amr',
+  // Video containers (mirror backend VIDEO_EXTENSIONS; AudioFileCompare + mediaKind='video')
+  'mp4',
+  'mov',
+  'm4v',
+  'mkv',
+  'avi',
+  'webm',
+  'flv',
+  'wmv',
+  'mpg',
+  'mpeg',
+  'ts',
 ])
 
 const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
@@ -181,8 +202,13 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
   }, [datasetId, refetchTaskList])
 
   // Poll task progress when running
+  // 轮询任务进度：running 与 pending（排队等待 worker 抢占）都要轮询。
+  // run 接口返回的是 pending，若只认 running 则轮询不会启动，worker 转成
+  // running 后页面收不到任何更新，状态停在「未检测」、进度条不动。
+  const isActiveTaskStatus = (status: string) => status === 'running' || status === 'pending'
+
   useEffect(() => {
-    if (!currentTask || currentTask.status !== 'running') {
+    if (!currentTask || !isActiveTaskStatus(currentTask.status)) {
       if (taskPollRef.current) {
         clearInterval(taskPollRef.current)
         taskPollRef.current = null
@@ -196,7 +222,8 @@ const OfflineDetection: FC<IOfflineDetectionProps> = ({ datasetId }) => {
         setCurrentTask(progress.task)
         setTaskFiles(progress.files)
 
-        if (progress.task.status !== 'running') {
+        // 仅在终态（完成/失败/中断）停止轮询；pending → running 时继续。
+        if (!isActiveTaskStatus(progress.task.status)) {
           if (taskPollRef.current) {
             clearInterval(taskPollRef.current)
             taskPollRef.current = null

@@ -480,11 +480,16 @@ def _run_offline_detection_task_impl(self, task_id: str):
 
     # Per-format maskers dispatched by file extension — the SAME public
     # maskers 批量文档本地脱敏 uses (doc/docx, xls/xlsx, pdf, pptx, txt,
-    # html, csv, standalone image).  The masked objects they return are
-    # DISCARDED below — save() is never called, so the pipeline never
-    # produces files on disk.
+    # html, csv, standalone image, audio containers, video containers).
+    # The masked objects they return are DISCARDED below — save() is never
+    # called, so the pipeline never produces files on disk.
     # 与 doc_masking_task.py 保持一致的分发：csv 用 csv_mask，txt 用 txt_mask，
-    # 两种都走逐行/逐单元格检测 + 逐实体偏移。
+    # audio/video 直接复用 mask_audio_file / mask_video_file（同一套 FunASR
+    # SenseVoiceSmall + PP-OCR 管线），返回对象的 stats["transcript_segments"]
+    # 和 stats["frame_ocr_segments"] 会写入 DetectionTaskFile 新列供前端
+    # 预览使用。
+    from internal.audio_mask.masker import AUDIO_EXTENSIONS as AUDIO_EXTS
+    from internal.audio_mask.masker import mask_audio_file
     from internal.csv_mask.masker import mask_csv_file
     from internal.docx_mask.masker import mask_docx_file
     from internal.html_mask.masker import mask_html_file
@@ -493,6 +498,8 @@ def _run_offline_detection_task_impl(self, task_id: str):
     from internal.pptx_mask.masker import mask_pptx_file
     from internal.raner_local.raner_infer import collect_detection_usage
     from internal.txt_mask.masker import mask_txt_file
+    from internal.video_mask.masker import VIDEO_EXTENSIONS as VIDEO_EXTS
+    from internal.video_mask.masker import mask_video_file
     from internal.xlsx_mask.masker import mask_xlsx_file
 
     _IMAGE_EXTS = ("jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff")
@@ -501,6 +508,20 @@ def _run_offline_detection_task_impl(self, task_id: str):
         # 与 doc_masking_task.py 完全一致的扩展名解析（脱敏侧为正确标准）：
         # os.path.splitext + lower + 去点，确保 .doc/.docx 等判定零差异。
         ext = os.path.splitext(file_name)[1].lower().lstrip(".")
+        if ext in VIDEO_EXTS:
+            # Videos (方案A) are detected by internal.video_mask: the audio
+            # track is handed to the audio_mask speech pipeline verbatim
+            # (VAD + SenseVoiceSmall + shared detection), keyframes sampled
+            # at 1 fps are run through PP-OCR to produce the 画面文字 report.
+            # Masked copy is never saved — this is detection-only.
+            return mask_video_file
+        if ext in AUDIO_EXTS:
+            # Audio containers are detected by internal.audio_mask: fsmn-vad
+            # splits the waveform into sentence segments, SenseVoiceSmall
+            # transcribes each, the joined texts run through the shared
+            # detection entry. stats["transcript_segments"] rides along for
+            # the preview page's transcript highlight.
+            return mask_audio_file
         if ext == "csv":
             return mask_csv_file
         if ext in ("xlsx", "xls"):
@@ -565,10 +586,26 @@ def _run_offline_detection_task_impl(self, task_id: str):
                 started_at=task_file.started_at or beijing_now(),
             )
         )
+        # Pre-seed the running stage per file type so the frontend renders the
+        # correct multi-bar layout (audio 4 bars / video 7 bars) immediately
+        # after a file switches, before the masker's first real stage_cb
+        # fires — same convention as doc_masking_task (脱敏侧为正确标准).
+        # Non-audio/video formats clear the stage → the frontend falls back
+        # to the single generic progress bar.
+        _file_ext = os.path.splitext(task_file.file_name)[1].lower().lstrip(".")
+        from internal.audio_mask.masker import AUDIO_EXTENSIONS as _SEED_AUDIO_EXTS
+        from internal.video_mask.masker import VIDEO_EXTENSIONS as _SEED_VIDEO_EXTS
+
+        if _file_ext in _SEED_VIDEO_EXTS:
+            _file_stage_seed: str | None = "v_decode"
+        elif _file_ext in _SEED_AUDIO_EXTS:
+            _file_stage_seed = "decode"
+        else:
+            _file_stage_seed = None
         db.session.execute(
             DetectionTask.__table__.update()
             .where(DetectionTask.id == task_id)
-            .values(current_chunk_index=0, current_chunk_total=0)
+            .values(current_chunk_index=0, current_chunk_total=0, current_stage=_file_stage_seed)
         )
         db.session.commit()
 
@@ -599,6 +636,78 @@ def _run_offline_detection_task_impl(self, task_id: str):
                 db.session.rollback()
                 logger.exception("Failed to persist detection progress for task %s", task_id)
 
+        # Per-stage trail for this file's ``progress_history`` column — same
+        # shape as the doc-masking task (脱敏侧为正确标准).  The audio/video
+        # maskers report their pipeline stages through ``stage_cb``; the
+        # masking-only stages (mask/v_mask/v_paint/v_remux) are FILTERED OUT:
+        # the detection task discards the masked output, so those stages are
+        # an implementation detail that must never surface as "脱敏" progress
+        # in a detection task's UI.  Insertion order = execution order, so the
+        # LAST key is the stage that was running when a failure/interruption
+        # hit.  The closure binds the dict via a default arg (ruff B023): it
+        # is re-assigned on every file-loop iteration.
+        progress_log: dict[str, tuple[int, int]] = {}
+
+        def build_progress_history(
+            terminal: str | None, log: dict[str, tuple[int, int]] = progress_log
+        ) -> list[dict[str, object]] | None:
+            """Serialise ``progress_log`` for the file's terminal update.
+
+            ``terminal=None`` → every stage completed (file detected OK).
+            ``"failed"`` / ``"interrupted"`` → the last-reported stage carries
+            that marker.  ``None`` when nothing was ever reported (e.g. the
+            masker raised before its first progress callback).
+            """
+            if not log:
+                return None
+            entries: list[dict[str, object]] = [
+                {"stage": stage, "processed": processed, "total": total, "status": "completed"}
+                for stage, (processed, total) in log.items()
+            ]
+            if terminal is not None:
+                entries[-1]["status"] = terminal
+            return entries
+
+        # Stage progress callback fed by the audio/video maskers
+        # (解码 → 切段 → 转写 → 音轨文字检测 → 关键帧抽样 → 画面文字识别 →
+        # 视轨文字实体检测).  Reuses the same chunk counters so the current
+        # stage bar can show live done/total; masking-only stages are skipped
+        # entirely (see progress_log above).  Throttling mirrors the doc-
+        # masking task: first tick of each stage always commits and re-
+        # baselines the throttle so the stage label flips immediately.
+        last_stage_pct = -1
+        last_stage_name: str | None = None
+
+        def report_stage(
+            stage: str,
+            processed: int,
+            total: int,
+            log: dict[str, tuple[int, int]] = progress_log,
+        ) -> None:
+            nonlocal last_stage_pct, last_stage_name
+            if stage in ("mask", "v_mask", "v_paint", "v_remux"):
+                return
+            first_tick_of_stage = stage != last_stage_name
+            log[stage] = (processed, total)
+            try:
+                pct = int(processed * 100 / total) if total else 0
+                if first_tick_of_stage or processed in (0, total) or pct >= last_stage_pct + 5:
+                    db.session.execute(
+                        DetectionTask.__table__.update()
+                        .where(DetectionTask.id == task_id)
+                        .values(
+                            current_stage=stage,
+                            current_chunk_index=processed,
+                            current_chunk_total=total,
+                        )
+                    )
+                    db.session.commit()
+                    last_stage_name = stage
+                    last_stage_pct = pct
+            except Exception:
+                db.session.rollback()
+                logger.exception("Failed to persist stage progress for task %s", task_id)
+
         # Interrupt check callback — polls the task row for INTERRUPTED
         # status.  The masker calls this before every model call; when it
         # returns True the masker raises MaskingInterruptedError.
@@ -627,15 +736,26 @@ def _run_offline_detection_task_impl(self, task_id: str):
                     file_ext,
                     _file_name,
                 ):
-                    _masked_obj, stats = mask_file(
-                        file_path=source,
-                        tenant_id=tenant_id,
-                        mode=mode,
-                        scope_ctx=scope_ctx,
-                        progress_cb=report_detection_progress,
-                        should_stop_cb=should_stop,
-                        file_ext=file_ext,
-                    )
+                    # Only the audio/video maskers accept ``stage_cb`` (they
+                    # report 解码/切段/转写/音轨文字检测/关键帧抽样/画面文字识别/
+                    # 视轨文字实体检测); the document maskers don't have the
+                    # parameter — passing it unconditionally would TypeError.
+                    from internal.audio_mask.masker import mask_audio_file as _mask_audio
+                    from internal.video_mask.masker import mask_video_file as _mask_video
+
+                    _mask_kwargs: dict[str, object] = {
+                        "file_path": source,
+                        "tenant_id": tenant_id,
+                        "mode": mode,
+                        "scope_ctx": scope_ctx,
+                        "progress_cb": report_detection_progress,
+                        "should_stop_cb": should_stop,
+                        "file_ext": file_ext,
+                    }
+                    if mask_file in (_mask_audio, _mask_video):
+                        # Masking-only stages are filtered inside report_stage.
+                        _mask_kwargs["stage_cb"] = report_stage
+                    _masked_obj, stats = mask_file(**_mask_kwargs)
             file_total_tokens, file_completion_tokens, file_llm_latency = _sum_detection_usage(
                 detection_usage
             )
@@ -650,6 +770,16 @@ def _run_offline_detection_task_impl(self, task_id: str):
                     # ``masked_text_entities*`` columns).
                     sensitive_text_entities=stats["text_entities"] or None,
                     sensitive_image_entities=stats["image_entities"] or None,
+                    # Audio/video detection carry these alongside the entity
+                    # lists so the preview page can render the transcript
+                    # (音轨文字) and the PP-OCR frame report (画面文字 tab).
+                    # Non-audio/video maskers leave them absent → defaults to
+                    # NULL / 0 via the model columns.
+                    transcript_segments=stats.get("transcript_segments") or None,
+                    frame_ocr_segments=stats.get("frame_ocr_segments") or None,
+                    images_masked_count=stats.get("images_masked_count", 0) or 0,
+                    # Every recorded stage completed (file detected OK).
+                    progress_history=build_progress_history(None),
                     total_tokens=file_total_tokens,
                     completion_tokens=file_completion_tokens,
                     llm_latency=file_llm_latency,
@@ -682,6 +812,8 @@ def _run_offline_detection_task_impl(self, task_id: str):
                     total_tokens=interrupted_tokens,
                     completion_tokens=interrupted_completion,
                     llm_latency=interrupted_latency,
+                    # The last-reported stage carries the interrupted marker.
+                    progress_history=build_progress_history("interrupted"),
                     completed_at=beijing_now(),
                 )
             )
@@ -716,6 +848,8 @@ def _run_offline_detection_task_impl(self, task_id: str):
                     total_tokens=failed_tokens,
                     completion_tokens=failed_completion,
                     llm_latency=failed_latency,
+                    # The last-reported stage is the one that failed.
+                    progress_history=build_progress_history("failed"),
                     completed_at=beijing_now(),
                 )
             )

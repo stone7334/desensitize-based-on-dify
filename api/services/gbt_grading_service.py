@@ -22,7 +22,6 @@ from services.file_grading_service import (
     _entity_sample_text,
     _mask_sample,
     collect_entities_with_source,
-    compute_file_grade,
 )
 from services.gbt_constants import (
     BREACH_PROBABILITY,
@@ -46,6 +45,20 @@ class GbtEnvironment(TypedDict):
     acquaintance_count: int    # m，熟人概率公式输入
     acceptable_threshold: float  # 可接受风险阈值
     age_band: int              # 年龄泛化区间（暂未启用年龄归一化）
+
+
+# 环境参数默认值（取标准附录 D.2 示例）。定级快照（一键全库定级 / 选中定级）
+# 与实时列表的 GB/T 等级均按该默认环境计算；trace 页面允许用户调整后实时重算。
+DEFAULT_GBT_ENV: GbtEnvironment = {
+    "sharing_type": "enclave",
+    "risk_control": "high",
+    "motivation_ability": "mid",
+    "breach_capability": "high",
+    "population_ratio": 0.00108,
+    "acquaintance_count": 150,
+    "acceptable_threshold": 0.05,
+    "age_band": 5,
+}
 
 
 class GbtInventoryItem(TypedDict):
@@ -360,6 +373,48 @@ def compute_total_risk(
 
 
 # ---------------------------------------------------------------------------
+# 轻量等级计算（供定级快照 / 实时列表复用）
+# ---------------------------------------------------------------------------
+
+
+def compute_gb_level_for_entities(
+    entities: list[dict[str, Any]],
+    scope_types: list[dict[str, Any]] | None = None,
+    env: GbtEnvironment | None = None,
+) -> int:
+    """按 GB/T 42460-2023 对一组实体定级，返回 1~4 级。
+
+    * 无标识符 → 4级
+    * 含直接标识符 → 1级
+    * 仅准标识符 → 定量评估，``R < 可接受阈值`` → 3级，否则 2级
+
+    ``scope_types`` 可传入缓存的分类快照，避免批量定级时逐文件查库；
+    缺省时实时调用 :func:`load_memprivacy_scope_context`。``env`` 缺省
+    使用 :data:`DEFAULT_GBT_ENV`。
+    """
+    if scope_types is None:
+        scope_ctx = load_memprivacy_scope_context()
+        scope_types = list(scope_ctx.types)
+    env = env or DEFAULT_GBT_ENV
+
+    inventory = build_scope_inventory(entities, scope_types)
+    if not inventory["has_any_identifier"]:
+        return 4
+    if inventory["has_direct_identifier"]:
+        return 1
+
+    quasi_codes = {q["code"] for q in inventory["quasi"]}
+    records = build_records(entities, quasi_codes)
+    classes = build_equivalence_classes(records, env.get("age_band", 5)) if records else []
+    dataset_risk = compute_dataset_risk(classes)
+    env_prob = compute_environment_probability(env)
+    total = compute_total_risk(classes, dataset_risk, env_prob, env)
+
+    threshold = float(env.get("acceptable_threshold", 0.05))
+    return 3 if total["r"] < threshold else 2
+
+
+# ---------------------------------------------------------------------------
 # 组装完整 trace
 # ---------------------------------------------------------------------------
 
@@ -427,9 +482,6 @@ def build_gbt_trace(
         else:
             gb_level = 2
 
-    # --- PL 定级（对照，只读复用） ---
-    pl_info = compute_file_grade(entities)
-
     # --- 计算过程时间轴 ---
     steps = _build_steps(inventory, qualitative, classes, dataset_risk, env_prob, total, gb_level, environment)
 
@@ -459,11 +511,7 @@ def build_gbt_trace(
             "detected_at": data_timestamp.isoformat() if data_timestamp else None,
             "graded_at": datetime.now().isoformat(),
             "report_no": record.report_no,
-            "pl_grade": pl_info["grade"],
-            "pl4_count": pl_info["pl4_count"],
-            "pl3_count": pl_info["pl3_count"],
-            "pl2_count": pl_info["pl2_count"],
-            "entity_count": pl_info["entity_count"],
+            "entity_count": len(entities),
         },
         "scope": {
             "total_selected": len(scope_ctx.enabled_codes),

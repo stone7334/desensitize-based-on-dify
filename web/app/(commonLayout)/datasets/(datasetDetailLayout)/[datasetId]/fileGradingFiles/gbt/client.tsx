@@ -6,15 +6,15 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import Loading from '@/app/components/base/loading'
 import { useRouter, useSearchParams } from '@/next/navigation'
-import { getFileGradingReport } from '@/service/knowledge/file-grading'
+import { getFileGradingRecord } from '@/service/knowledge/file-grading'
 import { buildGbtTraceUrl } from './trace-url'
 
 /**
  * 详细定级过程报告（GB/T 42460—2023）。
  *
  * 承载 web/public/gbt/gbt-grading-trace.html 的静态复现页：把当前选中定级记录的文件名、
- * 等级、敏感项计数与报告编号通过 query 传给静态页，其余定量计算过程由
- * 静态页按附录 D.2 示例数据完整展示。
+ * GB/T 等级、敏感项计数与报告编号通过 query 传给静态页，定量计算过程由静态页
+ * 调用 gbt-trace API 实时获取（环境参数可在页内调整后重算）。
  */
 const GbtGradingTrace: FC<{ datasetId: string }> = ({ datasetId }) => {
   const { t } = useTranslation()
@@ -23,8 +23,8 @@ const GbtGradingTrace: FC<{ datasetId: string }> = ({ datasetId }) => {
   const recordId = searchParams.get('recordId') || ''
 
   const { data: record, isLoading, isError } = useQuery({
-    queryKey: ['file-grading-report', datasetId, recordId],
-    queryFn: () => getFileGradingReport(datasetId, recordId),
+    queryKey: ['file-grading-record', datasetId, recordId],
+    queryFn: () => getFileGradingRecord(datasetId, recordId),
     enabled: !!recordId,
   })
 

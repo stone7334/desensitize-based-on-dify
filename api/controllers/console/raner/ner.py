@@ -89,18 +89,29 @@ LOCAL_FILE_BROWSE_MASKING_EXTRA_EXTENSIONS: set[str] = {
 }
 
 # Extra extensions supported only by the kind=3 offline detection pipeline
-# (文档敏感信息检测（批次）): pptx is detected in place by
-# internal.pptx_mask.mask_pptx_file (text + slide-image coverage identical
-# to the doc-masking pipeline, which is the reference standard), and
-# standalone images are detected by internal.image_mask.mask_image_file
-# (whole-image OCR / Qwen2-VL + 0-1000 bbox entities, same schema the
-# masking pipeline stores).  Only the kind=3 entry points union this set in —
-# kind=2 (upload→index→detect via the knowledge-base extractors) must keep
-# rejecting these, and audio/video stay masking-only because the offline
-# masker dispatch has no branch for them.
+# (文档敏感信息检测（批次）):
+# - pptx is detected in place by internal.pptx_mask.mask_pptx_file (text +
+#   slide-image coverage identical to the doc-masking pipeline, which is
+#   the reference standard).
+# - standalone images are detected by internal.image_mask.mask_image_file
+#   (whole-image OCR / Qwen2-VL + 0-1000 bbox entities, same schema the
+#   masking pipeline stores).
+# - audio containers are detected by internal.audio_mask (FunASR SenseVoiceSmall,
+#   ffmpeg decode) — same pipeline the masking task uses.
+# - video containers are detected by internal.video_mask (方案A), which
+#   reuses the audio pipeline for the track and adds PP-OCR keyframe OCR.
+#   (masking would silence the audio track; detection-only never writes a
+#   masked copy.)
+# Only the kind=3 entry points union this set in — kind=2
+# (upload→index→detect via the knowledge-base extractors) must keep
+# rejecting these because the extractors don't support them.
 LOCAL_FILE_DETECTION_EXTRA_EXTENSIONS: set[str] = {
     "pptx",
     "jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff",
+    # Audio containers — detected by internal.audio_mask.
+    "wav", "mp3", "flac", "m4a", "aac", "ogg", "opus", "amr",
+    # Video containers — detected by internal.video_mask (方案A).
+    "mp4", "mov", "m4v", "mkv", "avi", "webm", "flv", "wmv", "mpg", "mpeg", "ts",
 }
 
 

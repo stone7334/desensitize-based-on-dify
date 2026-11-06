@@ -28,6 +28,21 @@ type AudioFileCompareProps = {
    * shared, because video masking reuses the audio pipeline for its track.
    */
   mediaKind?: 'audio' | 'video'
+  /**
+   * 文档敏感信息检测（批次）detection-only mode (default off):
+   * renders a single original panel — no masked lookup, no right panel /
+   * linked scrolling / connecting line — and takes the detected entities
+   * from the optional injected ``entities`` instead of querying the
+   * doc-masking result columns.
+   */
+  detectionOnly?: boolean
+  /** External entity list for detectionOnly; skips the internal query. */
+  entities?: UnifiedEntity[]
+  entitiesLoading?: boolean
+  /** DetectionOnly: VAD sentence segments, same shape the masking pipeline stores. */
+  transcriptSegments?: TranscriptSegment[]
+  /** DetectionOnly: video PP-OCR keyframe report. */
+  frameOcrSegments?: FrameOcrSegment[]
 }
 
 const TWO_DIGIT = (n: number) => String(n).padStart(2, '0')
@@ -293,10 +308,21 @@ const ConnectionOverlay: FC<{
  * played from blob URLs — the endpoint streams the file as-is with its real
  * MIME type (no server-side conversion, unlike doc/pptx/tiff previews).
  */
-const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, taskFileId: requestedTaskFileId = null, onBack, mediaKind = 'audio' }) => {
+const AudioFileCompare: FC<AudioFileCompareProps> = ({
+  datasetId,
+  filePath,
+  taskFileId: requestedTaskFileId = null,
+  onBack,
+  mediaKind = 'audio',
+  detectionOnly = false,
+  entities: externalEntities,
+  entitiesLoading: externalEntitiesLoading = false,
+  transcriptSegments: externalTranscript,
+  frameOcrSegments: externalFrameOcr,
+}) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
-  const [loadingMasked, setLoadingMasked] = useState(true)
+  const [loadingMasked, setLoadingMasked] = useState(!detectionOnly)
   const [maskedNotFound, setMaskedNotFound] = useState(false)
   const [taskFileId, setTaskFileId] = useState<string | null>(null)
   const [showSidebar, setShowSidebar] = useState(true)
@@ -323,8 +349,11 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null)
   const [jumpNonce, setJumpNonce] = useState(0)
 
-  // Same masked-output lookup as the other compare views.
+  // Same masked-output lookup as the other compare views. Skipped entirely
+  // in detection-only mode — 文档敏感信息检测（批次）produces no masked copy.
   useEffect(() => {
+    if (detectionOnly)
+      return
     let cancelled = false
     getMaskedFileByOriginalPath(datasetId, filePath, requestedTaskFileId)
       .then((res) => {
@@ -347,12 +376,15 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
     return () => {
       cancelled = true
     }
-  }, [datasetId, filePath, requestedTaskFileId])
+  }, [datasetId, filePath, requestedTaskFileId, detectionOnly])
 
-  const { data: entitiesData, isLoading: entitiesLoading } = useQuery({
+  // Entities are fetched here so both preview panels and the sidebar share
+  // the same list. In detectionOnly mode the entities are injected via props
+  // and the masking query is skipped entirely.
+  const { data: entitiesData, isLoading: entitiesQueryLoading } = useQuery({
     queryKey: ['doc-masking-file-entities', datasetId, taskFileId],
     queryFn: () => getMaskedTaskFileEntities(datasetId, taskFileId as string),
-    enabled: !!taskFileId,
+    enabled: !!taskFileId && !detectionOnly,
   })
 
   // 文本类脱敏后样式 (knowledge settings): the configured full-/half-width
@@ -365,16 +397,19 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
   const fullChar = maskStyle?.fullChar || TEXT_MASK_STYLE_DEFAULTS.fullChar
   const halfChar = maskStyle?.halfChar || TEXT_MASK_STYLE_DEFAULTS.halfChar
 
+  // detectionOnly gets the transcript / frame-OCR from the detection API
+  // (parent page passes them down); masking mode still reads from the
+  // masking-task file entities columns.
   const transcript = useMemo<TranscriptSegment[]>(
-    () => entitiesData?.transcript_segments ?? [],
-    [entitiesData],
+    () => (detectionOnly ? (externalTranscript ?? []) : (entitiesData?.transcript_segments ?? [])),
+    [detectionOnly, externalTranscript, entitiesData],
   )
 
   // Video only: the complete OCR text of every stable picture, saved by the
   // video masker regardless of whether that picture hit a sensitive entity.
   const frameOcrSegments = useMemo<FrameOcrSegment[]>(
-    () => entitiesData?.frame_ocr_segments ?? [],
-    [entitiesData],
+    () => (detectionOnly ? (externalFrameOcr ?? []) : (entitiesData?.frame_ocr_segments ?? [])),
+    [detectionOnly, externalFrameOcr, entitiesData],
   )
   const isVideo = mediaKind === 'video'
 
@@ -384,7 +419,10 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
   // work unchanged — frame entities simply have no char span, which keeps them
   // out of ``segmentEntities`` below (their location is the timeline, not a
   // sentence).
-  const entities = useMemo<UnifiedEntity[]>(() => {
+  // In detection-only mode the entities come from the injected props (the
+  // parent page resolved them from the 文档敏感信息检测（批次）pipeline);
+  // otherwise we derive them from the masking result columns.
+  const queriedEntities = useMemo<UnifiedEntity[]>(() => {
     const text: UnifiedEntity[] = (entitiesData?.text_entities || []).map((e: MaskedTextEntity, i) => ({
       key: `t-${i}`,
       entity_text: e.entity_text,
@@ -415,6 +453,10 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
     }))
     return mediaKind === 'video' ? [...text, ...frames] : text
   }, [entitiesData, mediaKind])
+
+  // Effective entity list: injected (detectionOnly) or queried (doc-masking).
+  const entities = detectionOnly ? (externalEntities ?? []) : queriedEntities
+  const effectiveEntitiesLoading = detectionOnly ? externalEntitiesLoading : entitiesQueryLoading
 
   const entityColorMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -617,10 +659,12 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
       // a pane is still showing the transcript).
       if (isVideo) {
         setLeftTextTab('frame')
-        setRightTextTab('frame')
+        if (!detectionOnly)
+          setRightTextTab('frame')
       }
       seekLeft(ent.frameStartMs)
-      seekRight(ent.frameStartMs)
+      if (!detectionOnly)
+        seekRight(ent.frameStartMs)
       // Trigger the jump-highlight pulse + connecting line on the freshly
       // rendered 画面文字 tokens (same mechanism as transcript entities).
       setJumpTarget({ uid: ent.key })
@@ -637,16 +681,18 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
     // jump-highlight targets are rendered before we scroll to them.
     if (isVideo) {
       setLeftTextTab('audio')
-      setRightTextTab('audio')
+      if (!detectionOnly)
+        setRightTextTab('audio')
     }
     // Seek both players so original vs silenced audio can be compared at
     // the same spot, then draw the connecting line.
     const ms = entityTimeMs(ent, seg)
     seekLeft(ms)
-    seekRight(ms)
+    if (!detectionOnly)
+      seekRight(ms)
     setJumpTarget({ uid: ent.key })
     setJumpNonce(n => n + 1)
-  }, [transcript, seekLeft, seekRight, entityTimeMs, isVideo])
+  }, [transcript, seekLeft, seekRight, entityTimeMs, isVideo, detectionOnly])
 
   /** Validated entities of one segment (char offsets re-checked against text). */
   const segmentValidatedEntities = (seg: TranscriptSegment) => {
@@ -844,13 +890,13 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
     const painted = mode === 'masked' && (entitiesData?.images_masked_count ?? 0) > 0
     return (
       <div ref={scrollRef} className="min-h-0 grow overflow-y-auto px-2 py-2">
-        {entitiesLoading && taskFileId && <Loading type="area" />}
-        {!entitiesLoading && frameOcrSegments.length === 0 && (
+        {effectiveEntitiesLoading && taskFileId && <Loading type="area" />}
+        {!effectiveEntitiesLoading && frameOcrSegments.length === 0 && (
           <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
             {t('docMasking.frameOcrEmpty', { ns: 'datasetDocuments' })}
           </div>
         )}
-        {!entitiesLoading && frameOcrSegments.map((seg) => {
+        {!effectiveEntitiesLoading && frameOcrSegments.map((seg) => {
           const isActive = currentTime >= seg.start_ms && currentTime < seg.end_ms
           return (
             <div
@@ -902,13 +948,13 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
   const renderTranscript = (mode: 'original' | 'masked', scrollRef: RefObject<HTMLDivElement | null>) => {
     return (
       <div ref={scrollRef} className="min-h-0 grow overflow-y-auto px-2 py-2">
-        {entitiesLoading && taskFileId && <Loading type="area" />}
-        {!entitiesLoading && transcript.length === 0 && (
+        {effectiveEntitiesLoading && taskFileId && <Loading type="area" />}
+        {!effectiveEntitiesLoading && transcript.length === 0 && (
           <div className="flex h-full items-center justify-center p-4 system-sm-regular text-text-tertiary">
             {t('docMasking.entityEmpty', { ns: 'datasetDocuments' })}
           </div>
         )}
-        {!entitiesLoading && transcript.map(seg => renderSegment(seg, mode))}
+        {!effectiveEntitiesLoading && transcript.map(seg => renderSegment(seg, mode))}
       </div>
     )
   }
@@ -941,9 +987,14 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
                   src={audio.url}
                   controls
                   preload="metadata"
-                  // 高度跟随宽度按原生宽高比缩放（h-auto）：之前用 max-h-[240px]
-                  // 封顶，拉宽面板时高度不涨，画面被 object-contain 居中留出左右黑边。
-                  className="block h-auto w-full bg-black"
+                  // 高度跟随宽度按原生宽高比缩放（h-auto）。脱敏侧双面板里
+                  // 左面板宽度默认 50%，视频 w-full 撑满那个 50% 正好；
+                  // detectionOnly 左面板是 100%，video 撑满会比脱敏侧大一倍，
+                  // 所以加 max-w-[480px] 对齐脱敏侧的视觉尺寸。
+                  className={cn(
+                    'block h-auto bg-black',
+                    detectionOnly ? 'max-w-[480px]' : 'w-full',
+                  )}
                   onTimeUpdate={onTimeUpdate}
                 />
               )
@@ -1059,7 +1110,7 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
         cancelAnimationFrame(rafId)
       window.clearTimeout(settleTimer)
     }
-  }, [scrollSync, loadingMasked, maskedPath, maskedNotFound, entitiesLoading])
+  }, [scrollSync, loadingMasked, maskedPath, maskedNotFound, effectiveEntitiesLoading])
 
   // ---- Resizable divider (copied from the docx/txt compare views) ----
   const containerRef = useRef<HTMLDivElement>(null)
@@ -1136,26 +1187,31 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
             <span className="truncate system-sm-semibold text-text-secondary" title={originalName}>{originalName}</span>
           </div>
           <div className="flex shrink-0 items-center">
-            {/* Linked-scroll toggle — same pattern as the docx/txt views. */}
-            <div
-              className="flex h-8 items-center gap-1.5 rounded-lg border-[0.5px] border-components-button-secondary-border bg-components-button-secondary-bg px-2.5 shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px]"
-              title={t('docMasking.toggleScrollSync', { ns: 'datasetDocuments' })}
-            >
-              <StatusDot status={scrollSync ? 'success' : 'disabled'} />
-              <span className={cn(
-                'system-xs-semibold-uppercase whitespace-nowrap',
-                scrollSync ? 'text-util-colors-green-green-600' : 'text-text-tertiary',
-              )}
+            {/* Linked-scroll toggle — hidden in detectionOnly (no right panel). */}
+            {!detectionOnly && (
+              <div
+                className="flex h-8 items-center gap-1.5 rounded-lg border-[0.5px] border-components-button-secondary-border bg-components-button-secondary-bg px-2.5 shadow-xs shadow-shadow-shadow-3 backdrop-blur-[5px]"
+                title={t('docMasking.toggleScrollSync', { ns: 'datasetDocuments' })}
               >
-                {t('docMasking.scrollSync', { ns: 'datasetDocuments' })}
-              </span>
-              <Switch
-                className="ml-1"
-                checked={scrollSync}
-                onCheckedChange={toggleScrollSync}
-              />
-            </div>
-            {(taskFileId) && (
+                <StatusDot status={scrollSync ? 'success' : 'disabled'} />
+                <span className={cn(
+                  'system-xs-semibold-uppercase whitespace-nowrap',
+                  scrollSync ? 'text-util-colors-green-green-600' : 'text-text-tertiary',
+                )}
+                >
+                  {t('docMasking.scrollSync', { ns: 'datasetDocuments' })}
+                </span>
+                <Switch
+                  className="ml-1"
+                  checked={scrollSync}
+                  onCheckedChange={toggleScrollSync}
+                />
+              </div>
+            )}
+            {/* Sidebar toggle — same gate as masking-file-compare / pdf / html /
+                txt / xlsx: taskFileId (masking mode) OR detectionOnly
+                (detection preview always offers the sidebar). */}
+            {(taskFileId || detectionOnly) && (
               <button
                 type="button"
                 aria-label={t('docMasking.toggleEntitySidebar', { ns: 'datasetDocuments' })}
@@ -1180,12 +1236,13 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
           className={cn(
             'relative flex min-h-0 min-w-0 grow gap-1',
             isDraggingRef.current && 'cursor-col-resize select-none',
+            detectionOnly && 'gap-0',
           )}
         >
           {/* Left: original audio player + original transcript */}
           <div
             className="flex min-w-0 shrink-0 flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg"
-            style={{ width: `${leftPercent}%` }}
+            style={{ width: detectionOnly ? '100%' : `${leftPercent}%` }}
           >
             <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
               <span className="i-ri-music-2-line size-4 shrink-0 text-text-tertiary" />
@@ -1200,56 +1257,64 @@ const AudioFileCompare: FC<AudioFileCompareProps> = ({ datasetId, filePath, task
               : renderTranscript('original', leftTranscriptRef)}
           </div>
 
-          {/* Resizable divider */}
-          <div
-            onMouseDown={handleResizeStart}
-            className="group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center hover:bg-text-accent/20"
-          >
-            <div className="h-8 w-0.5 rounded-full bg-text-tertiary/50 transition-colors group-hover:bg-text-accent" />
-          </div>
-
-          {/* Right: masked audio player + masked transcript */}
-          <div className="flex min-w-0 grow flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg">
-            <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
-              <span className="i-ri-music-2-line size-4 shrink-0 text-text-tertiary" />
-              <span className="truncate system-sm-semibold text-text-secondary" title={maskedName}>
-                {t('docMasking.maskedFileLabel', { ns: 'datasetDocuments', name: maskedName || '-' })}
-              </span>
-            </div>
-            {loadingMasked && <Loading type="area" />}
-            {!loadingMasked && maskedNotFound && (
-              <div className="flex min-h-0 grow items-center justify-center p-4 system-sm-regular text-text-tertiary">
-                {notFoundText}
+          {/* Resizable divider + right panel + ConnectionOverlay — all hidden
+              in detection-only mode because there is no masked copy. */}
+          {!detectionOnly && (
+            <>
+              {/* Resizable divider */}
+              <div
+                onMouseDown={handleResizeStart}
+                className="group relative flex h-full w-1 shrink-0 cursor-col-resize items-center justify-center hover:bg-text-accent/20"
+              >
+                <div className="h-8 w-0.5 rounded-full bg-text-tertiary/50 transition-colors group-hover:bg-text-accent" />
               </div>
-            )}
-            {!loadingMasked && !maskedNotFound && (
-              <>
-                {renderPlayer(rightAudio, rightAudioRef, handleTimeUpdateRight)}
-                {isVideo && renderTextTabs(rightTextTab, setRightTextTab)}
-                {isVideo && rightTextTab === 'frame'
-                  ? renderFrameOcr('masked', rightTranscriptRef)
-                  : renderTranscript('masked', rightTranscriptRef)}
-              </>
-            )}
-          </div>
 
-          {/* Connecting line between the selected entity's token and
-              its masked placeholder */}
-          <ConnectionOverlay
-            wrapperRef={containerRef}
-            leftRef={leftTranscriptRef}
-            rightRef={rightTranscriptRef}
-            jumpTarget={jumpTarget}
-            jumpNonce={jumpNonce}
-            colorMap={entityColorMap}
-          />
+              {/* Right: masked audio player + masked transcript */}
+              <div className="flex min-w-0 grow flex-col overflow-hidden rounded-xl border border-divider-deep bg-components-panel-bg">
+                <div className="flex shrink-0 items-center gap-1.5 border-b border-divider-subtle py-2 pr-2 pl-3">
+                  <span className="i-ri-music-2-line size-4 shrink-0 text-text-tertiary" />
+                  <span className="truncate system-sm-semibold text-text-secondary" title={maskedName}>
+                    {t('docMasking.maskedFileLabel', { ns: 'datasetDocuments', name: maskedName || '-' })}
+                  </span>
+                </div>
+                {loadingMasked && <Loading type="area" />}
+                {!loadingMasked && maskedNotFound && (
+                  <div className="flex min-h-0 grow items-center justify-center p-4 system-sm-regular text-text-tertiary">
+                    {notFoundText}
+                  </div>
+                )}
+                {!loadingMasked && !maskedNotFound && (
+                  <>
+                    {renderPlayer(rightAudio, rightAudioRef, handleTimeUpdateRight)}
+                    {isVideo && renderTextTabs(rightTextTab, setRightTextTab)}
+                    {isVideo && rightTextTab === 'frame'
+                      ? renderFrameOcr('masked', rightTranscriptRef)
+                      : renderTranscript('masked', rightTranscriptRef)}
+                  </>
+                )}
+              </div>
+
+              {/* Connecting line between the selected entity's token and
+                  its masked placeholder */}
+              <ConnectionOverlay
+                wrapperRef={containerRef}
+                leftRef={leftTranscriptRef}
+                rightRef={rightTranscriptRef}
+                jumpTarget={jumpTarget}
+                jumpNonce={jumpNonce}
+                colorMap={entityColorMap}
+              />
+            </>
+          )}
         </div>
 
-        {/* Right: detected sensitive-type sidebar (same as other views) */}
-        {showSidebar && taskFileId && (
+        {/* Right: detected sensitive-type sidebar (mirrors detection page).
+            Detection-only mode always offers the sidebar (entities come
+            from the offline detection results via props). */}
+        {showSidebar && (taskFileId || detectionOnly) && (
           <MaskingEntitySidebar
             entities={entities}
-            loading={entitiesLoading}
+            loading={effectiveEntitiesLoading}
             onEntityClick={handleEntityClick}
           />
         )}

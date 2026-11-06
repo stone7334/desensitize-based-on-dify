@@ -48,6 +48,8 @@ class FileGradingRecord(TypeBase):
     # Default-initialised fields follow
     ext: Mapped[str] = mapped_column(sa.String(20), nullable=False, server_default=sa.text("''"), default="")
     grade: Mapped[str] = mapped_column(sa.String(10), nullable=False, server_default=sa.text("'PL1'"), default="PL1")
+    # GB/T 42460-2023 等级（1级最高风险 ~ 4级无标识符）；NULL 表示历史行未按 GB/T 口径计算。
+    gb_level: Mapped[int | None] = mapped_column(sa.SmallInteger, nullable=True, default=None)
     pl4_count: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     pl3_count: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     pl2_count: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
@@ -55,6 +57,10 @@ class FileGradingRecord(TypeBase):
     # Aggregated sensitive-type histogram: [{"type": "身份证号", "level": "PL3", "count": 12}, ...]
     type_distribution: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     report_no: Mapped[str] = mapped_column(sa.String(64), nullable=False, unique=True, default="")
+    # Source of the grading numbers: "masking" (脱敏优先, via collect_entities_with_source)
+    # or "detection" (检测 only). NULL for legacy rows produced by the old
+    # 一键全库定级 that did not persist a source tag.
+    data_source: Mapped[str | None] = mapped_column(sa.String(20), nullable=True, default=None)
     detected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     graded_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp(), default=func.current_timestamp()

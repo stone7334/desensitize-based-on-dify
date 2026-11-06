@@ -120,6 +120,9 @@ def _serialize_task_file(f: DetectionTaskFile) -> dict:
         "status": f.status,
         "document_id": f.document_id,
         "error_message": f.error_message,
+        # Audio/video detection only: per-stage progress trail for the
+        # read-only history modal (same shape as the doc-masking column).
+        "progress_history": getattr(f, "progress_history", None),
         "uploaded_at": f.uploaded_at.isoformat() if f.uploaded_at else None,
         "detected_at": f.detected_at.isoformat() if f.detected_at else None,
         "total_tokens": f.total_tokens,
@@ -157,6 +160,11 @@ def _serialize_task(task: DetectionTask, include_files: bool = False, files: lis
             "current_file_name": task.current_file_name,
             "current_chunk_index": task.current_chunk_index,
             "current_chunk_total": task.current_chunk_total,
+            # Audio/video detection only: running masker stage (audio:
+            # decode/vad/asr/detect; video: v_* equivalents). Drives the
+            # staged multi-bar progress in the detail panel; NULL for other
+            # formats → frontend falls back to the single generic bar.
+            "current_stage": getattr(task, "current_stage", None),
             "current_file_indexing_status": task.current_file_indexing_status,
             "current_file_completed_segments": task.current_file_completed_segments,
             "current_file_total_segments": task.current_file_total_segments,
@@ -990,6 +998,7 @@ class DetectionTaskRunApi(Resource):
             "current_file_index": 0,
             "current_chunk_index": 0,
             "current_chunk_total": 0,
+            "current_stage": None,
             "current_file_name": None,
             "current_file_indexing_status": None,
             "current_file_completed_segments": 0,

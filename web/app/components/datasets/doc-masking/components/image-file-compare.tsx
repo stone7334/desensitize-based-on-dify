@@ -358,7 +358,6 @@ const ImageFileCompare: FC<ImageFileCompareProps> = ({
   onBack,
   detectionOnly = false,
   externalEntities,
-  externalEntitiesLoading = false,
 }) => {
   const { t } = useTranslation()
   const [maskedPath, setMaskedPath] = useState<string | null>(null)
@@ -634,7 +633,7 @@ const ImageFileCompare: FC<ImageFileCompareProps> = ({
           )}
         </div>
 
-        {showSidebar && (detectionOnly ? !externalEntitiesLoading : !!taskFileId) && (
+        {showSidebar && (taskFileId || detectionOnly) && (
           <MaskingEntitySidebar
             entities={entities}
             onEntityClick={handleEntityClick}

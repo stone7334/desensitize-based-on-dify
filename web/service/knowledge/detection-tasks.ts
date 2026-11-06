@@ -263,6 +263,12 @@ export type DetectionTaskFileEntitiesResponse = {
   image_entities: MaskedImageEntity[]
   text_entities_count: number
   image_entities_count: number
+  /** Audio/video detection only: how many frame entities were paint-ready (0 otherwise). */
+  images_masked_count?: number
+  /** Audio detection only: VAD sentence segments (empty for other formats / pre-migration rows). */
+  transcript_segments?: import('./doc-masking-tasks').TranscriptSegment[]
+  /** Video detection only: complete OCR text of every stable picture. */
+  frame_ocr_segments?: import('./doc-masking-tasks').FrameOcrSegment[]
 }
 
 export function getDetectionTaskFileEntities(

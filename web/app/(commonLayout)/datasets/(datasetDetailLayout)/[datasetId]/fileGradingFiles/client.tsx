@@ -1,11 +1,13 @@
 'use client'
 import type { FC } from 'react'
-import type { FileGrade } from '@/service/knowledge/file-grading'
+import type { GbLevel } from '@/service/knowledge/file-grading'
 import { Button } from '@langgenius/dify-ui/button'
+import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { cn } from '@langgenius/dify-ui/cn'
 import { Input } from '@langgenius/dify-ui/input'
 import { Select, SelectContent, SelectItem, SelectItemIndicator, SelectItemText, SelectTrigger } from '@langgenius/dify-ui/select'
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { toast } from '@langgenius/dify-ui/toast'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -16,26 +18,21 @@ import Loading from '@/app/components/base/loading'
 import FolderTree from '@/app/components/datasets/file-manager/folder-tree'
 import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
 import { useRouter } from '@/next/navigation'
-import { FILE_GRADES, listFileGradingRecords } from '@/service/knowledge/file-grading'
+import { GB_LEVELS, gradeFileRecords, listFileGradingRecords } from '@/service/knowledge/file-grading'
 import { fetchFolderTree, filterFolderTree, RESTRICTED_SYSTEM_FOLDER_KINDS } from '@/service/knowledge/file-manager'
 import { buildGbtTraceUrl } from './gbt/trace-url'
 import GradeStamp from './grade-stamp'
 
-// Badge palette mirrors the fileGrading analysis page exactly.
-const GRADE_BADGE: Record<FileGrade, { bg: string, text: string, dot: string }> = {
-  'PL4': { bg: 'bg-red-50', text: 'text-red-600', dot: 'bg-red-500' },
-  'PL3-3': { bg: 'bg-orange-50', text: 'text-orange-600', dot: 'bg-orange-500' },
-  'PL3-2': { bg: 'bg-amber-50', text: 'text-amber-600', dot: 'bg-amber-500' },
-  'PL3-1': { bg: 'bg-blue-50', text: 'text-blue-600', dot: 'bg-blue-500' },
-  'PL2': { bg: 'bg-green-50', text: 'text-green-600', dot: 'bg-green-500' },
-  'PL1': { bg: 'bg-gray-100', text: 'text-gray-600', dot: 'bg-gray-400' },
+// Badge palette for the GB/T levels (1级 highest risk … 4级 no identifier).
+const GB_LEVEL_BADGE: Record<GbLevel, { bg: string, text: string, dot: string }> = {
+  1: { bg: 'bg-red-50', text: 'text-red-600', dot: 'bg-red-500' },
+  2: { bg: 'bg-amber-50', text: 'text-amber-600', dot: 'bg-amber-500' },
+  3: { bg: 'bg-green-50', text: 'text-green-600', dot: 'bg-green-500' },
+  4: { bg: 'bg-gray-100', text: 'text-gray-600', dot: 'bg-gray-400' },
 }
 
-const GRADE_BAR_COLORS: Record<string, string> = {
-  PL4: '#dc2626',
-  PL3: '#f97316',
-  PL2: '#22c55e',
-}
+// Top-5 type bars use a single accent color (PL coloring removed).
+const TOP_TYPE_BAR_COLOR = '#3b82f6'
 
 const GRADE_FILTER_ALL = 'ALL'
 const PAGE_SIZE = 20
@@ -71,15 +68,15 @@ const MAX_QUEUE_RATIO = 80
 
 const formatTime = (v: string | null): string => (v ? dayjs(v).format('MM-DD HH:mm') : '-')
 
-const GradeBadge: FC<{ grade: FileGrade, label: string }> = ({ grade, label }) => (
+const GradeBadge: FC<{ level: GbLevel, label: string }> = ({ level, label }) => (
   <span
     className={cn(
       'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 system-xs-regular whitespace-nowrap',
-      GRADE_BADGE[grade].bg,
-      GRADE_BADGE[grade].text,
+      GB_LEVEL_BADGE[level].bg,
+      GB_LEVEL_BADGE[level].text,
     )}
   >
-    <span className={cn('h-1.5 w-1.5 rounded-full', GRADE_BADGE[grade].dot)} />
+    <span className={cn('h-1.5 w-1.5 rounded-full', GB_LEVEL_BADGE[level].dot)} />
     {label}
   </span>
 )
@@ -92,12 +89,28 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
 
   const [keywordInput, setKeywordInput] = useState('')
   const [keyword, setKeyword] = useState('')
-  const [grade, setGrade] = useState<FileGrade | ''>('')
+  const [gbLevel, setGbLevel] = useState<GbLevel | ''>('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   // null = 全部目录；否则只显示该目录（含子目录）下的定级记录。
   const [folderId, setFolderId] = useState<string | null>(null)
   // 右侧信息侧栏默认收起（与批次/脱敏页一致）。
   const [showSidebar, setShowSidebar] = useState(false)
+  // 表格多选框：记录 id 集合。
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+
+  const queryClient = useQueryClient()
+
+  const gradeMutation = useMutation({
+    mutationFn: (ids: string[]) => gradeFileRecords(datasetId, ids),
+    onSuccess: (res) => {
+      toast.success(t('center.gradeRecordsDone', { graded: res.graded, total: res.total, ns: 'fileGrading' }))
+      setSelectedIds(new Set())
+      queryClient.invalidateQueries({ queryKey: ['file-grading-records'] })
+    },
+    onError: () => {
+      toast.error(t('center.gradeRecordsFailed', { ns: 'fileGrading' }))
+    },
+  })
 
   // Debounce the search keyword.
   useEffect(() => {
@@ -291,11 +304,11 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
     fetchNextPage,
     isFetchingNextPage,
   } = useInfiniteQuery({
-    queryKey: ['file-grading-records', datasetId, grade, keyword, folderId],
+    queryKey: ['file-grading-records', datasetId, gbLevel, keyword, folderId],
     queryFn: ({ pageParam }) => listFileGradingRecords(datasetId, {
       page: pageParam,
       limit: PAGE_SIZE,
-      grade: grade || undefined,
+      gbLevel: gbLevel || undefined,
       keyword: keyword || undefined,
       folderId: folderId || undefined,
     }),
@@ -313,7 +326,39 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
   const selectedRecord = records.find(r => r.id === selectedId) ?? records[0] ?? null
   const selectedIdResolved = selectedRecord?.id ?? null
 
-  const gradeLabel = (g: FileGrade): string => t(`grade.${g}`, { ns: 'fileGrading' })
+  // ---- Multi-select helpers ----
+  const visibleRecordIds = useMemo(() => records.map(r => r.id), [records])
+  const allSelected = visibleRecordIds.length > 0 && visibleRecordIds.every(id => selectedIds.has(id))
+
+  const handleToggleSelectAll = useCallback((checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (checked)
+        visibleRecordIds.forEach(id => next.add(id))
+      else
+        visibleRecordIds.forEach(id => next.delete(id))
+      return next
+    })
+  }, [visibleRecordIds])
+
+  const handleToggleSelectOne = useCallback((id: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (checked)
+        next.add(id)
+      else
+        next.delete(id)
+      return next
+    })
+  }, [])
+
+  // 切换筛选 / 目录时清空多选，避免跨筛选条件误定级。
+  useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- 筛选条件变化时重置派生选择状态
+    setSelectedIds(new Set())
+  }, [gbLevel, keyword, folderId])
+
+  const gbLevelLabel = (level: GbLevel): string => t(`gbLevel.${level}`, { ns: 'fileGrading' })
 
   const topTypes = useMemo(
     () => [...(selectedRecord?.type_distribution ?? [])].sort((a, b) => b.count - a.count).slice(0, 5),
@@ -347,16 +392,9 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
           <Button
             variant="primary"
             disabled
-            title="暂不可用，定级已迁移至「文件定级报告」入口实时计算"
+            title="暂不可用，定级已迁移至 GB/T 口径（一键全库定级 / 选中定级）"
           >
             {t('center.gradeAll', { ns: 'fileGrading' })}
-          </Button>
-          <Button
-            variant="primary"
-            disabled
-            title="暂不可用，定级报告已迁移至「文件定级报告」入口"
-          >
-            {t('center.viewReport', { ns: 'fileGrading' })}
           </Button>
           <Button
             variant="primary"
@@ -466,10 +504,10 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                       )}
                     </div>
                     <Select
-                      value={grade || GRADE_FILTER_ALL}
+                      value={gbLevel === '' ? GRADE_FILTER_ALL : String(gbLevel)}
                       onValueChange={(value) => {
                         if (value != null)
-                          setGrade(value === GRADE_FILTER_ALL ? '' : value as FileGrade)
+                          setGbLevel(value === GRADE_FILTER_ALL ? '' : Number(value) as GbLevel)
                       }}
                     >
                       <SelectTrigger
@@ -477,21 +515,32 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                         aria-label={t('center.filterAll', { ns: 'fileGrading' })}
                         className="w-[150px] shrink-0"
                       >
-                        {grade ? gradeLabel(grade) : t('center.filterAll', { ns: 'fileGrading' })}
+                        {gbLevel !== '' ? gbLevelLabel(gbLevel) : t('center.filterAll', { ns: 'fileGrading' })}
                       </SelectTrigger>
                       <SelectContent popupClassName="w-[220px]">
                         <SelectItem value={GRADE_FILTER_ALL}>
                           <SelectItemText>{t('center.filterAll', { ns: 'fileGrading' })}</SelectItemText>
                           <SelectItemIndicator />
                         </SelectItem>
-                        {FILE_GRADES.map(g => (
-                          <SelectItem key={g} value={g}>
-                            <SelectItemText>{gradeLabel(g)}</SelectItemText>
+                        {GB_LEVELS.map(level => (
+                          <SelectItem key={level} value={String(level)}>
+                            <SelectItemText>{gbLevelLabel(level)}</SelectItemText>
                             <SelectItemIndicator />
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
+                    {selectedIds.size > 0 && (
+                      <Button
+                        variant="primary"
+                        size="small"
+                        disabled={gradeMutation.isPending}
+                        onClick={() => gradeMutation.mutate([...selectedIds])}
+                      >
+                        {gradeMutation.isPending && <span className="i-ri-loader-4-line size-3.5 animate-spin" aria-hidden="true" />}
+                        {t('center.gradeRecords', { count: selectedIds.size, ns: 'fileGrading' })}
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -513,60 +562,104 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                       )
                     : (
                         <>
-                          <div className="dt-scroll min-h-0 flex-1 overflow-auto">
-                            {/* Fixed total width: name column takes the remainder (~432px);
-                                horizontal scroll kicks in when the panel is narrower. */}
-                            <table className="table-fixed border-collapse border-0 text-sm" style={{ width: '808px', minWidth: '808px' }}>
-                              <thead className="sticky top-0 z-10 h-8 border-b border-divider-subtle bg-components-panel-bg text-xs/8 font-medium text-text-tertiary uppercase">
-                                <tr>
-                                  <td className="pl-3">{t('center.columns.fileName', { ns: 'fileGrading' })}</td>
-                                  <td className="w-[200px]">{t('center.columns.grade', { ns: 'fileGrading' })}</td>
-                                  <td className="w-20">{t('center.columns.entities', { ns: 'fileGrading' })}</td>
-                                  <td className="w-24 pr-3">{t('center.columns.gradedAt', { ns: 'fileGrading' })}</td>
-                                </tr>
-                              </thead>
-                              <tbody className="text-text-secondary">
-                                {records.map((record) => {
-                                  const active = record.id === selectedIdResolved
-                                  return (
-                                    <tr
-                                      key={record.id}
-                                      onClick={() => setSelectedId(record.id)}
-                                      className={cn(
-                                        'h-8 cursor-pointer border-b border-divider-subtle',
-                                        active
-                                          ? 'bg-[rgba(0,0,0,0.1)]'
-                                          : 'hover:bg-[rgba(0,0,0,0.07)]',
-                                      )}
-                                    >
-                                      <td className="pl-3">
-                                        <div
-                                          className="mr-4 flex items-center"
-                                          title={record.file_path || record.file_name}
-                                        >
-                                          <FileTypeIcon
-                                            type={EXT_TO_FILE_TYPE[fileExt(record.file_name)] ?? FileAppearanceTypeEnum.document}
-                                            size="sm"
-                                          />
-                                          <span className="grow truncate text-xs">
-                                            {record.file_name}
-                                          </span>
-                                        </div>
-                                      </td>
-                                      <td>
-                                        <GradeBadge grade={record.grade} label={gradeLabel(record.grade)} />
-                                      </td>
-                                      <td className="text-xs text-text-tertiary">
-                                        {record.entity_count}
-                                      </td>
-                                      <td className="pr-3 text-xs text-text-tertiary">
-                                        {formatTime(record.graded_at)}
-                                      </td>
-                                    </tr>
-                                  )
-                                })}
-                              </tbody>
-                            </table>
+                          <div className="relative flex min-h-0 flex-1 flex-col">
+                            {/* Table fills the panel width; columns keep their proportions so every
+                                column grows evenly. minWidth keeps horizontal scroll on narrow panels. */}
+                            <div className="dt-scroll relative h-0 grow overflow-x-auto">
+                              <table className="table-fixed border-collapse border-0 text-sm" style={{ width: '100%', minWidth: '808px' }}>
+                                <thead className="sticky top-0 z-10 h-8 border-b border-divider-subtle bg-components-panel-bg text-xs/8 font-medium text-text-tertiary uppercase">
+                                  <tr>
+                                    <td className="w-8">
+                                      <div className="flex items-center justify-center" onClick={e => e.stopPropagation()}>
+                                        <Checkbox
+                                          className="shrink-0"
+                                          checked={allSelected}
+                                          onCheckedChange={handleToggleSelectAll}
+                                          aria-label={t('operation.selectAll', { ns: 'common' })}
+                                        />
+                                      </div>
+                                    </td>
+                                    <td className="w-[50%]">{t('center.columns.fileName', { ns: 'fileGrading' })}</td>
+                                    <td className="w-[22%]">{t('center.columns.grade', { ns: 'fileGrading' })}</td>
+                                    <td className="w-[9%]">{t('center.columns.entities', { ns: 'fileGrading' })}</td>
+                                    <td className="w-[9%]">{t('center.columns.source', { ns: 'fileGrading' })}</td>
+                                    <td className="w-[10%] pr-3">{t('center.columns.gradedAt', { ns: 'fileGrading' })}</td>
+                                  </tr>
+                                </thead>
+                                <tbody className="text-text-secondary">
+                                  {records.map((record) => {
+                                    const active = record.id === selectedIdResolved
+                                    const checked = selectedIds.has(record.id)
+                                    return (
+                                      <tr
+                                        key={record.id}
+                                        onClick={() => setSelectedId(record.id)}
+                                        className={cn(
+                                          'h-8 cursor-pointer border-b border-divider-subtle',
+                                          active
+                                            ? 'bg-[rgba(0,0,0,0.1)]'
+                                            : 'hover:bg-[rgba(0,0,0,0.07)]',
+                                          checked && 'bg-[rgba(59,130,246,0.08)]',
+                                        )}
+                                      >
+                                        <td className="w-8" onClick={e => e.stopPropagation()}>
+                                          <div className="flex items-center justify-center">
+                                            <Checkbox
+                                              className="shrink-0"
+                                              checked={checked}
+                                              onCheckedChange={c => handleToggleSelectOne(record.id, !!c)}
+                                              aria-label={t('operation.select', { ns: 'common' })}
+                                            />
+                                          </div>
+                                        </td>
+                                        <td>
+                                          <div
+                                            className="mr-4 flex items-center"
+                                            title={record.file_path || record.file_name}
+                                          >
+                                            <FileTypeIcon
+                                              type={EXT_TO_FILE_TYPE[fileExt(record.file_name)] ?? FileAppearanceTypeEnum.document}
+                                              size="sm"
+                                            />
+                                            <span className="grow truncate text-xs">
+                                              {record.file_name}
+                                            </span>
+                                          </div>
+                                        </td>
+                                        <td>
+                                          {record.gb_level != null
+                                            ? <GradeBadge level={record.gb_level} label={gbLevelLabel(record.gb_level)} />
+                                            : <span className="text-xs text-gray-400">-</span>}
+                                        </td>
+                                        <td className="text-xs text-text-tertiary">
+                                          {record.entity_count}
+                                        </td>
+                                        <td className="text-xs text-text-tertiary">
+                                          {record.data_source === 'masking'
+                                            ? (
+                                                <span className="inline-flex items-center gap-1 text-green-600">
+                                                  <span className="i-ri-shield-check-size-3 text-green-600" />
+                                                  {t('center.sourceMasking', { ns: 'fileGrading' })}
+                                                </span>
+                                              )
+                                            : record.data_source === 'detection'
+                                              ? (
+                                                  <span className="inline-flex items-center gap-1 text-blue-600">
+                                                    <span className="i-ri-search-eye-line size-3 text-blue-600" />
+                                                    {t('center.sourceDetection', { ns: 'fileGrading' })}
+                                                  </span>
+                                                )
+                                              : <span className="text-gray-400">-</span>}
+                                        </td>
+                                        <td className="pr-3 text-xs text-text-tertiary">
+                                          {formatTime(record.graded_at)}
+                                        </td>
+                                      </tr>
+                                    )
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
                           </div>
                           {hasNextPage && (
                             <div className="shrink-0 py-2 text-center">
@@ -622,7 +715,7 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                         </button>
                         <div className="flex flex-col items-center">
                           <GradeStamp
-                            grade={selectedRecord.grade}
+                            level={selectedRecord.gb_level}
                             arcText={t('center.stampText', { ns: 'fileGrading' })}
                             size={168}
                           />
@@ -640,19 +733,12 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                           </div>
                         </div>
 
-                        {/* Stats row */}
-                        <div className="mt-5 grid grid-cols-4 gap-2">
-                          {[
-                            { label: t('center.stats.entities', { ns: 'fileGrading' }), value: selectedRecord.entity_count, accent: 'text-text-primary' },
-                            { label: t('center.stats.pl4', { ns: 'fileGrading' }), value: selectedRecord.pl4_count, accent: 'text-red-600' },
-                            { label: t('center.stats.pl3', { ns: 'fileGrading' }), value: selectedRecord.pl3_count, accent: 'text-orange-600' },
-                            { label: t('center.stats.pl2', { ns: 'fileGrading' }), value: selectedRecord.pl2_count, accent: 'text-green-600' },
-                          ].map(item => (
-                            <div key={item.label} className="rounded-lg border border-divider-subtle bg-components-panel-bg p-2.5 text-center">
-                              <div className={cn('text-xl font-bold', item.accent)}>{item.value}</div>
-                              <div className="mt-0.5 system-xs-regular text-text-tertiary">{item.label}</div>
-                            </div>
-                          ))}
+                        {/* Stats row: 敏感信息总数 only (PL 口径已停用) */}
+                        <div className="mt-5">
+                          <div className="rounded-lg border border-divider-subtle bg-components-panel-bg p-2.5 text-center">
+                            <div className="text-xl font-bold text-text-primary">{selectedRecord.entity_count}</div>
+                            <div className="mt-0.5 system-xs-regular text-text-tertiary">{t('center.stats.entities', { ns: 'fileGrading' })}</div>
+                          </div>
                         </div>
 
                         {/* Top 5 sensitive types */}
@@ -663,7 +749,7 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                             </div>
                             <div className="space-y-1.5">
                               {topTypes.map(item => (
-                                <div key={`${item.type}-${item.level}`} className="flex items-center gap-2">
+                                <div key={item.type} className="flex items-center gap-2">
                                   <span className="w-28 shrink-0 truncate system-xs-regular text-text-secondary" title={item.type}>
                                     {item.type}
                                   </span>
@@ -672,7 +758,7 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                                       className="h-full rounded-full"
                                       style={{
                                         width: `${topTypeMax > 0 ? Math.max(Math.round(item.count / topTypeMax * 100), 4) : 0}%`,
-                                        backgroundColor: GRADE_BAR_COLORS[item.level] ?? '#3b82f6',
+                                        backgroundColor: TOP_TYPE_BAR_COLOR,
                                       }}
                                     />
                                   </div>

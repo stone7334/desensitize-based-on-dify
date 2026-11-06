@@ -1,0 +1,29 @@
+﻿node.exe : 
+所在位置 行:1 字符: 1
++ & "C:\Program Files\nodejs/node.exe" "C:\Program Files\nodejs/node_mo ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+<--- Last few GCs --->
+
+[13420:0000017F804F2000]   221739 ms: Mark-Compact 4038.0 (4131.4) -> 4022.3 (4131.9) MB, pooled: 0 MB, 1657.43 / 0.00 
+ms  (average mu = 0.078, current mu = 0.037) allocation failure; scavenge might not succeed
+[13420:0000017F804F2000]   222937 ms: Mark-Compact 4038.5 (4132.1) -> 4023.8 (4133.1) MB, pooled: 0 MB, 1140.53 / 0.00 
+ms  (average mu = 0.065, current mu = 0.048) allocation failure; scavenge might not succeed
+
+
+<--- JS stacktrace --->
+
+FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory
+----- Native stack trace -----
+
+ 1: 00007FF68AB93A37 node::SetCppgcReference+21127
+ 2: 00007FF68AAF3C8B v8::base::CPU::num_virtual_address_bits+102587
+ 3: 00007FF68B6FFD91 v8::Isolate::ReportExternalAllocationLimitReached+65
+ 4: 00007FF68B6EC846 v8::Function::Experimental_IsNopFunction+3302
+ 5: 00007FF68B548EB0 v8::internal::StrongRootAllocatorBase::StrongRootAllocatorBase+33904
+ 6: 00007FF68B5422FA v8::internal::StrongRootAllocatorBase::StrongRootAllocatorBase+6330
+ 7: 00007FF68B53DB35 v8::CpuProfileNode::GetScriptResourceNameStr+190277
+ 8: 00007FF68AEC5C6D BIO_ssl_shutdown+189
+ 9: 7FF8000000000000 
