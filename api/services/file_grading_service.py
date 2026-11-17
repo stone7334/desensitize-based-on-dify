@@ -30,9 +30,9 @@ only the latest detection (max ``detected_at``) is graded so the page
 reflects the current state of each file.
 
 Folder scoping: the persisted-record list accepts an optional
-``folder_id``; library files are matched through the
-``filemanager://<file_id>/`` prefix of the file ids stored under that
-folder's subtree (see :func:`_folder_file_path_prefixes`).
+``folder_id``; uploaded files are matched through their
+``filemanager://<file_id>/<name>`` path, and files that have never been
+graded are still listed (see :func:`_list_folder_rows`).
 """
 
 import logging
@@ -716,6 +716,72 @@ def regrade_records(
     return {"graded": len(records), "total": len(ids)}
 
 
+def grade_files(
+    tenant_id: str,
+    dataset_id: str,
+    file_ids: list[str],
+) -> dict[str, int]:
+    """Grade selected uploaded files, creating records when missing.
+
+    Used by the 选中定级 action so not-yet-graded files can be graded too.
+    Entities come from the masking/detection pipeline; files without any
+    entities grade to ``4级`` (无标识符), matching 一键全库定级 semantics.
+    Caps at :data:`MAX_REGRADE_RECORDS` per call.
+    """
+    if not file_ids:
+        return {"graded": 0, "total": 0}
+
+    ids = list(dict.fromkeys(file_ids))[:MAX_REGRADE_RECORDS]
+    files = db.session.scalars(
+        select(UserUploadFile).where(
+            UserUploadFile.tenant_id == tenant_id,
+            UserUploadFile.dataset_id == dataset_id,
+            UserUploadFile.id.in_(ids),
+        )
+    ).all()
+    if not files:
+        return {"graded": 0, "total": len(ids)}
+
+    paths = {f"{LIBRARY_FILE_PREFIX}{file.id}/{file.original_name}": file for file in files}
+    existing = {
+        record.file_path: record
+        for record in db.session.scalars(
+            select(FileGradingRecord).where(
+                FileGradingRecord.tenant_id == tenant_id,
+                FileGradingRecord.dataset_id == dataset_id,
+                FileGradingRecord.file_path.in_(list(paths)),
+            )
+        ).all()
+    }
+
+    scope_types = _load_scope_types()
+    now = beijing_now()
+    for path, file in paths.items():
+        entities, source_tag, data_ts = collect_entities_with_source(tenant_id, dataset_id, path)
+        record = existing.get(path)
+        if record is None:
+            record = FileGradingRecord(
+                tenant_id=tenant_id,
+                dataset_id=dataset_id,
+                file_path=path,
+                file_name=file.original_name,
+                report_no=_new_report_no(),
+            )
+            db.session.add(record)
+
+        record.file_name = file.original_name
+        record.ext = _file_ext(file.original_name)
+        record.gb_level = _compute_gb_level(entities, scope_types)
+        record.entity_count = len(entities)
+        record.type_distribution = _type_distribution(entities)
+        record.data_source = source_tag
+        record.detected_at = data_ts
+        record.graded_at = now
+
+    db.session.commit()
+    return {"graded": len(paths), "total": len(ids)}
+
+
 def _serialize_record(record: FileGradingRecord) -> dict[str, Any]:
     return {
         "id": record.id,
@@ -729,20 +795,23 @@ def _serialize_record(record: FileGradingRecord) -> dict[str, Any]:
         "data_source": record.data_source,
         "detected_at": _iso(record.detected_at),
         "graded_at": _iso(record.graded_at),
+        "graded": True,
     }
 
 
-def _folder_file_path_prefixes(tenant_id: str, dataset_id: str, folder_id: str) -> list[str]:
-    """Resolve a folder (plus descendants) to ``filemanager://<file_id>/`` prefixes.
+def _list_folder_rows(
+    tenant_id: str,
+    dataset_id: str,
+    folder_id: str,
+    *,
+    keyword: str | None,
+    gb_level: int | None,
+) -> list[dict[str, Any]]:
+    """Files in one folder, merged with their latest grading record.
 
-    Grading records keep library files as ``filemanager://<file_id>/<name>``,
-    so folder-scoped listing is a prefix match over the file ids stored in
-    the selected folder subtree. Scoping mirrors the records themselves
-    (tenant + dataset); ``owner_id`` is intentionally omitted so files
-    collaborators uploaded into the same folder are included.
-
-    Returns ``[]`` when the folder is not part of this dataset or holds no
-    uploaded files — callers treat that as "no matching records".
+    Every uploaded file is returned even when it has never been graded; those
+    rows carry ``graded: false`` and a null ``gb_level``. Records graded from
+    local absolute paths have no library folder and therefore never appear here.
     """
     folder = db.session.scalar(
         select(UserUploadFolder.id).where(
@@ -754,29 +823,63 @@ def _folder_file_path_prefixes(tenant_id: str, dataset_id: str, folder_id: str) 
     if folder is None:
         return []
 
-    # BFS down the folder tree; ``parent_id`` is indexed and this app's
-    # trees are shallow, so one query per level is enough.
-    visited: set[str] = {folder_id}
-    frontier: list[str] = [folder_id]
-    while frontier:
-        children = db.session.scalars(
-            select(UserUploadFolder.id).where(
-                UserUploadFolder.tenant_id == tenant_id,
-                UserUploadFolder.dataset_id == dataset_id,
-                UserUploadFolder.parent_id.in_(frontier),
-            )
-        ).all()
-        frontier = [child_id for child_id in children if child_id not in visited]
-        visited.update(frontier)
-
-    file_ids = db.session.scalars(
-        select(UserUploadFile.id).where(
+    files = db.session.scalars(
+        select(UserUploadFile)
+        .where(
             UserUploadFile.tenant_id == tenant_id,
             UserUploadFile.dataset_id == dataset_id,
-            UserUploadFile.folder_id.in_(visited),
+            UserUploadFile.folder_id == folder_id,
+        )
+        .order_by(UserUploadFile.created_at.desc(), UserUploadFile.original_name.asc())
+    ).all()
+    if not files:
+        return []
+
+    paths = {f"{LIBRARY_FILE_PREFIX}{file.id}/{file.original_name}": file for file in files}
+    records = db.session.scalars(
+        select(FileGradingRecord).where(
+            FileGradingRecord.tenant_id == tenant_id,
+            FileGradingRecord.dataset_id == dataset_id,
+            FileGradingRecord.file_path.in_(list(paths)),
         )
     ).all()
-    return [f"{LIBRARY_FILE_PREFIX}{file_id}/" for file_id in file_ids]
+    latest: dict[str, FileGradingRecord] = {}
+    for record in records:
+        current = latest.get(record.file_path)
+        if current is None or (record.graded_at or datetime.min) > (current.graded_at or datetime.min):
+            latest[record.file_path] = record
+
+    kw = keyword.strip().lower() if keyword else ""
+    rows: list[dict[str, Any]] = []
+    for path, file in paths.items():
+        if kw and kw not in file.original_name.lower():
+            continue
+        record = latest.get(path)
+        if record is None:
+            if gb_level in GB_LEVELS:
+                continue
+            rows.append({
+                "id": f"file:{file.id}",
+                "file_id": file.id,
+                "file_name": file.original_name,
+                "file_path": path,
+                "ext": file.ext,
+                "gb_level": None,
+                "entity_count": 0,
+                "type_distribution": [],
+                "report_no": None,
+                "data_source": None,
+                "detected_at": None,
+                "graded_at": None,
+                "graded": False,
+            })
+            continue
+        if gb_level in GB_LEVELS and record.gb_level != gb_level:
+            continue
+        row = _serialize_record(record)
+        row["file_id"] = file.id
+        rows.append(row)
+    return rows
 
 
 def list_file_grading_records(
@@ -790,11 +893,29 @@ def list_file_grading_records(
 ) -> dict[str, Any]:
     """Paginated grading-record list with keyword / GB/T level / folder filters.
 
-    ``gb_level`` filters by one of :data:`GB_LEVELS`. ``folder_id`` scopes
-    the list to files under that document-library folder (including
-    sub-folders). Records graded from local absolute paths have no library
-    folder, so they drop out whenever a folder is selected.
+    ``gb_level`` filters by one of :data:`GB_LEVELS`. ``folder_id`` scopes the
+    list to the files uploaded directly into that document-library folder
+    (sub-folders are excluded) and merges in not-yet-graded files. Records
+    graded from local absolute paths have no library folder, so they drop out
+    whenever a folder is selected.
     """
+    page = max(page, 1)
+    limit = min(max(limit, 1), 100)
+
+    if folder_id:
+        rows = _list_folder_rows(
+            tenant_id, dataset_id, folder_id, keyword=keyword, gb_level=gb_level
+        )
+        total = len(rows)
+        start = (page - 1) * limit
+        return {
+            "data": rows[start:start + limit],
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "has_more": page * limit < total,
+        }
+
     stmt = select(FileGradingRecord).where(
         FileGradingRecord.tenant_id == tenant_id,
         FileGradingRecord.dataset_id == dataset_id,
@@ -805,16 +926,6 @@ def list_file_grading_records(
         like = f"%{keyword}%"
         stmt = stmt.where(
             or_(FileGradingRecord.file_name.ilike(like), FileGradingRecord.file_path.ilike(like))
-        )
-
-    page = max(page, 1)
-    limit = min(max(limit, 1), 100)
-    if folder_id:
-        prefixes = _folder_file_path_prefixes(tenant_id, dataset_id, folder_id)
-        if not prefixes:
-            return {"data": [], "total": 0, "page": page, "limit": limit, "has_more": False}
-        stmt = stmt.where(
-            or_(*(FileGradingRecord.file_path.startswith(prefix) for prefix in prefixes))
         )
 
     total = db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0

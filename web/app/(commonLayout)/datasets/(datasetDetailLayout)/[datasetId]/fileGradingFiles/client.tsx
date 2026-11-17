@@ -1,13 +1,15 @@
 'use client'
 import type { FC } from 'react'
 import type { GbLevel } from '@/service/knowledge/file-grading'
+import type { FolderNode } from '@/service/knowledge/file-manager'
 import { Button } from '@langgenius/dify-ui/button'
 import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { cn } from '@langgenius/dify-ui/cn'
 import { Input } from '@langgenius/dify-ui/input'
+import { Pagination } from '@langgenius/dify-ui/pagination'
 import { Select, SelectContent, SelectItem, SelectItemIndicator, SelectItemText, SelectTrigger } from '@langgenius/dify-ui/select'
 import { toast } from '@langgenius/dify-ui/toast'
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -66,6 +68,25 @@ const DEFAULT_QUEUE_RATIO = 40
 const MIN_QUEUE_RATIO = 20
 const MAX_QUEUE_RATIO = 80
 
+// Remember the folder picked on this page, per dataset.
+const folderStorageKey = (datasetId: string) => `file-grading-folder-${datasetId}`
+
+// 未定级行由后端生成的合成 id（file:<file_id>），批量定级时需还原成文件 id。
+const FILE_ROW_PREFIX = 'file:'
+
+// 返回从根到目标目录的 id 路径；目录不在树中时返回 null。
+const findFolderPath = (nodes: FolderNode[], id: string, trail: string[] = []): string[] | null => {
+  for (const node of nodes) {
+    const path = [...trail, node.id]
+    if (node.id === id)
+      return path
+    const found = findFolderPath(node.children, id, path)
+    if (found)
+      return found
+  }
+  return null
+}
+
 const formatTime = (v: string | null): string => (v ? dayjs(v).format('MM-DD HH:mm') : '-')
 
 const GradeBadge: FC<{ level: GbLevel, label: string }> = ({ level, label }) => (
@@ -91,8 +112,12 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
   const [keyword, setKeyword] = useState('')
   const [gbLevel, setGbLevel] = useState<GbLevel | ''>('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  // null = 全部目录；否则只显示该目录（含子目录）下的定级记录。
-  const [folderId, setFolderId] = useState<string | null>(null)
+  // 当前选中的目录；null = 尚未确定（目录树加载后恢复上次选择，否则落到第一个目录）。
+  const [folderId, setFolderId] = useState<string | null>(() => {
+    if (typeof window === 'undefined')
+      return null
+    return localStorage.getItem(folderStorageKey(datasetId))
+  })
   // 右侧信息侧栏默认收起（与批次/脱敏页一致）。
   const [showSidebar, setShowSidebar] = useState(false)
   // 表格多选框：记录 id 集合。
@@ -101,7 +126,17 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
   const queryClient = useQueryClient()
 
   const gradeMutation = useMutation({
-    mutationFn: (ids: string[]) => gradeFileRecords(datasetId, ids),
+    mutationFn: (ids: string[]) => {
+      const recordIds: string[] = []
+      const fileIds: string[] = []
+      ids.forEach((id) => {
+        if (id.startsWith(FILE_ROW_PREFIX))
+          fileIds.push(id.slice(FILE_ROW_PREFIX.length))
+        else
+          recordIds.push(id)
+      })
+      return gradeFileRecords(datasetId, recordIds, fileIds)
+    },
     onSuccess: (res) => {
       toast.success(t('center.gradeRecordsDone', { graded: res.graded, total: res.total, ns: 'fileGrading' }))
       setSelectedIds(new Set())
@@ -161,6 +196,26 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
   // 只有 01 敏感文档（用户库）参与定级工作台，02/03 系统库由流水线维护。
   const tree = useMemo(() => filterFolderTree(rawTree, RESTRICTED_SYSTEM_FOLDER_KINDS), [rawTree])
 
+  // 目录树就绪后恢复上次选中的目录；无历史记录或目录已被删除时落到树的第一个目录。
+  const seededFolderRef = useRef(false)
+  useEffect(() => {
+    if (seededFolderRef.current || tree.length === 0)
+      return
+    seededFolderRef.current = true
+    const restoredPath = folderId ? findFolderPath(tree, folderId) : null
+    if (restoredPath) {
+      // eslint-disable-next-line react/set-state-in-effect -- 展开到上次选中的目录
+      setExpandedIds(prev => new Set([...prev, ...restoredPath]))
+      return
+    }
+    const fallbackId = tree[0]?.id ?? null
+    if (fallbackId) {
+      // eslint-disable-next-line react/set-state-in-effect -- 首次加载默认落到第一个目录
+      setFolderId(fallbackId)
+      localStorage.setItem(folderStorageKey(datasetId), fallbackId)
+    }
+  }, [tree, folderId, datasetId])
+
   // 首次拿到目录树时默认展开一级目录，避免用户看不到子目录。
   useEffect(() => {
     if (seededExpandRef.current || tree.length === 0)
@@ -173,9 +228,11 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
 
   const handleSelectFolder = useCallback((id: string | null) => {
     setFolderId(id)
+    if (typeof window !== 'undefined' && id)
+      localStorage.setItem(folderStorageKey(datasetId), id)
     setKeywordInput('')
     setKeyword('')
-  }, [])
+  }, [datasetId])
 
   // ---- Left panel resize ----
   const containerRef = useRef<HTMLDivElement>(null)
@@ -296,30 +353,31 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
     }
   }, [])
 
-  // ---- Grading records ----
-  const {
-    data: recordsData,
-    isLoading: recordsLoading,
-    hasNextPage,
-    fetchNextPage,
-    isFetchingNextPage,
-  } = useInfiniteQuery({
-    queryKey: ['file-grading-records', datasetId, gbLevel, keyword, folderId],
-    queryFn: ({ pageParam }) => listFileGradingRecords(datasetId, {
-      page: pageParam,
-      limit: PAGE_SIZE,
+  // ---- Grading records (分页样式与「文档敏感信息脱敏」页一致：0-based 页码 + Pagination 组件) ----
+  const [currPage, setCurrPage] = useState(0)
+  const [limit, setLimit] = useState(PAGE_SIZE)
+
+  const { data: recordsData, isLoading: recordsLoading } = useQuery({
+    queryKey: ['file-grading-records', datasetId, gbLevel, keyword, folderId, currPage, limit],
+    queryFn: () => listFileGradingRecords(datasetId, {
+      page: currPage + 1,
+      limit,
       gbLevel: gbLevel || undefined,
       keyword: keyword || undefined,
       folderId: folderId || undefined,
     }),
-    initialPageParam: 1,
-    getNextPageParam: lastPage => (lastPage.has_more ? lastPage.page + 1 : undefined),
+    // 目录未确定前不请求，避免先按"全部目录"取一次再切换。
+    enabled: folderId !== null,
   })
 
-  const records = useMemo(
-    () => (recordsData?.pages ?? []).flatMap(p => p.data),
-    [recordsData],
-  )
+  const records = useMemo(() => recordsData?.data ?? [], [recordsData])
+  const recordsTotal = recordsData?.total ?? 0
+
+  const handlePageChange = useCallback((page: number) => setCurrPage(page), [])
+  const handleLimitChange = useCallback((newLimit: number) => {
+    setLimit(newLimit)
+    setCurrPage(0)
+  }, [])
 
   // Selection falls back to the first record when the current one is not in
   // the (filtered) list — no effect needed.
@@ -327,6 +385,7 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
   const selectedIdResolved = selectedRecord?.id ?? null
 
   // ---- Multi-select helpers ----
+  // 未定级文件也可以勾选，批量定级时按文件 id 处理。
   const visibleRecordIds = useMemo(() => records.map(r => r.id), [records])
   const allSelected = visibleRecordIds.length > 0 && visibleRecordIds.every(id => selectedIds.has(id))
 
@@ -352,10 +411,12 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
     })
   }, [])
 
-  // 切换筛选 / 目录时清空多选，避免跨筛选条件误定级。
+  // 切换筛选 / 目录时清空多选并回到第一页，避免跨筛选条件误定级。
   useEffect(() => {
     // eslint-disable-next-line react/set-state-in-effect -- 筛选条件变化时重置派生选择状态
     setSelectedIds(new Set())
+    // eslint-disable-next-line react/set-state-in-effect -- 筛选条件变化时回到第一页
+    setCurrPage(0)
   }, [gbLevel, keyword, folderId])
 
   const gbLevelLabel = (level: GbLevel): string => t(`gbLevel.${level}`, { ns: 'fileGrading' })
@@ -366,14 +427,21 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
   )
   const topTypeMax = topTypes[0]?.count ?? 0
 
-  const handleGbtTrace = () => {
+  // 与「开始定级」共用同一定级逻辑：已定级按记录 id，未定级按文件 id。
+  const handleGradeSelectedRecord = () => {
     if (selectedRecord)
-      router.push(`/datasets/${datasetId}/fileGradingFiles/gbt?recordId=${selectedRecord.id}`)
+      gradeMutation.mutate([selectedRecord.id])
   }
 
   const handleOpenTraceInNewTab = () => {
-    if (selectedRecord)
+    if (selectedRecord?.graded)
       window.open(buildGbtTraceUrl(selectedRecord, datasetId, selectedRecord.id), '_blank', 'noopener,noreferrer')
+  }
+
+  // 「报告预览」改为跳转应用内详细报告页（GB/T 定级过程报告）。
+  const handleOpenDetailReport = () => {
+    if (selectedRecord?.graded)
+      router.push(`/datasets/${datasetId}/fileGradingFiles/gbt?recordId=${selectedRecord.id}`)
   }
 
   return (
@@ -398,10 +466,17 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
           </Button>
           <Button
             variant="primary"
-            disabled={!selectedRecord}
-            onClick={handleGbtTrace}
+            disabled={!selectedRecord || gradeMutation.isPending}
+            onClick={handleGradeSelectedRecord}
           >
             {t('center.gbtReport', { ns: 'fileGrading' })}
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={!selectedRecord?.graded}
+            onClick={handleOpenDetailReport}
+          >
+            {t('center.reportPreview', { ns: 'fileGrading' })}
           </Button>
           <Button
             variant="primary"
@@ -608,7 +683,7 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                                               className="shrink-0"
                                               checked={checked}
                                               onCheckedChange={c => handleToggleSelectOne(record.id, !!c)}
-                                              aria-label={t('operation.select', { ns: 'common' })}
+                                              aria-label={record.file_name}
                                             />
                                           </div>
                                         </td>
@@ -629,7 +704,7 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                                         <td>
                                           {record.gb_level != null
                                             ? <GradeBadge level={record.gb_level} label={gbLevelLabel(record.gb_level)} />
-                                            : <span className="text-xs text-gray-400">-</span>}
+                                            : <span className="text-xs text-gray-400">{record.graded ? '-' : t('center.ungraded', { ns: 'fileGrading' })}</span>}
                                         </td>
                                         <td className="text-xs text-text-tertiary">
                                           {record.entity_count}
@@ -661,18 +736,26 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                               </table>
                             </div>
                           </div>
-                          {hasNextPage && (
-                            <div className="shrink-0 py-2 text-center">
-                              <Button
-                                variant="secondary"
-                                size="small"
-                                disabled={isFetchingNextPage}
-                                onClick={() => fetchNextPage()}
-                              >
-                                {isFetchingNextPage && <span className="i-ri-loader-4-line size-3.5 animate-spin" aria-hidden="true" />}
-                                {t('center.loadMore', { ns: 'fileGrading' })}
-                              </Button>
-                            </div>
+                          {recordsTotal > 0 && (
+                            <Pagination
+                              className="shrink-0"
+                              page={currPage + 1}
+                              totalPages={Math.max(Math.ceil(recordsTotal / limit), 1)}
+                              onPageChange={page => handlePageChange(page - 1)}
+                              labels={{
+                                previous: t('pagination.previous', { ns: 'common' }),
+                                next: t('pagination.next', { ns: 'common' }),
+                                editPageNumber: (page, totalPages) => t('pagination.editPageNumber', { ns: 'common', page, totalPages }),
+                                pageNumberInput: t('pagination.pageNumber', { ns: 'common' }),
+                              }}
+                              pageSize={{
+                                value: limit,
+                                options: [10, 20, 50],
+                                onValueChange: handleLimitChange,
+                                label: t('pagination.perPage', { ns: 'common' }),
+                                ariaLabel: t('pagination.perPage', { ns: 'common' }),
+                              }}
+                            />
                           )}
                         </>
                       )}
@@ -702,90 +785,105 @@ const FileGradingCenter: FC<{ datasetId: string }> = ({ datasetId }) => {
                         </p>
                       </div>
                     )
-                  : (
-                      <div className="relative w-full max-w-[560px] rounded-2xl border border-divider-subtle bg-background-default-subtle p-6 shadow-md">
-                        <button
-                          type="button"
-                          onClick={handleOpenTraceInNewTab}
-                          title={t('gbt.openInNewTab', { ns: 'fileGrading' })}
-                          aria-label={t('gbt.openInNewTab', { ns: 'fileGrading' })}
-                          className="absolute top-3 right-3 flex size-7 cursor-pointer items-center justify-center rounded-md border border-divider-subtle bg-components-panel-bg text-text-secondary shadow-sm transition-colors hover:bg-state-base-hover hover:text-text-accent"
-                        >
-                          <span className="i-ri-external-link-line size-4" aria-hidden="true" />
-                        </button>
-                        <div className="flex flex-col items-center">
-                          <GradeStamp
-                            level={selectedRecord.gb_level}
-                            arcText={t('center.stampText', { ns: 'fileGrading' })}
-                            size={168}
-                          />
+                  : selectedRecord.gb_level == null
+                    ? (
+                        <div className="flex w-full max-w-[560px] flex-col items-center rounded-2xl border border-divider-subtle bg-background-default-subtle p-8 text-center shadow-md">
+                          <span className="i-ri-file-unknow-line size-12 text-text-tertiary" aria-hidden="true" />
                           <div
-                            className="mt-4 max-w-full truncate text-lg font-semibold text-text-primary"
+                            className="mt-3 max-w-full truncate text-lg font-semibold text-text-primary"
                             title={selectedRecord.file_path || selectedRecord.file_name}
                           >
                             {selectedRecord.file_name}
                           </div>
-                          <div className="mt-1 font-mono text-xs text-text-tertiary">
-                            {t('center.reportNo', { ns: 'fileGrading' })}
-                            :
-                            {' '}
-                            {selectedRecord.report_no || '-'}
-                          </div>
+                          <p className="mt-2 system-sm-regular text-text-tertiary">
+                            {t('center.ungradedHint', { ns: 'fileGrading' })}
+                          </p>
                         </div>
-
-                        {/* Stats row: 敏感信息总数 only (PL 口径已停用) */}
-                        <div className="mt-5">
-                          <div className="rounded-lg border border-divider-subtle bg-components-panel-bg p-2.5 text-center">
-                            <div className="text-xl font-bold text-text-primary">{selectedRecord.entity_count}</div>
-                            <div className="mt-0.5 system-xs-regular text-text-tertiary">{t('center.stats.entities', { ns: 'fileGrading' })}</div>
+                      )
+                    : (
+                        <div className="relative w-full max-w-[560px] rounded-2xl border border-divider-subtle bg-background-default-subtle p-6 shadow-md">
+                          <button
+                            type="button"
+                            onClick={handleOpenTraceInNewTab}
+                            title={t('gbt.openInNewTab', { ns: 'fileGrading' })}
+                            aria-label={t('gbt.openInNewTab', { ns: 'fileGrading' })}
+                            className="absolute top-3 right-3 flex size-7 cursor-pointer items-center justify-center rounded-md border border-divider-subtle bg-components-panel-bg text-text-secondary shadow-sm transition-colors hover:bg-state-base-hover hover:text-text-accent"
+                          >
+                            <span className="i-ri-external-link-line size-4" aria-hidden="true" />
+                          </button>
+                          <div className="flex flex-col items-center">
+                            <GradeStamp
+                              level={selectedRecord.gb_level}
+                              arcText={t('center.stampText', { ns: 'fileGrading' })}
+                              size={168}
+                            />
+                            <div
+                              className="mt-4 max-w-full truncate text-lg font-semibold text-text-primary"
+                              title={selectedRecord.file_path || selectedRecord.file_name}
+                            >
+                              {selectedRecord.file_name}
+                            </div>
+                            <div className="mt-1 font-mono text-xs text-text-tertiary">
+                              {t('center.reportNo', { ns: 'fileGrading' })}
+                              :
+                              {' '}
+                              {selectedRecord.report_no || '-'}
+                            </div>
                           </div>
-                        </div>
 
-                        {/* Top 5 sensitive types */}
-                        {topTypes.length > 0 && (
+                          {/* Stats row: 敏感信息总数 only (PL 口径已停用) */}
                           <div className="mt-5">
-                            <div className="mb-2 system-xs-semibold-uppercase text-text-tertiary">
-                              {t('center.topTypes', { ns: 'fileGrading' })}
-                            </div>
-                            <div className="space-y-1.5">
-                              {topTypes.map(item => (
-                                <div key={item.type} className="flex items-center gap-2">
-                                  <span className="w-28 shrink-0 truncate system-xs-regular text-text-secondary" title={item.type}>
-                                    {item.type}
-                                  </span>
-                                  <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-background-default">
-                                    <div
-                                      className="h-full rounded-full"
-                                      style={{
-                                        width: `${topTypeMax > 0 ? Math.max(Math.round(item.count / topTypeMax * 100), 4) : 0}%`,
-                                        backgroundColor: TOP_TYPE_BAR_COLOR,
-                                      }}
-                                    />
-                                  </div>
-                                  <span className="w-8 shrink-0 text-right system-xs-regular text-text-tertiary">{item.count}</span>
-                                </div>
-                              ))}
+                            <div className="rounded-lg border border-divider-subtle bg-components-panel-bg p-2.5 text-center">
+                              <div className="text-xl font-bold text-text-primary">{selectedRecord.entity_count}</div>
+                              <div className="mt-0.5 system-xs-regular text-text-tertiary">{t('center.stats.entities', { ns: 'fileGrading' })}</div>
                             </div>
                           </div>
-                        )}
 
-                        {/* Times */}
-                        <div className="mt-5 flex items-center justify-between border-t border-divider-subtle pt-3 system-xs-regular text-text-tertiary">
-                          <span>
-                            {t('center.detectedAt', { ns: 'fileGrading' })}
-                            :
-                            {' '}
-                            {formatTime(selectedRecord.detected_at)}
-                          </span>
-                          <span>
-                            {t('center.gradedAt', { ns: 'fileGrading' })}
-                            :
-                            {' '}
-                            {formatTime(selectedRecord.graded_at)}
-                          </span>
+                          {/* Top 5 sensitive types */}
+                          {topTypes.length > 0 && (
+                            <div className="mt-5">
+                              <div className="mb-2 system-xs-semibold-uppercase text-text-tertiary">
+                                {t('center.topTypes', { ns: 'fileGrading' })}
+                              </div>
+                              <div className="space-y-1.5">
+                                {topTypes.map(item => (
+                                  <div key={item.type} className="flex items-center gap-2">
+                                    <span className="w-28 shrink-0 truncate system-xs-regular text-text-secondary" title={item.type}>
+                                      {item.type}
+                                    </span>
+                                    <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-background-default">
+                                      <div
+                                        className="h-full rounded-full"
+                                        style={{
+                                          width: `${topTypeMax > 0 ? Math.max(Math.round(item.count / topTypeMax * 100), 4) : 0}%`,
+                                          backgroundColor: TOP_TYPE_BAR_COLOR,
+                                        }}
+                                      />
+                                    </div>
+                                    <span className="w-8 shrink-0 text-right system-xs-regular text-text-tertiary">{item.count}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Times */}
+                          <div className="mt-5 flex items-center justify-between border-t border-divider-subtle pt-3 system-xs-regular text-text-tertiary">
+                            <span>
+                              {t('center.detectedAt', { ns: 'fileGrading' })}
+                              :
+                              {' '}
+                              {formatTime(selectedRecord.detected_at)}
+                            </span>
+                            <span>
+                              {t('center.gradedAt', { ns: 'fileGrading' })}
+                              :
+                              {' '}
+                              {formatTime(selectedRecord.graded_at)}
+                            </span>
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      )}
               </div>
             </div>
           </div>

@@ -109,19 +109,24 @@ export type FileGradingTypeDistributionItem = {
 }
 
 export type FileGradingRecord = {
+  /** Grading-record id; for not-yet-graded files it is the synthetic `file:<file_id>`. */
   id: string
+  /** Uploaded file id inside the document library. */
+  file_id: string | null
   file_name: string
   file_path: string
   ext: string
-  /** GB/T 42460-2023 level; null = legacy row not yet re-graded. */
+  /** GB/T 42460-2023 level; null = not graded yet (or legacy row). */
   gb_level: GbLevel | null
   entity_count: number
   type_distribution: FileGradingTypeDistributionItem[]
-  report_no: string
+  report_no: string | null
   /** Grading source: "masking" (脱敏优先), "detection" (检测 only), or null (legacy). */
   data_source: 'masking' | 'detection' | null
   detected_at: string | null
   graded_at: string | null
+  /** false = uploaded file without a grading record yet. */
+  graded: boolean
 }
 
 export type FileGradingRecordListResponse = {
@@ -148,8 +153,8 @@ export type GradeFileRecordsResponse = {
   total: number
 }
 
-export function gradeFileRecords(datasetId: string, recordIds: string[]): Promise<GradeFileRecordsResponse> {
-  return post<GradeFileRecordsResponse>(`/datasets/${datasetId}/file-grading/records/grade`, { body: { record_ids: recordIds } })
+export function gradeFileRecords(datasetId: string, recordIds: string[], fileIds: string[] = []): Promise<GradeFileRecordsResponse> {
+  return post<GradeFileRecordsResponse>(`/datasets/${datasetId}/file-grading/records/grade`, { body: { record_ids: recordIds, file_ids: fileIds } })
 }
 
 export function listFileGradingRecords(datasetId: string, params?: {
@@ -157,7 +162,7 @@ export function listFileGradingRecords(datasetId: string, params?: {
   limit?: number
   gbLevel?: GbLevel
   keyword?: string
-  // 文档库目录过滤：只返回该目录（含子目录）下文件的定级记录。
+  // 文档库目录过滤：只返回该目录（不含子目录）下的文件；未定级文件也会返回。
   folderId?: string
 }): Promise<FileGradingRecordListResponse> {
   const sp = new URLSearchParams()

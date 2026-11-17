@@ -30,6 +30,7 @@ from services.file_grading_service import (
     get_file_grading_record,
     get_file_grading_summary,
     grade_all_files,
+    grade_files,
     list_file_grading_records,
     list_graded_files,
     regrade_records,
@@ -182,10 +183,14 @@ class FileGradingRecordsGradeApi(Resource):
         record_ids = body.get("record_ids", [])
         if not isinstance(record_ids, list):
             return {"result": "error", "message": "record_ids must be a list"}, 400
+        file_ids = body.get("file_ids", [])
+        if not isinstance(file_ids, list):
+            return {"result": "error", "message": "file_ids must be a list"}, 400
 
         ids = [str(x) for x in record_ids if isinstance(x, (str, UUID))]
-        if len(ids) == 0:
-            return {"result": "error", "message": "record_ids is empty"}, 400
+        upload_ids = [str(x) for x in file_ids if isinstance(x, (str, UUID))]
+        if len(ids) == 0 and len(upload_ids) == 0:
+            return {"result": "error", "message": "record_ids and file_ids are empty"}, 400
         if len(ids) > MAX_REGRADE_RECORDS:
             return (
                 {
@@ -194,11 +199,27 @@ class FileGradingRecordsGradeApi(Resource):
                 },
                 400,
             )
+        if len(upload_ids) > MAX_REGRADE_RECORDS:
+            return (
+                {
+                    "result": "error",
+                    "message": f"file_ids exceeds limit {MAX_REGRADE_RECORDS}",
+                },
+                400,
+            )
 
-        result = regrade_records(
-            current_account_with_tenant()[1], dataset_id_str, ids
-        )
-        return {"result": "success", **result}, 200
+        tenant_id = current_account_with_tenant()[1]
+        graded = 0
+        total = 0
+        if ids:
+            result = regrade_records(tenant_id, dataset_id_str, ids)
+            graded += result["graded"]
+            total += result["total"]
+        if upload_ids:
+            result = grade_files(tenant_id, dataset_id_str, upload_ids)
+            graded += result["graded"]
+            total += result["total"]
+        return {"result": "success", "graded": graded, "total": total}, 200
 
 
 @console_ns.route("/datasets/<uuid:dataset_id>/file-grading/records/<uuid:record_id>")
