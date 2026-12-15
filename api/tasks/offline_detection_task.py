@@ -55,6 +55,7 @@ from sqlalchemy import func, select, text
 
 from extensions.ext_database import db
 from internal.masking_common import MaskingInterruptedError
+from internal.memprivacy.mode_utils import is_llm_mode
 from libs.datetime_utils import beijing_now
 from models.dataset import Dataset
 from models.detection_task import DetectionTask, DetectionTaskFile, TaskFileStatus, TaskKind, TaskStatus
@@ -443,7 +444,7 @@ def _run_offline_detection_task_impl(self, task_id: str):
     # Detection-engine availability + taxonomy snapshot, loaded once per
     # worker invocation (same底层函数 as the doc-masking pipeline uses).
     scope_ctx = None
-    if mode in {"2", "3"}:
+    if is_llm_mode(mode):
         from internal.memprivacy.memprivacy_infer import (
             ScopeContextError,
             _ensure_model_available,

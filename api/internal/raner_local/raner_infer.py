@@ -8,12 +8,16 @@ entity list with character offsets and confidence scores.
 
 Key invariants & gotchas
 ------------------------
-- **Local model only**: MODEL_PATH points to a local directory; never download
-  remotely (project hard constraint).
+- **Local model only**: the selected directory (dataset settings) points to a
+  local model; never download remotely (project hard constraint).
 - **Char-by-char tokenization**: the pipeline's tokenizer_config.json sets
   ``is_split_into_words=True``, so text is tokenized character by character.
-  Token counting and window splitting must match this to avoid the pipeline's
-  internal attention_mask truncation bug (see _build_token_to_char_map).
+  One character may still produce several subtokens (sentencepiece based
+  XLM-R large does this for most Chinese characters), so token counting and
+  window splitting are done per character while accumulating subtoken counts
+  (see _count_char_subtokens).  This keeps every window within the model's
+  512 position limit and avoids the pipeline's internal attention_mask
+  truncation bug.
 - **Hook-cached logits**: _get_pipeline() monkey-patches ``forward`` to cache
   raw logits and offset_mapping on the pipeline instance
   (``_last_logits`` / ``_last_offset_mapping``).  _compute_entity_avg_confidence
@@ -21,10 +25,10 @@ Key invariants & gotchas
   without re-running inference.  Callers must invoke the confidence function
   *immediately after* ``ner_pipeline(text)`` and before the next inference,
   otherwise the cache is overwritten.
-- **Sliding window**: texts exceeding MAX_TOKENS_PER_WINDOW (510) are split
-  into overlapping windows (OVERLAP_TOKENS=50).  Entity coordinates are
-  re-based to global positions, deduplicated by (start, end, type), and
-  validated against the original text.
+- **Sliding window**: texts exceeding MAX_TOKENS_PER_WINDOW (510 content
+  subtokens) are split into overlapping character windows (OVERLAP_TOKENS=50).
+  Entity coordinates are re-based to global positions, deduplicated by
+  (start, end, type), and validated against the original text.
 - **Confidence semantics**: RaNER (BERT+CRF) only emits per-token label
   probabilities; there is no native entity-level confidence.  The pipeline
   returns only the starting-token (B-/S-) probability, which underestimates
@@ -32,8 +36,11 @@ Key invariants & gotchas
   predicted-label probabilities across all tokens in the entity span.
 """
 
+import gc
 import logging
 import sys
+import threading
+import time
 import types
 
 # Compatibility shim: modelscope 1.39.0 requires transformers.onnx.OnnxConfig,
@@ -59,16 +66,50 @@ import torch
 from modelscope.pipelines import pipeline
 from modelscope.utils.constant import Tasks
 
-MODEL_PATH = "D:/models/raner_ner/raner_named-entity-recognition_chinese-base-generic"
+from internal.memprivacy.mode_utils import is_llm_mode
+
 MAX_TOKENS_PER_WINDOW = 510  # 512 - 2 reserved for [CLS]/[SEP]
 OVERLAP_TOKENS = 50
+_MODEL_CONFIG_TTL_SECONDS = 3.0
 
 _ner_pipeline = None
 _tokenizer = None
+_pipeline_path: str | None = None
+_pipeline_lock = threading.Lock()
+_model_config_cache: dict[str, object] | None = None
+_model_config_checked_at = 0.0
 _char_token_cache: dict[str, int] = {}
 _regex_rules_cache: list[tuple[str, str]] | None = None
 _regex_rules_cache_fingerprint: datetime | None = None
 _logger = logging.getLogger(__name__)
+
+
+def _get_selected_model_path() -> str:
+    """Return the RaNER directory selected in dataset settings.
+
+    The selection lives in ``code_dictionary`` and can change at runtime, so
+    the value is cached for a short TTL instead of being read on every call.
+    """
+    global _model_config_cache, _model_config_checked_at
+
+    now = time.monotonic()
+    if _model_config_cache is None or now - _model_config_checked_at > _MODEL_CONFIG_TTL_SECONDS:
+        from internal.raner_local.raner_model_config import get_selected_raner_model
+
+        _model_config_cache = get_selected_raner_model()
+        _model_config_checked_at = now
+
+    model_path = str(_model_config_cache.get("path") or "")
+    try:
+        model_available = bool(model_path) and Path(model_path).is_dir()
+    except OSError:
+        model_available = False
+    if not model_available:
+        raise ValueError(
+            f"当前检测模式：正则+RaNER模型（实际模型：{model_path or '未配置'}），请确认模型目录存在且可读。"
+        )
+    return model_path
+
 
 # Entity type mapping: RaNER English labels -> Chinese display names
 ENTITY_TYPE_MAP = {
@@ -80,49 +121,70 @@ ENTITY_TYPE_MAP = {
 
 
 def _ensure_raner_available():
-    """Pre-flight check: raise ``ValueError`` if the local RaNER model dir
-    is missing.
+    """Pre-flight check: raise ``ValueError`` if the selected local RaNER
+    model directory is missing.
 
     Used by the streaming endpoint before its first ``yield`` so that any
     model-availability error surfaces as a proper 400 BadRequest before SSE
     headers are written. The actual pipeline is still lazy-loaded via
     ``_get_pipeline`` for inference.
     """
-    if not Path(MODEL_PATH).exists():
-        raise ValueError(f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），请确认模型目录存在且可读。")
+    _get_selected_model_path()
 
 
 def _get_pipeline():
     """Lazy-load the NER pipeline on first call, with Hook to capture logits.
 
-    Raises ``ValueError`` with a user-facing message if the local RaNER
-    model directory does not exist or the pipeline cannot be constructed,
-    so the controller layer can convert it into a 400 BadRequest.
+    The model directory is read from dataset settings. When the admin selects
+    a different directory, the cached pipeline is dropped and the next call
+    reloads the new model without restarting the API/Celery process.
+
+    Raises ``ValueError`` with a user-facing message if the selected local
+    RaNER model directory does not exist or the pipeline cannot be
+    constructed, so the controller layer can convert it into a 400
+    BadRequest.
     """
-    global _ner_pipeline
+    global _ner_pipeline, _pipeline_path, _tokenizer
+
+    model_path = _get_selected_model_path()
+    if _ner_pipeline is not None and _pipeline_path != model_path:
+        # Drop the cached pipeline on switch; in-flight calls keep their own
+        # reference alive until they finish.
+        _ner_pipeline = None
+        _pipeline_path = None
+        _tokenizer = None
+        _char_token_cache.clear()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     if _ner_pipeline is None:
-        if not Path(MODEL_PATH).exists():
-            raise ValueError(f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），请确认模型目录存在且可读。")
-        try:
-            _ner_pipeline = pipeline(
-                task=Tasks.named_entity_recognition,
-                model=MODEL_PATH,
-            )
-        except Exception as e:
-            raise ValueError(f"当前检测模式：正则+RaNER模型（实际模型：{MODEL_PATH}），加载模型失败：{e}")
-        # Hook: capture raw logits and offset_mapping from the last inference
-        _ner_pipeline._last_logits = None
-        _ner_pipeline._last_offset_mapping = None
+        with _pipeline_lock:
+            if _ner_pipeline is None:
+                try:
+                    ner_pipeline = pipeline(
+                        task=Tasks.named_entity_recognition,
+                        model=model_path,
+                    )
+                except Exception as e:
+                    raise ValueError(
+                        f"当前检测模式：正则+RaNER模型（实际模型：{model_path}），加载模型失败：{e}"
+                    )
+                # Hook: capture raw logits and offset_mapping from the last inference
+                ner_pipeline._last_logits = None
+                ner_pipeline._last_offset_mapping = None
 
-        original_forward = _ner_pipeline.forward
+                original_forward = ner_pipeline.forward
 
-        def hooked_forward(inputs, **kwargs):
-            result = original_forward(inputs, **kwargs)
-            _ner_pipeline._last_logits = result.get("logits")
-            _ner_pipeline._last_offset_mapping = inputs.get("offset_mapping")
-            return result
+                def hooked_forward(inputs, **kwargs):
+                    result = original_forward(inputs, **kwargs)
+                    ner_pipeline._last_logits = result.get("logits")
+                    ner_pipeline._last_offset_mapping = inputs.get("offset_mapping")
+                    return result
 
-        _ner_pipeline.forward = hooked_forward
+                ner_pipeline.forward = hooked_forward
+                _ner_pipeline = ner_pipeline
+                _pipeline_path = model_path
 
     return _ner_pipeline
 
@@ -157,21 +219,15 @@ def _get_char_subtoken_count(char: str, tokenizer) -> int:
     return _char_token_cache[char]
 
 
-def _build_token_to_char_map(text: str, tokenizer) -> list[int]:
-    """Build token-to-character position mapping using char-by-char tokenization.
+def _count_char_subtokens(text: str, tokenizer) -> list[int]:
+    """Return the number of subtokens each character of ``text`` produces.
 
-    This exactly matches the pipeline's tokenization method when
-    is_split_into_words=True (which is set in tokenizer_config.json).
-    The pipeline converts text to a char list and encodes each char separately.
-
-    Returns a list where token_to_char[j] gives the character index of the j-th token.
+    The pipeline's preprocessor (is_split_into_words=True) encodes every
+    character separately, so these counts mirror exactly what the model will
+    receive.  With sentencepiece tokenizers (XLM-R) a single Chinese character
+    can map to several subtokens.
     """
-    token_to_char: list[int] = []
-    for char_idx, char in enumerate(text):
-        count = _get_char_subtoken_count(char, tokenizer)
-        for _ in range(count):
-            token_to_char.append(char_idx)
-    return token_to_char
+    return [_get_char_subtoken_count(char, tokenizer) for char in text]
 
 
 def _compute_entity_avg_confidence(ner_pipeline: Any, entities: list[dict]) -> list[dict]:
@@ -281,13 +337,15 @@ def _parse_ner_result(result):
 def raner_predict(text: str):
     """Extract entities using local RaNER pipeline with sliding window for long texts.
 
-    For texts <= MAX_TOKENS_PER_WINDOW tokens, processes directly.
-    For longer texts, splits into overlapping windows, runs NER on each,
-    merges results with deduplication, and validates entity text matches original.
+    For texts <= MAX_TOKENS_PER_WINDOW subtokens, processes directly.
+    For longer texts, splits into overlapping character windows whose subtoken
+    counts stay within MAX_TOKENS_PER_WINDOW, runs NER on each, merges results
+    with deduplication, and validates entity text matches original.
 
-    Token counting uses the same char-by-char method as the pipeline's preprocessor
-    (is_split_into_words=True), ensuring window sizes match exactly what the
-    pipeline can handle without triggering its internal attention_mask truncation bug.
+    Windows are sized on characters but bounded by subtoken counts, because a
+    single character may produce several subtokens (XLM-R).  Sizing windows by
+    token indices would round the boundaries up to whole characters and push
+    the window past the model's 512 position limit.
     """
     if not text.strip():
         return []
@@ -295,9 +353,9 @@ def raner_predict(text: str):
     ner_pipeline = _get_pipeline()
     tokenizer = _get_tokenizer()
 
-    # Build token-to-char mapping using the pipeline's char-by-char tokenization
-    token_to_char = _build_token_to_char_map(text, tokenizer)
-    total_tokens = len(token_to_char)
+    # Count subtokens per character using the pipeline's char-by-char tokenization
+    char_token_counts = _count_char_subtokens(text, tokenizer)
+    total_tokens = sum(char_token_counts)
 
     # Short text: process directly
     if total_tokens <= MAX_TOKENS_PER_WINDOW:
@@ -309,21 +367,29 @@ def raner_predict(text: str):
 
     # Long text: sliding window processing
     _logger.info(
-        "NER input has %d tokens (char-by-char), exceeding max %d, using sliding window",
+        "NER input has %d subtokens (char-by-char), exceeding max %d, using sliding window",
         total_tokens,
         MAX_TOKENS_PER_WINDOW,
     )
 
-    step = MAX_TOKENS_PER_WINDOW - OVERLAP_TOKENS
+    n_chars = len(text)
     all_entities = []
-    start = 0
+    char_start = 0
 
-    while start < total_tokens:
-        end = min(start + MAX_TOKENS_PER_WINDOW, total_tokens)
+    while char_start < n_chars:
+        # Grow the window character by character until the subtoken budget
+        # would be exceeded. This guarantees <= MAX_TOKENS_PER_WINDOW content
+        # subtokens regardless of how many subtokens each character has.
+        used_tokens = 0
+        char_end = char_start
+        while char_end < n_chars and used_tokens + char_token_counts[char_end] <= MAX_TOKENS_PER_WINDOW:
+            used_tokens += char_token_counts[char_end]
+            char_end += 1
+        if char_end == char_start:
+            # A single character above the whole budget cannot happen for
+            # BERT/XLM-R, but never loop forever if it does.
+            char_end = char_start + 1
 
-        # Map token range to character range
-        char_start = token_to_char[start]
-        char_end = token_to_char[end - 1] + 1
         window_text = text[char_start:char_end]
 
         # Run NER on this window
@@ -345,9 +411,20 @@ def raner_predict(text: str):
                 }
             )
 
-        start += step
-        if end == total_tokens:
+        if char_end >= n_chars:
             break
+
+        # Next window starts about OVERLAP_TOKENS before the end, measured in
+        # subtokens so the overlap stays consistent for all tokenizers.
+        overlap_tokens = 0
+        next_start = char_end
+        while next_start > char_start:
+            char_tokens = char_token_counts[next_start - 1]
+            if overlap_tokens + char_tokens > OVERLAP_TOKENS:
+                break
+            overlap_tokens += char_tokens
+            next_start -= 1
+        char_start = next_start if next_start > char_start else char_start + 1
 
     # Deduplicate entities in overlapping regions by (start, end, type) triple
     seen = set()
@@ -513,6 +590,8 @@ def get_all_sensitive_info(
               不走正则；模型原生覆盖结构化 PII）
             - ``"3"``: MemPrivacy-1.7B-RL（生成式 LLM，参数更少；使用同一套 prompt
               与 taxonomy，仅模型名不同）
+            - ``"oc:<provider>:<model>"``: OpenAI-API-compatible 供应商下已配置的
+              LLM（同样走生成式 MemPrivacy 管线与 taxonomy）
         tenant_id: 当前租户 ID，MemPrivacy 模式下必需（用于通过 ModelManager
             获取模型实例）。RaNER 模式下忽略此参数。
         return_metadata: 是否返回 token 使用量等元数据。
@@ -535,7 +614,7 @@ def get_all_sensitive_info(
     sink = _detection_usage_sink.get()
     want_metadata = return_metadata or sink is not None
 
-    if mode in {"2", "3"}:
+    if is_llm_mode(mode):
         _logger.info("Routing to MemPrivacy mode=%s (tenant_id=%s)", mode, tenant_id)
         from internal.memprivacy.memprivacy_infer import memprivacy_predict
 

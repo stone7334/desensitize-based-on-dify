@@ -12,11 +12,13 @@ import dayjs from 'dayjs'
 import ReactECharts from 'echarts-for-react'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useDetectionModeLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
 import { useAppContext } from '@/context/app-context'
 import { useDatasetDetailContextWithSelector } from '@/context/dataset-detail'
 import { useRouter } from '@/next/navigation'
 import { listDetectionTasks } from '@/service/knowledge/detection-tasks'
 import { listDocMaskingTasks } from '@/service/knowledge/doc-masking-tasks'
+import { ollamaModeModel, openAICompatibleModeModel } from '@/service/knowledge/ner'
 import { fetchSensitiveEntitiesSummary } from '@/service/knowledge/sensitive-detection'
 
 type CombinedTask = {
@@ -151,14 +153,19 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
   const [range, setRange] = useState<RangeKey>('all')
   const [taskTab, setTaskTab] = useState<TaskTab>('all')
 
+  const modeDisplayLabel = useDetectionModeLabel()
+
   const modeLabel = useCallback((mode: string): string => {
+    const modelName = openAICompatibleModeModel(mode) ?? ollamaModeModel(mode)
+    if (modelName)
+      return modeDisplayLabel(mode, modelName)
     switch (mode) {
-      case '1': return t('dashboard.modeRaner', { ns: 'datasetDocuments' })
-      case '2': return t('dashboard.modeMemprivacy4b', { ns: 'datasetDocuments' })
-      case '3': return t('dashboard.modeMemprivacy17b', { ns: 'datasetDocuments' })
+      case '1': return modeDisplayLabel(mode, t('dashboard.modeRaner', { ns: 'datasetDocuments' }))
+      case '2': return modeDisplayLabel(mode, t('dashboard.modeMemprivacy4b', { ns: 'datasetDocuments' }))
+      case '3': return modeDisplayLabel(mode, t('dashboard.modeMemprivacy17b', { ns: 'datasetDocuments' }))
       default: return mode
     }
-  }, [t])
+  }, [t, modeDisplayLabel])
 
   const statusLabel = useCallback((status: string): string => {
     switch (status) {

@@ -169,6 +169,181 @@ export function savePiIDetectionMode(data: SavePIIDetectionModeRequest): Promise
 }
 
 // ---------------------------------------------------------------------------
+// Local RaNER model directories
+//
+// Three selectable slots are stored in ``code_dictionary``. The selected slot
+// decides which local directory the RaNER pipeline loads; the backend hot
+// reloads it without restarting the API/Celery process.
+// ---------------------------------------------------------------------------
+
+export type RanerModelItem = {
+  key: string
+  label: string
+  path: string
+  /** Whether the directory currently exists on the machine. */
+  exists: boolean
+}
+
+export type RanerModelsResponse = {
+  models: RanerModelItem[]
+  selected: string
+}
+
+export function fetchRanerModels(): Promise<RanerModelsResponse> {
+  return get<RanerModelsResponse>('/inner/raner/raner-models')
+}
+
+export type SaveRanerModelsRequest = {
+  models: Array<Pick<RanerModelItem, 'key' | 'label' | 'path'>>
+  selected: string
+}
+
+export function saveRanerModels(data: SaveRanerModelsRequest): Promise<RanerModelsResponse> {
+  return post<RanerModelsResponse>('/inner/raner/raner-models', { body: data })
+}
+
+export type DirectoryEntry = {
+  name: string
+  path: string
+}
+
+export type BrowseDirectoriesResponse = {
+  /** Empty string means the drive-root list is being shown. */
+  current: string
+  parent: string | null
+  directories: DirectoryEntry[]
+}
+
+export function browseDirectories(path: string): Promise<BrowseDirectoriesResponse> {
+  return get<BrowseDirectoriesResponse>(`/inner/raner/browse-directories?path=${encodeURIComponent(path)}`)
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI-API-compatible detection models
+//
+// PII mode values are stored in ``piimodeselect`` as raw strings. Besides the
+// built-in ``1/2/3`` values, an OpenAI-API-compatible model is stored as
+// ``oc:<provider id>:<model>``; this lets the backend route the detection call
+// to the configured provider while keeping the existing three options intact.
+// ---------------------------------------------------------------------------
+
+export type OpenAICompatibleDetectionModel = {
+  provider: string
+  model: string
+  /** Active model credential's endpoint URL; empty when unavailable. */
+  apiBaseUrl: string
+  /** Configured context window ("模型上下文长度"); null when unavailable. */
+  contextSize: number | null
+  /** Configured output limit ("最大 token 上限"); null when unavailable. */
+  maxTokens: number | null
+}
+
+export function buildOpenAICompatibleMode(provider: string, model: string): string {
+  return `oc:${provider}:${model}`
+}
+
+/** Extract the model name from ``oc:<provider>:<model>``; null for other modes. */
+export function openAICompatibleModeModel(mode: string): string | null {
+  if (!mode.startsWith('oc:'))
+    return null
+  const parts = mode.split(':', 3)
+  return parts.length === 3 && parts[2] ? parts[2] : null
+}
+
+/**
+ * List the LLM models configured under OpenAI-API-compatible providers.
+ *
+ * The backend reads each model's credential (falling back to the provider
+ * credential) and returns its ``api_base_url``; ``api_key`` stays obfuscated
+ * server-side and is never sent to the browser.
+ */
+export async function fetchOpenAICompatibleDetectionModels(): Promise<OpenAICompatibleDetectionModel[]> {
+  const res = await get<{
+    models: {
+      provider: string
+      model: string
+      api_base_url: string
+      context_size: number | null
+      max_tokens_to_sample: number | null
+    }[]
+  }>('/inner/raner/openai-compatible-models')
+  return (res.models ?? []).map(item => ({
+    provider: item.provider,
+    model: item.model,
+    apiBaseUrl: item.api_base_url || '',
+    contextSize: item.context_size ?? null,
+    maxTokens: item.max_tokens_to_sample ?? null,
+  }))
+}
+
+// ---------------------------------------------------------------------------
+// Ollama detection models
+//
+// Every model configured under an Ollama provider is listed. PII mode values
+// use ``ol:<provider id>:<model>``; Ollama model names often contain ':' (e.g.
+// ``qwen3.5:4b``), so only the first two separators are split.
+// ---------------------------------------------------------------------------
+
+export type OllamaDetectionModel = {
+  provider: string
+  model: string
+  /** ModelType value, e.g. ``llm`` or ``text-embedding``. */
+  modelType: string
+  /** Model credential's ``base_url``; empty when unavailable. */
+  apiBaseUrl: string
+  /** Configured context window ("模型上下文长度"); null when unavailable. */
+  contextSize: number | null
+  /** Configured output limit ("最大 token 上限"); null when unavailable. */
+  maxTokens: number | null
+}
+
+export function buildOllamaMode(provider: string, model: string): string {
+  return `ol:${provider}:${model}`
+}
+
+/** Extract the model name from ``ol:<provider>:<model>``; null for other modes. */
+export function ollamaModeModel(mode: string): string | null {
+  if (!mode.startsWith('ol:'))
+    return null
+  const parts = mode.split(':', 3)
+  return parts.length === 3 && parts[2] ? parts[2] : null
+}
+
+/**
+ * Extract the provider id from ``oc:<provider>:<model>`` / ``ol:<provider>:<model>``.
+ * The provider id matches ``GET /workspaces/current/model-providers`` so the
+ * UI can resolve the provider's display label from the provider settings.
+ */
+export function detectionModeProviderId(mode: string): string | null {
+  if (!mode.startsWith('oc:') && !mode.startsWith('ol:'))
+    return null
+  const parts = mode.split(':', 3)
+  return parts.length === 3 && parts[1] ? parts[1] : null
+}
+
+/** List every model configured under an Ollama provider (all model types). */
+export async function fetchOllamaDetectionModels(): Promise<OllamaDetectionModel[]> {
+  const res = await get<{
+    models: {
+      provider: string
+      model: string
+      model_type: string
+      api_base_url: string
+      context_size: number | null
+      max_tokens: number | null
+    }[]
+  }>('/inner/raner/ollama-models')
+  return (res.models ?? []).map(item => ({
+    provider: item.provider,
+    model: item.model,
+    modelType: item.model_type,
+    apiBaseUrl: item.api_base_url || '',
+    contextSize: item.context_size ?? null,
+    maxTokens: item.max_tokens ?? null,
+  }))
+}
+
+// ---------------------------------------------------------------------------
 // Excel (xlsx) masking / render settings — 14 independent code_dictionary
 // rows, each addressed by a distinct code_type.  Each row holds one scalar
 // value so the masker can read / write without parsing / validating a JSON

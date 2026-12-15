@@ -35,6 +35,7 @@ from internal.memprivacy.memprivacy_infer import (
     load_memprivacy_scope_context,
     record_failed_segment_usage,
 )
+from internal.memprivacy.mode_utils import is_llm_mode, resolve_text_entities_field
 from internal.paddle_ocr.ocr_infer import (
     detect_image_sensitive_entities_via_ocr,
     is_ocr_available,
@@ -235,6 +236,8 @@ def get_current_pii_mode() -> str:
     - ``"1"``: 正则 + RaNER 模型
     - ``"2"``: Qwen3-4B-MemPrivacy-4B-RL
     - ``"3"``: Qwen3-1.7B-MemPrivacy-1.7B-RL
+    - ``"oc:<provider>:<model>"``: OpenAI-API-compatible 供应商下已配置的 LLM
+    - ``"ol:<provider>:<model>"``: Ollama 供应商下已配置的模型
 
     无记录时默认返回 ``"1"``（保持现有行为，向后兼容）。
     """
@@ -469,8 +472,8 @@ class NerApi(Resource):
                 all_ents = []
             return {"entities": all_ents}, 200
 
-        # MemPrivacy mode (4B or 1.7B): single combined list, no separate regex entities.
-        if mode in {"2", "3"}:
+        # MemPrivacy / OpenAI-API-compatible mode: single combined list, no separate regex entities.
+        if is_llm_mode(mode):
             try:
                 all_ents = get_all_sensitive_info(text, mode=mode, tenant_id=current_tenant_id)
             except ValueError as e:
@@ -526,25 +529,21 @@ def _clear_detection_results(
 
     Args:
         document_id: Document whose segment results should be wiped.
-        mode: Active PII detection mode (``"1"`` / ``"2"`` / ``"3"``). The
-            text-mode column matching this mode is set to ``NULL``.
+        mode: Active PII detection mode (``"1"`` / ``"2"`` / ``"3"`` /
+            ``"oc:<provider>:<model>"`` / ``"ol:<provider>:<model>"``). The
+            text-mode column matching this
+            mode is set to ``NULL``.
         clear_image: When ``True`` (default), also drop the current image
             engine's entities, token-usage record and burned masked copies.
             Set to ``False`` to leave image results untouched.
         engine: Image engine whose results to clear (``"vl"`` / ``"ocr"``).
             Defaults to the currently configured engine when omitted.
     """
-    if mode == "3":
-        text_col = DocumentSegment.sensitive_entities_memprivacy_17b
-    elif mode == "2":
-        text_col = DocumentSegment.sensitive_entities_memprivacy
-    else:
-        text_col = DocumentSegment.sensitive_entities
+    text_col = getattr(DocumentSegment, resolve_text_entities_field(mode))
 
     db.session.execute(
         update(DocumentSegment).where(DocumentSegment.document_id == document_id).values({text_col: None})
     )
-
     segments = (
         db.session.execute(select(DocumentSegment).where(DocumentSegment.document_id == document_id))
         .scalars()
@@ -599,8 +598,11 @@ def _detect_and_persist_segments(
     The target column is selected by the current PII detection mode:
     - mode ``"1"`` (RaNER + regex): writes to ``sensitive_entities``
     - mode ``"2"`` (MemPrivacy):   writes to ``sensitive_entities_memprivacy``
+    - mode ``"3"`` (MemPrivacy 1.7B): writes to ``sensitive_entities_memprivacy_17b``
+    - mode ``"oc:..."`` (OpenAI-API-compatible): writes to ``sensitive_entities_openai``
+    - mode ``"ol:..."`` (Ollama model): writes to ``sensitive_entities_ollama``
 
-    The two columns are independent — switching mode does not overwrite the
+    The columns are independent — switching mode does not overwrite the
     other engine's previously persisted results, so toggling back and forth
     preserves both datasets without re-running detection.
 
@@ -634,7 +636,7 @@ def _detect_and_persist_segments(
     _, _, get_all_sensitive_info = _get_raner_funcs()
     mode = get_current_pii_mode()
     image_enabled = get_image_detection_enabled()
-    if mode in ("2", "3") and scope_ctx is None:
+    if is_llm_mode(mode) and scope_ctx is None:
         # Defensive: callers are expected to preload (so a taxonomy outage
         # surfaces before any work starts), but keep single-call semantics.
         scope_ctx = load_memprivacy_scope_context()
@@ -655,12 +657,7 @@ def _detect_and_persist_segments(
             ents, metadata = get_all_sensitive_info(
                 raw, mode=mode, tenant_id=tenant_id, return_metadata=True, scope_ctx=scope_ctx
             )
-            if mode == "3":
-                seg.sensitive_entities_memprivacy_17b = ents or None
-            elif mode == "2":
-                seg.sensitive_entities_memprivacy = ents or None
-            else:
-                seg.sensitive_entities = ents or None
+            setattr(seg, resolve_text_entities_field(mode), ents or None)
             apply_segment_token_usage(seg, mode, metadata)
 
             # ---- Step 2: image detection (optional, orthogonal) -------------
@@ -768,7 +765,7 @@ def _run_image_detection(seg: DocumentSegment, tenant_id: str, *, mode: str = "1
       in this branch — the VL model produces entities directly, no text-mode
       triage is layered on top.
     - ``"ocr"``: PP-OCRv6-medium row-level OCR → run the text-mode pipeline
-      (mode 1/2/3) on the concatenated OCR text → map entities back to OCR
+      (mode 1/2/3, ``oc:...`` or ``ol:...``) on the concatenated OCR text → map entities back to OCR
       rows for bbox positioning.  ``mode`` is forwarded to the OCR pipeline
       so the same triage logic (RaNER+regex / MemPrivacy) used for the
       segment's text content also applies to image-extracted text.  If
@@ -902,7 +899,7 @@ class DatasetSensitiveDetectSaveApi(Resource):
         # so a taxonomy outage surfaces as an error instead of silently
         # failing every segment (or worse, degrading to a default type set).
         scope_ctx = None
-        if mode in ("2", "3"):
+        if is_llm_mode(mode):
             scope_ctx = load_memprivacy_scope_context()
 
         try:
@@ -978,12 +975,7 @@ def _stream_detect_and_persist(document_id: str, tenant_id: str, scope_ctx=None)
             ents, metadata = get_all_sensitive_info(
                 raw, mode=mode, tenant_id=tenant_id, return_metadata=True, scope_ctx=scope_ctx
             )
-            if mode == "3":
-                seg.sensitive_entities_memprivacy_17b = ents or None
-            elif mode == "2":
-                seg.sensitive_entities_memprivacy = ents or None
-            else:
-                seg.sensitive_entities = ents or None
+            setattr(seg, resolve_text_entities_field(mode), ents or None)
             apply_segment_token_usage(seg, mode, metadata)
 
             # ---- Step 2: image detection (optional, orthogonal) -------------
@@ -1175,7 +1167,7 @@ class DatasetSensitiveDetectSaveStreamApi(Resource):
         # 400 JSON response instead of an SSE stream.
         scope_ctx = None
         try:
-            if mode in ("2", "3"):
+            if is_llm_mode(mode):
                 from internal.memprivacy.memprivacy_infer import _ensure_model_available
 
                 _ensure_model_available(tenant_id=current_tenant_id, mode=mode)
@@ -1261,7 +1253,7 @@ class DatasetSensitiveDetectPreviewStreamApi(Resource):
         # 400 JSON response instead of an SSE stream.
         scope_ctx = None
         try:
-            if mode in ("2", "3"):
+            if is_llm_mode(mode):
                 from internal.memprivacy.memprivacy_infer import _ensure_model_available
 
                 _ensure_model_available(tenant_id=current_tenant_id, mode=mode)
@@ -1343,7 +1335,11 @@ class CodeDictionaryApi(Resource):
                 ),
                 "code_name": fields.String(
                     required=True,
-                    description="Selected mode value: '1' for raner, '2' for MemPrivacy-4B, '3' for MemPrivacy-1.7B",
+                    description=(
+                        "Selected mode value: '1' for raner, '2' for MemPrivacy-4B, '3' for MemPrivacy-1.7B, "
+                        "'oc:<provider>:<model>' for an OpenAI-API-compatible model, "
+                        "'ol:<provider>:<model>' for an Ollama model"
+                    ),
                 ),
             },
         )
@@ -1360,6 +1356,8 @@ class CodeDictionaryApi(Resource):
         - ``"1"``: RaNER + regex
         - ``"2"``: Qwen3-4B-MemPrivacy-4B-RL
         - ``"3"``: Qwen3-1.7B-MemPrivacy-1.7B-RL
+        - ``"oc:<provider>:<model>"``: OpenAI-API-compatible 已配置模型
+        - ``"ol:<provider>:<model>"``: Ollama 已配置模型
 
         Generic scalar settings (xlsx/word-pdf segmentation, text mask style)
         use dedicated code_type values and store their raw value in code_name.
@@ -1403,6 +1401,407 @@ class CodeDictionaryApi(Resource):
             "code_type": code_type,
             "code_name": code_name,
         }, 200
+
+
+@console_ns.route("/inner/raner/raner-models")
+class RanerModelsApi(Resource):
+    """Read and save the three selectable local RaNER model directories.
+
+    Model paths/labels are stored in ``code_dictionary`` (see
+    ``internal.raner_local.raner_model_config``). Saving rejects the request
+    when the selected slot points to a missing directory, so detection cannot
+    be switched to a non-existent model by accident.
+    """
+
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        from internal.raner_local.raner_model_config import (
+            get_raner_model_list,
+            get_selected_raner_model_key,
+        )
+
+        return {
+            "models": get_raner_model_list(),
+            "selected": get_selected_raner_model_key(),
+        }, 200
+
+    @console_ns.expect(
+        console_ns.model(
+            "SaveRanerModelsRequest",
+            {
+                "models": fields.List(
+                    fields.Nested(
+                        console_ns.model(
+                            "RanerModelItem",
+                            {
+                                "key": fields.String(required=True, description="Slot key: 01/02/03"),
+                                "label": fields.String(required=True, description="Display label"),
+                                "path": fields.String(required=True, description="Absolute directory path"),
+                            },
+                        )
+                    ),
+                    required=True,
+                ),
+                "selected": fields.String(required=True, description="Selected slot key: 01/02/03"),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self):
+        from internal.raner_local.raner_model_config import (
+            DEFAULT_RANER_MODELS,
+            RANER_MODEL_SELECT_TYPE,
+            RANER_MODEL_TYPE,
+            RANER_MODEL_TYPE_NAME,
+            get_raner_model_list,
+            get_selected_raner_model_key,
+        )
+        from models.code_dictionary import CodeDictionary
+
+        data = request.json or {}
+        raw_models = data.get("models") or []
+        selected = str(data.get("selected") or "").strip()
+        valid_keys = {item[0] for item in DEFAULT_RANER_MODELS}
+
+        normalized: dict[str, tuple[str, str]] = {}
+        for item in raw_models:
+            if not isinstance(item, dict):
+                return {"error": "models must be a list of objects"}, 400
+            key = str(item.get("key") or "").strip()
+            label = str(item.get("label") or "").strip()
+            path = str(item.get("path") or "").strip().replace("\\", "/")
+            if key not in valid_keys or not label or not path:
+                return {"error": "每个模型需要提供有效的 key、label 和 path"}, 400
+            normalized[key] = (label, path)
+
+        if set(normalized.keys()) != valid_keys:
+            return {"error": "必须提交 01、02、03 三个模型配置"}, 400
+        if selected not in valid_keys:
+            return {"error": "selected 必须是 01、02、03 之一"}, 400
+
+        selected_path = normalized[selected][1]
+        try:
+            selected_is_dir = Path(selected_path).is_dir()
+        except OSError:
+            selected_is_dir = False
+        if not selected_is_dir:
+            return {"error": f"选中的模型目录不存在：{selected_path}"}, 400
+
+        existing_rows = db.session.scalars(
+            select(CodeDictionary).where(CodeDictionary.code_type == RANER_MODEL_TYPE)
+        ).all()
+        existing_by_key: dict[str, CodeDictionary] = {}
+        for row in existing_rows:
+            if row.code_level1 in valid_keys:
+                existing_by_key.setdefault(row.code_level1, row)
+            else:
+                # Drop legacy/extra slots so only the three configured rows remain.
+                db.session.delete(row)
+
+        for key in sorted(valid_keys):
+            label, path = normalized[key]
+            row = existing_by_key.get(key)
+            if row:
+                row.type_name = RANER_MODEL_TYPE_NAME
+                row.code_level2 = label
+                row.code_name = path
+                row.enabled = True
+                row.sort_order = int(key)
+                row.updated_at = beijing_now()
+            else:
+                db.session.add(
+                    CodeDictionary(
+                        code_type=RANER_MODEL_TYPE,
+                        type_name=RANER_MODEL_TYPE_NAME,
+                        code_level1=key,
+                        code_level2=label,
+                        code_name=path,
+                        enabled=True,
+                        sort_order=int(key),
+                    )
+                )
+
+        selection = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == RANER_MODEL_SELECT_TYPE)
+        )
+        if selection:
+            selection.code_name = selected
+            selection.updated_at = beijing_now()
+        else:
+            db.session.add(
+                CodeDictionary(
+                    code_type=RANER_MODEL_SELECT_TYPE,
+                    type_name=RANER_MODEL_TYPE_NAME,
+                    code_level1="default",
+                    code_level2="",
+                    code_name=selected,
+                    enabled=True,
+                    sort_order=0,
+                )
+            )
+
+        db.session.commit()
+
+        return {
+            "models": get_raner_model_list(),
+            "selected": get_selected_raner_model_key(),
+        }, 200
+
+
+@console_ns.route("/inner/raner/browse-directories")
+class BrowseDirectoriesApi(Resource):
+    """Read-only machine directory browser used by the RaNER model picker.
+
+    An empty ``path`` lists the available drive roots (Windows) or ``/``.
+    Any other ``path`` must be an existing directory; its immediate
+    sub-directories are returned. File contents are never exposed.
+    """
+
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        import string
+
+        raw_path = (request.args.get("path") or "").strip()
+
+        if not raw_path:
+            directories: list[dict[str, str]] = []
+            if os.name == "nt":
+                for letter in string.ascii_uppercase:
+                    root = f"{letter}:/"
+                    try:
+                        if Path(root).exists():
+                            directories.append({"name": root, "path": root})
+                    except OSError:
+                        continue
+            else:
+                directories.append({"name": "/", "path": "/"})
+            return {"current": "", "parent": None, "directories": directories}, 200
+
+        try:
+            current = Path(raw_path).resolve()
+        except OSError:
+            return {"error": f"目录不可访问：{raw_path}"}, 400
+        if not current.is_dir():
+            return {"error": f"目录不存在：{raw_path}"}, 400
+
+        directories = []
+        try:
+            entries = sorted(current.iterdir(), key=lambda item: item.name.lower())
+        except OSError as e:
+            return {"error": f"无法读取目录：{e}"}, 400
+
+        for entry in entries:
+            try:
+                if entry.is_dir():
+                    directories.append({"name": entry.name, "path": str(entry).replace("\\", "/")})
+            except OSError:
+                continue
+
+        parent = None
+        if current.parent != current:
+            parent = str(current.parent).replace("\\", "/")
+
+        return {
+            "current": str(current).replace("\\", "/"),
+            "parent": parent,
+            "directories": directories,
+        }, 200
+
+
+@console_ns.route("/inner/raner/openai-compatible-models")
+class OpenAICompatibleModelsApi(Resource):
+    """List LLM models under OpenAI-API-compatible providers.
+
+    The settings page shows these as extra PII detection options below the
+    three built-in radios. For every model the response includes the endpoint
+    URL of the active model credential (falling back to the provider
+    credential) plus the configured context window and max output tokens, so
+    admins can tell exactly what a model points at and how it is sized.
+    Credentials are read through the model-provider service, which returns the
+    URL verbatim and keeps secrets (``api_key``) obfuscated.
+    """
+
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        from graphon.model_runtime.entities.model_entities import ModelType
+        from services.model_provider_service import ModelProviderService
+
+        def int_or_none(value) -> int | None:
+            try:
+                return int(value) if value not in (None, "") else None
+            except (TypeError, ValueError):
+                return None
+
+        _, tenant_id = current_account_with_tenant()
+        service = ModelProviderService()
+        providers = service.get_provider_list(tenant_id=tenant_id)
+
+        models: list[dict[str, object]] = []
+        for provider in providers:
+            label_en = provider.label.en_us if provider.label else ""
+            if "openai_api_compatible" not in provider.provider and label_en != "OpenAI-API-compatible":
+                continue
+
+            for model in provider.custom_configuration.custom_models or []:
+                if model.model_type != ModelType.LLM:
+                    continue
+
+                credential_values: dict = {}
+                api_base_url = ""
+                try:
+                    credential = service.get_model_credential(
+                        tenant_id=tenant_id,
+                        provider=provider.provider,
+                        model_type=ModelType.LLM.value,
+                        model=model.model,
+                        credential_id=model.current_credential_id,
+                    )
+                    credentials = (credential or {}).get("credentials") or {}
+                    credential_values = credentials
+                    url = next(
+                        (
+                            credentials.get(key)
+                            for key in ("api_base_url", "base_url", "api_base", "endpoint_url")
+                            if isinstance(credentials.get(key), str) and credentials.get(key)
+                        ),
+                        "",
+                    )
+                    if url:
+                        api_base_url = url
+                    else:
+                        # Keep the key list (never the values) in the log so a
+                        # plugin schema rename is easy to diagnose.
+                        _logger.warning(
+                            "OpenAI-compatible model credential has no api_base_url "
+                            "(provider=%s, model=%s, keys=%s)",
+                            provider.provider,
+                            model.model,
+                            list(credentials.keys()),
+                        )
+                except Exception:
+                    _logger.exception(
+                        "Failed to read model credential (provider=%s, model=%s)", provider.provider, model.model
+                    )
+
+                if not api_base_url:
+                    try:
+                        provider_credentials = (
+                            service.get_provider_credential(tenant_id=tenant_id, provider=provider.provider) or {}
+                        )
+                        url = provider_credentials.get("api_base_url")
+                        if isinstance(url, str):
+                            api_base_url = url
+                    except Exception:
+                        _logger.exception("Failed to read provider credential (provider=%s)", provider.provider)
+
+                models.append(
+                    {
+                        "provider": provider.provider,
+                        "model": model.model,
+                        "api_base_url": api_base_url,
+                        "context_size": int_or_none(credential_values.get("context_size")),
+                        "max_tokens_to_sample": int_or_none(credential_values.get("max_tokens_to_sample")),
+                    }
+                )
+
+        models.sort(key=operator.itemgetter("model", "provider"))
+        return {"models": models}
+
+
+@console_ns.route("/inner/raner/ollama-models")
+class OllamaModelsApi(Resource):
+    """List every model configured under an Ollama provider.
+
+    The settings page renders these as additional single-select PII detection
+    options below the RaNER radio. All configured models are returned (each
+    entry carries ``model_type``) so the UI can show embedding models as
+    disabled; only ``llm`` models can actually serve text detection.
+    """
+
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        from services.model_provider_service import ModelProviderService
+
+        def int_or_none(value) -> int | None:
+            try:
+                return int(value) if value not in (None, "") else None
+            except (TypeError, ValueError):
+                return None
+
+        _, tenant_id = current_account_with_tenant()
+        service = ModelProviderService()
+
+        models: list[dict[str, object]] = []
+        for provider in service.get_provider_list(tenant_id=tenant_id):
+            label_en = provider.label.en_us if provider.label else ""
+            if "ollama" not in provider.provider.lower() and label_en != "Ollama":
+                continue
+
+            # Ollama's base URL normally lives on each model credential, but a
+            # provider-level ``base_url`` (when present) is used as fallback.
+            provider_credentials: dict = {}
+            try:
+                provider_credentials = service.get_provider_credential(
+                    tenant_id=tenant_id, provider=provider.provider
+                ) or {}
+            except Exception:
+                _logger.exception("Failed to read Ollama provider credential (provider=%s)", provider.provider)
+
+            for model in provider.custom_configuration.custom_models or []:
+                model_type = model.model_type.value
+                api_base_url = ""
+                context_size = None
+                max_tokens = None
+                try:
+                    credential = service.get_model_credential(
+                        tenant_id=tenant_id,
+                        provider=provider.provider,
+                        model_type=model_type,
+                        model=model.model,
+                        credential_id=model.current_credential_id,
+                    )
+                    credentials = (credential or {}).get("credentials") or {}
+                    url = credentials.get("base_url") or credentials.get("api_base_url") or ""
+                    if isinstance(url, str):
+                        api_base_url = url
+                    context_size = int_or_none(credentials.get("context_size"))
+                    # Ollama custom models store "最大 token 上限" as ``max_tokens``.
+                    max_tokens = int_or_none(credentials.get("max_tokens"))
+                except Exception:
+                    _logger.exception(
+                        "Failed to read Ollama model credential (provider=%s, model=%s)",
+                        provider.provider,
+                        model.model,
+                    )
+
+                if not api_base_url:
+                    url = provider_credentials.get("base_url") or provider_credentials.get("api_base_url") or ""
+                    if isinstance(url, str):
+                        api_base_url = url
+
+                models.append(
+                    {
+                        "provider": provider.provider,
+                        "model": model.model,
+                        "model_type": model_type,
+                        "api_base_url": api_base_url,
+                        "context_size": context_size,
+                        "max_tokens": max_tokens,
+                    }
+                )
+
+        models.sort(key=operator.itemgetter("model", "provider"))
+        return {"models": models}
 
 
 @console_ns.route("/inner/raner/vl-prompt")
@@ -2299,6 +2698,8 @@ class DatasetSensitiveEntitiesApi(Resource):
         - mode ``"1"`` (RaNER + regex): reads ``sensitive_entities``
         - mode ``"2"`` (MemPrivacy 4B): reads ``sensitive_entities_memprivacy``
         - mode ``"3"`` (MemPrivacy 1.7B): reads ``sensitive_entities_memprivacy_17b``
+        - mode ``"oc:..."`` (OpenAI-API-compatible): reads ``sensitive_entities_openai``
+        - mode ``"ol:..."`` (Ollama model): reads ``sensitive_entities_ollama``
 
         In addition, image-detection entities from ``sensitive_entities_image``
         (for the currently selected image engine — Qwen2-VL or PP-OCRv6) are
@@ -2329,15 +2730,8 @@ class DatasetSensitiveEntitiesApi(Resource):
         # Pick the column matching the active mode so the frontend shows the
         # entities produced by the engine the user currently has selected.
         mode = get_current_pii_mode()
-        if mode == "3":
-            target_column = DocumentSegment.sensitive_entities_memprivacy_17b
-            target_attr = "sensitive_entities_memprivacy_17b"
-        elif mode == "2":
-            target_column = DocumentSegment.sensitive_entities_memprivacy
-            target_attr = "sensitive_entities_memprivacy"
-        else:
-            target_column = DocumentSegment.sensitive_entities
-            target_attr = "sensitive_entities"
+        target_attr = resolve_text_entities_field(mode)
+        target_column = getattr(DocumentSegment, target_attr)
 
         segments = db.session.scalars(
             select(DocumentSegment)
@@ -2459,7 +2853,7 @@ class BatchSensitiveDetectSaveStreamApi(Resource):
         # outages surface as JSON errors instead of killing the SSE mid-flight.
         scope_ctx = None
         try:
-            if mode in ("2", "3"):
+            if is_llm_mode(mode):
                 from internal.memprivacy.memprivacy_infer import _ensure_model_available
 
                 _ensure_model_available(tenant_id=current_tenant_id, mode=mode)
@@ -2594,15 +2988,8 @@ class SensitiveEntitiesSummaryApi(Resource):
             raise Forbidden(str(e))
 
         mode = get_current_pii_mode()
-        if mode == "3":
-            target_column = DocumentSegment.sensitive_entities_memprivacy_17b
-            target_attr = "sensitive_entities_memprivacy_17b"
-        elif mode == "2":
-            target_column = DocumentSegment.sensitive_entities_memprivacy
-            target_attr = "sensitive_entities_memprivacy"
-        else:
-            target_column = DocumentSegment.sensitive_entities
-            target_attr = "sensitive_entities"
+        target_attr = resolve_text_entities_field(mode)
+        target_column = getattr(DocumentSegment, target_attr)
 
         # Get all completed segments with entities for current mode OR image
         # entities for the currently selected image engine, so image-only hits
@@ -2975,7 +3362,10 @@ class BatchLocalFileDetectStreamApi(Resource):
                 "local_file_paths": fields.List(
                     fields.String(required=True), required=True, description="Absolute local file paths"
                 ),
-                "mode": fields.String(required=False, description="Detection mode override (1/2/3)"),
+                "mode": fields.String(
+                    required=False,
+                    description="Detection mode override (1/2/3, oc:<provider>:<model> or ol:<provider>:<model>)",
+                ),
             },
         )
     )
@@ -3035,7 +3425,7 @@ class BatchLocalFileDetectStreamApi(Resource):
         # ---- Pre-check model availability (identical pattern to existing API)
         scope_ctx = None
         try:
-            if mode in {"2", "3"}:
+            if is_llm_mode(mode):
                 from internal.memprivacy.memprivacy_infer import _ensure_model_available
 
                 _ensure_model_available(tenant_id=current_tenant_id, mode=mode)

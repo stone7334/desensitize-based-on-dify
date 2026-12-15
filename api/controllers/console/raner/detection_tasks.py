@@ -25,6 +25,7 @@ from controllers.console import console_ns
 from controllers.console.wraps import account_initialization_required, setup_required
 from extensions.ext_database import db
 from internal.memprivacy.memprivacy_infer import ScopeContextError
+from internal.memprivacy.mode_utils import is_llm_mode
 from libs.datetime_utils import beijing_now
 from libs.login import current_account_with_tenant, login_required
 from models.dataset import (
@@ -1299,7 +1300,7 @@ class DocumentDetectionTaskApi(Resource):
         # creating any rows so misconfiguration surfaces as a proper JSON
         # error, mirroring the streaming detection endpoint.
         try:
-            if mode in ("2", "3"):
+            if is_llm_mode(mode):
                 from internal.memprivacy.memprivacy_infer import (
                     _ensure_model_available,
                     load_memprivacy_scope_context,
@@ -1521,6 +1522,10 @@ def _serialize_segment(seg: DocumentSegment, include_content: bool = True) -> di
         "sensitive_entities_memprivacy_count": _entity_count(seg.sensitive_entities_memprivacy),
         "sensitive_entities_memprivacy_17b": seg.sensitive_entities_memprivacy_17b,
         "sensitive_entities_memprivacy_17b_count": _entity_count(seg.sensitive_entities_memprivacy_17b),
+        "sensitive_entities_openai": seg.sensitive_entities_openai,
+        "sensitive_entities_openai_count": _entity_count(seg.sensitive_entities_openai),
+        "sensitive_entities_ollama": seg.sensitive_entities_ollama,
+        "sensitive_entities_ollama_count": _entity_count(seg.sensitive_entities_ollama),
         "status": getattr(seg, "status", None),
         "created_by": seg.created_by,
         "indexing_at": seg.indexing_at.isoformat() if seg.indexing_at else None,
@@ -1931,6 +1936,8 @@ class DataRelationDocumentSegmentsApi(Resource):
                 (DocumentSegment.sensitive_entities.is_not(None))
                 | (DocumentSegment.sensitive_entities_memprivacy.is_not(None))
                 | (DocumentSegment.sensitive_entities_memprivacy_17b.is_not(None))
+                | (DocumentSegment.sensitive_entities_openai.is_not(None))
+                | (DocumentSegment.sensitive_entities_ollama.is_not(None))
             )
         count_stmt = select(func.count()).select_from(stmt.subquery())
         total = _count_rows(count_stmt)

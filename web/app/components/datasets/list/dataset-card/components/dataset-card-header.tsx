@@ -6,10 +6,11 @@ import * as React from 'react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import AppIcon from '@/app/components/base/app-icon'
+import { useDetectionModeLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
 import { useFormatTimeFromNow } from '@/hooks/use-format-time-from-now'
 import { useKnowledge } from '@/hooks/use-knowledge'
 import { DOC_FORM_ICON_WITH_BG, DOC_FORM_TEXT } from '@/models/datasets'
-import { fetchCurrentPiiMode, fetchMemprivacyScope } from '@/service/knowledge/ner'
+import { fetchCurrentPiiMode, fetchMemprivacyScope, ollamaModeModel, openAICompatibleModeModel } from '@/service/knowledge/ner'
 
 const EXTERNAL_PROVIDER = 'external'
 
@@ -61,8 +62,14 @@ const DocModeInfo = ({
     enabled: enablePiiQueries,
   })
   const piiModeLabelKey = piiMode ? PII_MODE_LABEL_KEY_MAP[piiMode] : ''
-  const piiModeLabel = piiModeLabelKey
-    ? t(piiModeLabelKey, { ns: 'datasetSettings' })
+  const formatModeLabel = useDetectionModeLabel()
+  const piiModeLabel = piiMode
+    ? formatModeLabel(
+        piiMode,
+        piiModeLabelKey
+          ? t(piiModeLabelKey, { ns: 'datasetSettings' })
+          : (openAICompatibleModeModel(piiMode) ?? ollamaModeModel(piiMode) ?? ''),
+      )
     : ''
   const { data: piiScopeSummary } = useQuery({
     queryKey: ['ner', 'memprivacy-scope'],

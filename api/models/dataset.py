@@ -870,6 +870,15 @@ class DocumentSegment(TypeBase):
     # Same schema as above; kept separate from the 4B column so switching
     # between the two MemPrivacy variants does not lose data.
     sensitive_entities_memprivacy_17b: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    # OpenAI-API-compatible LLM detection results — written when PII mode is
+    # ``"oc:<provider>:<model>"``.  Same schema as the other text columns;
+    # kept separate so switching between detection engines preserves every
+    # engine's result set (see ``internal/memprivacy/mode_utils.py``).
+    sensitive_entities_openai: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
+    # Ollama model detection results — written when PII mode is
+    # ``"ol:<provider>:<model>"`` (any model selected from the Ollama
+    # provider list). Kept separate from the OpenAI-compatible column.
+    sensitive_entities_ollama: Mapped[Any] = mapped_column(AdjustedJSON, nullable=True, default=None)
     # Qwen2-VL-2B visual detection results — orthogonal to the text-mode
     # columns above.  Populated only when the segment ``content`` contains
     # markdown image references **and** the image-detection toggle is

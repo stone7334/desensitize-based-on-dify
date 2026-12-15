@@ -41,6 +41,7 @@ from core.rag.extractor.doc_converter import convert_docx_to_doc, convert_xlsx_t
 from extensions.ext_database import db
 from extensions.ext_storage import storage
 from internal.masking_common import MaskingInterruptedError
+from internal.memprivacy.mode_utils import is_llm_mode
 from internal.txt_mask.text_encoding import encode_text
 from libs.datetime_utils import beijing_now
 from models.dataset import Dataset
@@ -446,7 +447,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
     # Detection-engine availability + taxonomy snapshot, loaded once per
     # worker invocation (same底层函数 as the detection pipeline uses).
     scope_ctx = None
-    if mode in {"2", "3"}:
+    if is_llm_mode(mode):
         from internal.memprivacy.memprivacy_infer import (
             ScopeContextError,
             _ensure_model_available,

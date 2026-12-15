@@ -35,6 +35,10 @@ segment_fields = {
     "sensitive_entities": fields.List(fields.Raw),
     "sensitive_entities_memprivacy": fields.List(fields.Raw),
     "sensitive_entities_memprivacy_17b": fields.List(fields.Raw),
+    # OpenAI-API-compatible detection results (PII mode "oc:<provider>:<model>")
+    "sensitive_entities_openai": fields.List(fields.Raw),
+    # Ollama model detection results (PII mode "ol:<provider>:<model>")
+    "sensitive_entities_ollama": fields.List(fields.Raw),
     # Image-detection PII entities, dict keyed by source engine
     # (e.g. {"qwen2-vl": [...], "pp-ocrv6-medium": [...]}).  Merged into
     # sensitive_entities inside datasets_segments._resolve_sensitive_entities

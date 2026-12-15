@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogTitle } from '@langgenius/dify-ui/dialog'
 import { Input } from '@langgenius/dify-ui/input'
 import { Textarea } from '@langgenius/dify-ui/textarea'
 import { toast } from '@langgenius/dify-ui/toast'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useBoolean, useDebounce } from 'ahooks'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -56,6 +56,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
   const isMobile = media === MediaType.mobile
   const [showSidebar, setShowSidebar] = useState(false)
   const router = useRouter()
+  const queryClient = useQueryClient()
 
   // 排序状态：值直接使用后端白名单列名（original_name / size_bytes /
   // created_at / updated_at），排序由后端完成。
@@ -312,6 +313,14 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     placeholderData: keepPreviousData,
     staleTime: 0,
   })
+
+  // 顶部刷新按钮：目录树、右侧文件列表、脱敏子文件映射各自是独立查询，
+  // 必须一起失效，否则右栏会继续展示缓存数据。
+  const handleRefresh = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['fileManagerTree', datasetId] })
+    queryClient.invalidateQueries({ queryKey: ['docMaskingFiles', datasetId] })
+    queryClient.invalidateQueries({ queryKey: ['doc-masking-mappings', datasetId] })
+  }, [datasetId, queryClient])
 
   // Map document-library rows onto the existing local-file row model so the
   // table columns / styles / interactions stay untouched. `absolute_path`
@@ -633,8 +642,8 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
           embeddingAvailable={embeddingAvailable}
           showSidebar={showSidebar}
           onToggleSidebar={() => setShowSidebar(!showSidebar)}
-          onRefresh={() => { refetchTree() }}
-          refreshing={isTreeFetching}
+          onRefresh={handleRefresh}
+          refreshing={isTreeFetching || isFilesFetching}
         />
       </div>
       <div className="flex h-0 grow flex-row px-6 pt-4">

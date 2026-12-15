@@ -24,6 +24,7 @@ from core.rag.index_processor.constant.index_type import IndexTechniqueType
 from extensions.ext_database import db
 from fields.segment_fields import child_chunk_fields, segment_fields
 from graphon.model_runtime.entities.model_entities import ModelType
+from internal.memprivacy.mode_utils import is_llm_mode, resolve_text_entities_field
 from libs.login import current_account_with_tenant
 from models.dataset import Dataset
 from services.dataset_service import DatasetService, DocumentService, SegmentService
@@ -38,8 +39,8 @@ def _marshal_segment_with_summary(segment, dataset_id: str) -> dict[str, Any]:
     """Marshal a single segment and enrich it with summary content."""
     segment_dict: dict[str, Any] = dict(marshal(segment, segment_fields))  # type: ignore[arg-type]
     mode = _get_pii_mode()
-    if mode == "2":
-        segment_dict["sensitive_entities"] = segment_dict.get("sensitive_entities_memprivacy")
+    if is_llm_mode(mode):
+        segment_dict["sensitive_entities"] = segment_dict.get(resolve_text_entities_field(mode))
     summary = SummaryIndexService.get_segment_summary(segment_id=segment.id, dataset_id=dataset_id)
     segment_dict["summary"] = summary.summary_content if summary else None
     return segment_dict
@@ -57,8 +58,8 @@ def _marshal_segments_with_summary(segments, dataset_id: str) -> list[dict[str, 
     result: list[dict[str, Any]] = []
     for segment in segments:
         segment_dict: dict[str, Any] = dict(marshal(segment, segment_fields))  # type: ignore[arg-type]
-        if mode == "2":
-            segment_dict["sensitive_entities"] = segment_dict.get("sensitive_entities_memprivacy")
+        if is_llm_mode(mode):
+            segment_dict["sensitive_entities"] = segment_dict.get(resolve_text_entities_field(mode))
         segment_dict["summary"] = summaries.get(segment.id)
         result.append(segment_dict)
     return result

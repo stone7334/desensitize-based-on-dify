@@ -12,7 +12,9 @@ import { Fragment, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
 import { FileAppearanceTypeEnum } from '@/app/components/base/file-uploader/types'
+import { useDetectionModeLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
 import { getMaskingMappings } from '@/service/knowledge/doc-masking-tasks'
+import { ollamaModeModel, openAICompatibleModeModel } from '@/service/knowledge/ner'
 import { formatTime } from '@/utils/time'
 
 const EXT_TO_FILE_TYPE: Record<string, FileAppearanceTypeEnum> = {
@@ -108,6 +110,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
 }) => {
   const { t } = useTranslation()
   const { t: tDataset } = useTranslation('dataset')
+  const formatModeLabel = useDetectionModeLabel()
   const pageSize = pagination.limit ?? 50
   const totalPages = Math.max(Math.ceil(pagination.total / pageSize), 1)
 
@@ -177,15 +180,22 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
     return numbers
   }, [visibleFiles, foldedOutputPaths])
 
-  // Detection-mode labels shared with the detection task pages.
+  // Detection-mode labels shared with the detection task pages, prefixed with
+  // the provider name so the badge shows e.g. "Ollama · MemPrivacy-4B-RL".
   const modeLabel = useCallback((mode: string) => {
+    const openAIModel = openAICompatibleModeModel(mode)
+    if (openAIModel)
+      return formatModeLabel(mode, openAIModel)
+    const ollamaModel = ollamaModeModel(mode)
+    if (ollamaModel)
+      return formatModeLabel(mode, ollamaModel)
     const key = mode === '2'
       ? 'detectionTasks.mode.memprivacy4b'
       : mode === '3'
         ? 'detectionTasks.mode.memprivacy17b'
         : 'detectionTasks.mode.raner'
-    return tDataset(key)
-  }, [tDataset])
+    return formatModeLabel(mode, tDataset(key))
+  }, [tDataset, formatModeLabel])
 
   const handleSelectAll = useCallback((checked: boolean) => {
     if (checked) {
@@ -489,9 +499,13 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                                 </span>
                                 {/* Fixed-width slots keep the model badge's left edge
                                     aligned across rows regardless of mode label length,
-                                    entity-count digits, or trailing elements. */}
-                                <span className="w-[104px] shrink-0">
-                                  <span className="inline-flex h-[18px] items-center rounded bg-[#eff4ff] px-1.5 system-xs-medium text-[#1d4ed8]">
+                                    entity-count digits, or trailing elements. The slot is
+                                    wide enough for the "provider · model" label. */}
+                                <span className="w-[260px] shrink-0 overflow-hidden">
+                                  <span
+                                    className="inline-flex h-[18px] max-w-full items-center rounded bg-[#eff4ff] px-1.5 system-xs-medium whitespace-nowrap text-[#1d4ed8]"
+                                    title={modeLabel(version.mode)}
+                                  >
                                     {modeLabel(version.mode)}
                                   </span>
                                 </span>

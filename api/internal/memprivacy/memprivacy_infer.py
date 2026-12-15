@@ -14,9 +14,10 @@ in the "Model Provider" screen.
 Key invariants & gotchas
 ------------------------
 - **Dify internal only**: the model is reached via ``ModelManager`` /
-  ``PluginModelRuntime``. Provider (``"ollama"``) and model name
-  (``"MemPrivacy-4B-RL"``) are hard-coded because the user configures them
-  through the Dify UI, not through a separate config file.
+  ``PluginModelRuntime``. Legacy modes ``"2"``/``"3"`` keep the historical
+  Ollama provider + model names; modes ``"oc:<provider>:<model>"`` and
+  ``"ol:<provider>:<model>"`` use the provider/model configured in the
+  "Model Provider" screen (see :mod:`internal.memprivacy.mode_utils`).
 - **No native offsets**: the model only returns ``original_text`` spans
   without character offsets. ``_locate_and_normalize`` scans the input text
   with ``str.find`` (advancing a cursor to handle repeated occurrences) to
@@ -84,21 +85,37 @@ from graphon.model_runtime.errors.invoke import (
     InvokeServerUnavailableError,
 )
 from internal.masking_common import ModelUnavailableError
+from internal.memprivacy.mode_utils import (
+    is_ollama_mode,
+    is_openai_compatible_mode,
+    mode_display_label,
+    parse_ollama_mode,
+    parse_openai_compatible_mode,
+    provider_display_name,
+)
 
 _logger = logging.getLogger(__name__)
 
-# Hard-coded provider / model name — matches what the user configured in the
-# Dify "Model Provider" screen. These can be moved to code_dictionary later.
+# Default provider / model names for the built-in modes — matches what the
+# user configured in the Dify "Model Provider" screen. OpenAI-API-compatible
+# modes (``oc:<provider>:<model>``) carry their own provider/model instead.
 _PROVIDER = "ollama"
 _MODEL_NAMES = {
     "2": "MemPrivacy-4B-RL",
     "3": "MemPrivacy-1.7B-RL",
 }
-_MODE_LABELS = {
-    "1": "正则+RaNER模型",
-    "2": "Qwen3-4B-MemPrivacy-4B-RL",
-    "3": "Qwen3-1.7B-MemPrivacy-1.7B-RL",
-}
+
+
+def _resolve_provider_model(mode: str) -> tuple[str, str]:
+    """Return ``(provider_id, model_name)`` for the active detection mode."""
+    parsed = parse_openai_compatible_mode(mode)
+    if parsed:
+        return parsed
+    parsed_ollama = parse_ollama_mode(mode)
+    if parsed_ollama:
+        return parsed_ollama
+    return _PROVIDER, _MODEL_NAMES.get(mode, _MODEL_NAMES["2"])
+
 
 # Placeholders substituted at runtime. Kept as plain string tokens (filled
 # with str.replace, not str.format) so the template can contain arbitrary
@@ -421,7 +438,7 @@ def _ensure_model_available(tenant_id: str, mode: str = "2") -> None:
     headers are written. The actual ModelManager lookup is cached on the
     manager side, so doing it once here is essentially free.
     """
-    model_name = _MODEL_NAMES.get(mode, _MODEL_NAMES["2"])
+    provider, model_name = _resolve_provider_model(mode)
     from core.model_manager import ModelManager
 
     try:
@@ -429,15 +446,15 @@ def _ensure_model_available(tenant_id: str, mode: str = "2") -> None:
         model_manager.get_model_instance(
             tenant_id=tenant_id,
             model_type=ModelType.LLM,
-            provider=_PROVIDER,
+            provider=provider,
             model=model_name,
         )
     except Exception:
         _logger.exception("MemPrivacy model not configured (mode=%s, model=%s)", mode, model_name)
-        label = _MODE_LABELS.get(mode, f"模式{mode}")
+        label = mode_display_label(mode)
         raise ValueError(
             f"当前检测模式：{label}（实际模型：{model_name}），"
-            f"请在 设置 → 模型供应商 → Ollama 中添加模型「{model_name}」。"
+            f"请在 设置 → 模型供应商 → {provider_display_name(mode)} 中添加模型「{model_name}」。"
         )
 
 
@@ -451,8 +468,9 @@ def memprivacy_predict(
     """Detect sensitive information in ``text`` via MemPrivacy model.
 
     The model variant is selected by ``mode``:
-    - ``mode="2"``: MemPrivacy-4B-RL
-    - ``mode="3"``: MemPrivacy-1.7B-RL
+    - ``mode="2"``: MemPrivacy-4B-RL (Ollama)
+    - ``mode="3"``: MemPrivacy-1.7B-RL (Ollama)
+    - ``mode="oc:<provider>:<model>"``: an OpenAI-API-compatible model
 
     The model is invoked through Dify's internal ``ModelManager``, which
     picks up the provider credentials that the admin configured in the
@@ -481,8 +499,8 @@ def memprivacy_predict(
     if not text.strip():
         return ([], {}) if return_metadata else []
 
-    model_name = _MODEL_NAMES.get(mode, _MODEL_NAMES["2"])
-    _logger.info("MemPrivacy predict using mode=%s, model=%s", mode, model_name)
+    provider, model_name = _resolve_provider_model(mode)
+    _logger.info("MemPrivacy predict using mode=%s, provider=%s, model=%s", mode, provider, model_name)
 
     from core.model_manager import ModelManager
 
@@ -491,21 +509,22 @@ def memprivacy_predict(
         model_instance = model_manager.get_model_instance(
             tenant_id=tenant_id,
             model_type=ModelType.LLM,
-            provider=_PROVIDER,
+            provider=provider,
             model=model_name,
         )
     except Exception:
         _logger.exception("Failed to get MemPrivacy model instance (mode=%s, model=%s)", mode, model_name)
-        label = _MODE_LABELS.get(mode, f"模式{mode}")
+        label = mode_display_label(mode)
         raise ValueError(
             f"当前检测模式：{label}（实际模型：{model_name}），"
-            f"请在 设置 → 模型供应商 → Ollama 中添加模型「{model_name}」。"
+            f"请在 设置 → 模型供应商 → {provider_display_name(mode)} 中添加模型「{model_name}」。"
         )
 
-    # Snapshot the configured Ollama context window (the "模型上下文长度"
-    # credential, passed to Ollama as ``num_ctx``). Callers persist this
-    # alongside the token usage so the "did this call hit the window"
-    # question can be audited even after the credential changes.
+    # Snapshot the configured model context window (the "模型上下文长度"
+    # credential: forwarded to Ollama as ``num_ctx`` and recorded in token
+    # usage metadata for every LLM mode, including OpenAI-compatible models).
+    # Callers persist this alongside the token usage so the "did this call hit
+    # the window" question can be audited even after the credential changes.
     credentials = getattr(model_instance, "credentials", None) or {}
     raw_context_size = credentials.get("context_size")
     try:
@@ -527,16 +546,36 @@ def memprivacy_predict(
     prompt_messages = _build_prompt_messages(text)
     _logger.debug("MemPrivacy prompt built (mode=%s, model=%s, text_len=%d)", mode, model_name, len(text))
 
+    openai_compatible = is_openai_compatible_mode(mode)
+    # Token budget: OpenAI-compatible models expose ``max_tokens_to_sample``;
+    # Ollama custom models expose ``max_tokens`` ("最大 token 上限"). Honour the
+    # configured value so a request never exceeds the model's output limit;
+    # legacy modes fall back to the historical 4096.
+    if openai_compatible:
+        raw_max_tokens = credentials.get("max_tokens_to_sample")
+    elif is_ollama_mode(mode):
+        raw_max_tokens = credentials.get("max_tokens")
+    else:
+        raw_max_tokens = None
+    try:
+        configured_max_tokens = int(raw_max_tokens) if raw_max_tokens not in (None, "") else None
+    except (TypeError, ValueError):
+        configured_max_tokens = None
+
     model_parameters = {
-        "max_tokens": 4096,
+        "max_tokens": configured_max_tokens or 4096,
         "temperature": 0.1,
         "top_p": 0.1,
-        "repetition_penalty": 1.05,
     }
+    if not openai_compatible:
+        # Ollama-specific sampling control; OpenAI-API-compatible providers
+        # may reject parameters outside their declared rule set.
+        model_parameters["repetition_penalty"] = 1.05
     # The Ollama plugin treats the credential ``context_size`` as metadata only
     # and never forwards it, so pass it explicitly as ``num_ctx`` (model
-    # parameters map 1:1 into the Ollama request ``options``).
-    if context_size is not None:
+    # parameters map 1:1 into the Ollama request ``options``).  Only Ollama
+    # has a ``context_size`` credential; skip it for OpenAI-compatible models.
+    if context_size is not None and not openai_compatible:
         model_parameters["num_ctx"] = context_size
 
     token_metadata = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "context_size": context_size}
@@ -579,8 +618,12 @@ def memprivacy_predict(
             model_name,
             type(e).__name__,
         )
+        if is_openai_compatible_mode(mode):
+            hint = f"请确认 {provider_display_name(mode)} 端点可访问且模型已加载"
+        else:
+            hint = "请确认 Ollama 已启动且模型已加载"
         raise ModelUnavailableError(
-            f"检测模型服务不可用（{model_name}），请确认 Ollama 已启动且模型已加载"
+            f"检测模型服务不可用（{model_name}），{hint}"
         ) from e
     except InvokeError as e:
         _logger.exception(

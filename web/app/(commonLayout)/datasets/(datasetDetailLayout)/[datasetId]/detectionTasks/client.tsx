@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Picker from '@/app/components/base/date-and-time-picker/date-picker'
 import Loading from '@/app/components/base/loading'
+import { useDetectionModeLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
 
 import { usePathname, useRouter } from '@/next/navigation'
 import {
@@ -42,6 +43,7 @@ import {
   runDocMaskingTask,
   stopDocMaskingTask,
 } from '@/service/knowledge/doc-masking-tasks'
+import { ollamaModeModel, openAICompatibleModeModel } from '@/service/knowledge/ner'
 
 // Front-end-only category ids for the task list radio. Detection kinds are
 // 1 (single document), 2 (batch) and 3 (文档禁传检测/批量任务 — same
@@ -326,6 +328,13 @@ const getIndexingStatusLabel = (t: TFunction, status: string) => {
 }
 
 const getModeLabel = (mode: string, t?: TFunction) => {
+  // OpenAI-API-compatible / Ollama modes carry the model name in the mode string.
+  const openAIModel = openAICompatibleModeModel(mode)
+  if (openAIModel)
+    return openAIModel
+  const ollamaModel = ollamaModeModel(mode)
+  if (ollamaModel)
+    return ollamaModel
   const fallback: Record<string, string> = {
     1: 'RaNER+正则',
     2: 'MemPrivacy-4B',
@@ -442,6 +451,12 @@ const getTaskKindMeta = (kind: number) => {
 
 const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   const { t } = useTranslation()
+  const modeDisplayLabel = useDetectionModeLabel()
+  // Prefix the model name with its provider (e.g. "Ollama · MemPrivacy-4B-RL").
+  const formatModeLabel = useCallback(
+    (mode: string, tFunction?: TFunction) => modeDisplayLabel(mode, getModeLabel(mode, tFunction) ?? mode),
+    [modeDisplayLabel],
+  )
   const router = useRouter()
   const pathname = usePathname()
 
@@ -1574,7 +1589,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                 {task.name}
                               </h3>
                               <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px] whitespace-nowrap text-text-tertiary">
-                                <span className="truncate">{getModeLabel(task.mode, t)}</span>
+                                <span className="truncate">{formatModeLabel(task.mode, t)}</span>
                                 <span className="ml-auto shrink-0 tabular-nums">
                                   {startTimeText}
                                   {' ~ '}
@@ -1802,7 +1817,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                   {task.total_files}
                                 </td>
                                 <td className="w-12 px-3 py-1.5 text-xs text-text-tertiary">
-                                  {getModeLabel(task.mode, t)}
+                                  {formatModeLabel(task.mode, t)}
                                 </td>
                                 <td className="w-16 px-3 py-1.5 text-xs text-text-tertiary">
                                   {task.total_tokens > 0
@@ -1903,7 +1918,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                         {t('detectionTasks.detail.failedFiles', { ns: 'dataset', failed: taskDetail.failed_files })}
                       </span>
                       <span>
-                        {t('detectionTasks.detail.mode', { ns: 'dataset', mode: getModeLabel(taskDetail.mode, t) })}
+                        {t('detectionTasks.detail.mode', { ns: 'dataset', mode: formatModeLabel(taskDetail.mode, t) })}
                       </span>
                       {taskDetail.total_tokens > 0 && (
                         <span>

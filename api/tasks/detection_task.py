@@ -82,6 +82,7 @@ from internal.memprivacy.memprivacy_infer import (
 from internal.memprivacy.memprivacy_infer import (
     render_prompt_template as _preloaded_render_prompt_template,
 )
+from internal.memprivacy.mode_utils import is_llm_mode, resolve_text_entities_field
 from internal.raner_local.raner_infer import (
     _ensure_raner_available as _preloaded_ensure_raner_available,
 )
@@ -316,12 +317,7 @@ def _detect_segments_and_update_progress(
                     else_=DetectionTask.__table__.c.processing_started_at,
                 )
                 db.session.execute(stmt.values(**values_update))
-            if mode == "3":
-                seg.sensitive_entities_memprivacy_17b = ents or None
-            elif mode == "2":
-                seg.sensitive_entities_memprivacy = ents or None
-            else:
-                seg.sensitive_entities = ents or None
+            setattr(seg, resolve_text_entities_field(mode), ents or None)
             # Image detection (optional, orthogonal).  Only wired up by the
             # single-document task via ``image_callback``; the callback
             # swallows its own errors so a bad image never fails a segment.
@@ -1002,7 +998,7 @@ def _run_detection_task_impl(self, task_id: str):
     # The assembled prompt template is archived on the task row (template
     # only — placeholders intact, no dialogue content).
     scope_ctx = None
-    if mode in {"2", "3"}:
+    if is_llm_mode(mode):
         try:
             scope_ctx = _preloaded_load_memprivacy_scope_context()
         except ScopeContextError:
@@ -1014,7 +1010,7 @@ def _run_detection_task_impl(self, task_id: str):
 
     if self.request.retries == 0:
         try:
-            if mode in {"2", "3"}:
+            if is_llm_mode(mode):
                 _preloaded_ensure_model_available(tenant_id=tenant_id, mode=mode)
             else:
                 _preloaded_ensure_raner_available()
@@ -1786,7 +1782,7 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
     # ---- Model pre-check + MemPrivacy taxonomy snapshot (once per task) ----
     scope_ctx = None
     try:
-        if mode in {"2", "3"}:
+        if is_llm_mode(mode):
             _preloaded_ensure_model_available(tenant_id=tenant_id, mode=mode)
             # Taxonomy outage must fail the task — never silently fall back
             # to a default type set (project constraint).

@@ -19,7 +19,8 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
 import SensitiveEntityList from '@/app/components/datasets/documents/detail/components/sensitive-entity-list'
-import { clearDetectionResults, fetchCurrentImageDetectEngine, fetchCurrentPiiMode } from '@/service/knowledge/ner'
+import { useDetectionModeLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
+import { clearDetectionResults, fetchCurrentImageDetectEngine, fetchCurrentPiiMode, ollamaModeModel, openAICompatibleModeModel } from '@/service/knowledge/ner'
 import { useSegmentListKey } from '@/service/knowledge/use-segment'
 import { useSensitiveDetectionSelector } from '../../documents/detail/hooks/sensitive-detection-context'
 import useMetadataDocument from '../hooks/use-metadata-document'
@@ -54,7 +55,7 @@ const MetadataDocument: FC<Props> = ({
   docDetail,
 }) => {
   const { t } = useTranslation()
-
+  const formatModeLabel = useDetectionModeLabel()
   const runDetection = useSensitiveDetectionSelector(s => s.runDetection)
   const runDetectionAndSave = useSensitiveDetectionSelector(s => s.runDetectionAndSave)
   const resumeDocumentDetection = useSensitiveDetectionSelector(s => s.resumeDocumentDetection)
@@ -84,7 +85,10 @@ const MetadataDocument: FC<Props> = ({
   const detectProgressPercent = Math.round((detectProgressCurrent / Math.max(detectProgressTotal, 1)) * 100)
   const saveProgressPercent = Math.round((saveProgressCurrent / Math.max(saveProgressTotal, 1)) * 100)
 
-  const modeLabel = MODE_LABELS[currentMode] || MODE_LABELS['1']
+  const modeLabel = formatModeLabel(
+    currentMode,
+    MODE_LABELS[currentMode] || openAICompatibleModeModel(currentMode) || ollamaModeModel(currentMode) || MODE_LABELS['1'] || '',
+  )
   const imageEngineLabel = IMAGE_ENGINE_LABELS[imageEngine] || IMAGE_ENGINE_LABELS.vl
 
   const handleStartDetection = React.useCallback(() => {

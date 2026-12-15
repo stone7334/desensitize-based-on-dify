@@ -123,8 +123,10 @@ class DetectionTask(TypeBase):
         server_default=sa.text("'pending'"),
         default=TaskStatus.PENDING,
     )
+    # "1" RaNER+regex, "2"/"3" fixed MemPrivacy models, or
+    # "oc:<provider>:<model>" / "ol:<provider>:<model>" for configured models.
     mode: Mapped[str] = mapped_column(
-        sa.String(20),
+        sa.String(256),
         nullable=False,
         server_default=sa.text("'1'"),
         default="1",

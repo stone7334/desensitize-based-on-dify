@@ -152,10 +152,7 @@ const SensitiveRegexRulesSection = () => {
     <>
       <div className={rowClass}>
         <div className="flex w-[180px] shrink-0 flex-col">
-          <div className="flex h-7 items-center pt-1 system-sm-semibold text-text-secondary">
-            {t('form.sensitiveRegexRules.title', { ns: 'datasetSettings' })}
-          </div>
-          <div className="body-xs-regular text-text-tertiary">
+          <div className="pt-1 body-xs-regular text-text-tertiary">
             {t('form.sensitiveRegexRules.description', { ns: 'datasetSettings' })}
           </div>
           <div className="mt-2">

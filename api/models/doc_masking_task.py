@@ -93,10 +93,11 @@ class DocMaskingTask(TypeBase):
         server_default=sa.text("'pending'"),
         default=DocMaskingTaskStatus.PENDING,
     )
-    # Detection mode ("1" RaNER+regex / "2" MemPrivacy-4B / "3" MemPrivacy-1.7B)
-    # captured at creation time so masking matches the detection result scope.
+    # Detection mode captured at creation time so masking matches the detection
+    # result scope: "1" RaNER+regex, "2"/"3" fixed MemPrivacy models, or
+    # "oc:<provider>:<model>" / "ol:<provider>:<model>" for configured models.
     mode: Mapped[str] = mapped_column(
-        sa.String(20),
+        sa.String(256),
         nullable=False,
         server_default=sa.text("'1'"),
         default="1",
