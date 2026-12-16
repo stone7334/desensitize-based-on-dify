@@ -59,6 +59,7 @@ from .execution_extra_content import ExecutionExtraContent, HumanInputContent
 from .file_grading import FileGradingRecord
 from .human_input import HumanInputForm
 from .memprivacy_prompt_level import MemprivacyPromptLevel
+from .memprivacy_scope_snapshot import MemprivacyScopeSnapshot
 from .memprivacy_scope_type import MemprivacyScopeType
 from .model import (
     AccountTrialAppRecord,
@@ -216,6 +217,7 @@ __all__ = [
     "InvitationCode",
     "LoadBalancingModelConfig",
     "MemprivacyPromptLevel",
+    "MemprivacyScopeSnapshot",
     "MemprivacyScopeType",
     "Message",
     "MessageAgentThought",

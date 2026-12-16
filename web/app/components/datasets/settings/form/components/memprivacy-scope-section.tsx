@@ -1,5 +1,5 @@
 'use client'
-import type { MpPromptLevel, MpScopeType, MpStaticSections } from '@/service/knowledge/ner'
+import type { MpPromptLevel, MpScopeSnapshot, MpScopeType, MpStaticSections } from '@/service/knowledge/ner'
 import {
   AlertDialog,
   AlertDialogActions,
@@ -18,16 +18,20 @@ import { Radio } from '@langgenius/dify-ui/radio'
 import { RadioGroup } from '@langgenius/dify-ui/radio-group'
 import { Textarea } from '@langgenius/dify-ui/textarea'
 import { toast } from '@langgenius/dify-ui/toast'
+import dayjs from 'dayjs'
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Infotip } from '@/app/components/base/infotip'
 import { Markdown } from '@/app/components/base/markdown'
 import {
   createMemprivacyCustomType,
+  deleteMemprivacyScopeSnapshot,
   deleteMemprivacyScopeType,
   fetchMemprivacyPromptPreview,
   fetchMemprivacyScope,
+  fetchMemprivacyScopeSnapshots,
   saveMemprivacyScope,
+  saveMemprivacyScopeSnapshot,
   updateMemprivacyPromptLevel,
   updateMemprivacyScopeType,
   updateMemprivacyStaticSection,
@@ -116,6 +120,12 @@ const parseMaskRule = (rule?: string): { maskUseCustom: boolean, maskStart: stri
   return { maskUseCustom: true, maskStart: start, maskEnd: end }
 }
 
+// 快照默认名称/列表时间统一用本地时区的 MM/DD HH:mm（与检测任务列表一致）
+const formatSnapshotClock = (date: Date): string => dayjs(date).format('MM/DD HH:mm')
+
+// 后端返回 ISO(UTC) 时间 -> 本地 MM/DD HH:mm；空值返回空串
+const formatSnapshotTimestamp = (iso?: string | null): string => (iso ? dayjs(iso).format('MM/DD HH:mm') : '')
+
 const blankTypeForm = (level: string): TypeFormState => ({
   privacy_level: level,
   label_en: '',
@@ -157,7 +167,20 @@ const MemprivacyScopeSection = () => {
   // 主题分组展开状态：集合内为已展开的分组 key；默认全部收起
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [loaded, setLoaded] = useState(false)
+  // 保存生效（写入 enabled）的提交中状态
   const [saving, setSaving] = useState(false)
+  // ---- 勾选快照：每次保存按名字存一份，加载时恢复整批勾选 ----
+  const [snapshotList, setSnapshotList] = useState<MpScopeSnapshot[]>([])
+  const [snapshotListLoading, setSnapshotListLoading] = useState(false)
+  const [saveSnapshotOpen, setSaveSnapshotOpen] = useState(false)
+  const [snapshotNameDraft, setSnapshotNameDraft] = useState('')
+  const [snapshotSaving, setSnapshotSaving] = useState(false)
+  const [loadSnapshotOpen, setLoadSnapshotOpen] = useState(false)
+  // 同名快照覆盖确认：待提交的名称与 codes
+  const [overwriteTarget, setOverwriteTarget] = useState<{ name: string, codes: string[] } | null>(null)
+  // 删除快照确认
+  const [snapshotDeleteTarget, setSnapshotDeleteTarget] = useState<MpScopeSnapshot | null>(null)
+  const [snapshotDeleting, setSnapshotDeleting] = useState(false)
   // 类型编辑弹窗（含新增）
   const [typeForm, setTypeForm] = useState<TypeFormState | null>(null)
   const [formSaving, setFormSaving] = useState(false)
@@ -253,13 +276,16 @@ const MemprivacyScopeSection = () => {
     setCheckedCodes(new Set())
   }, [])
 
+  // 当前可提交的 code：ui_disabled 的类型永不提交（后端也会强制关闭）
+  const currentEnabledCodes = useCallback(
+    () => Array.from(checkedCodes).filter(code => !types.find(item => item.code === code)?.ui_disabled),
+    [checkedCodes, types],
+  )
+
+  // 「保存」：只写入当前生效参数（不改动任何快照）
   const handleSave = useCallback(() => {
     setSaving(true)
-    // ui_disabled types are never sent (backend forces them off anyway).
-    const enabledCodes = Array.from(checkedCodes).filter(code =>
-      !types.find(item => item.code === code)?.ui_disabled,
-    )
-    saveMemprivacyScope(enabledCodes)
+    saveMemprivacyScope(currentEnabledCodes())
       .then(() => {
         toast.success(t('form.mpScope.saveSuccess', { ns: 'datasetSettings' }))
       })
@@ -267,7 +293,101 @@ const MemprivacyScopeSection = () => {
         toast.error(t('form.mpScope.saveError', { ns: 'datasetSettings' }))
       })
       .finally(() => setSaving(false))
-  }, [checkedCodes, t])
+  }, [currentEnabledCodes, t])
+
+  // 快照列表用于两个弹窗：保存时判重、加载时展示
+  const refreshSnapshots = useCallback(() => {
+    setSnapshotListLoading(true)
+    return fetchMemprivacyScopeSnapshots()
+      .then(res => setSnapshotList(res.snapshots ?? []))
+      .catch(() => toast.error(t('form.mpScope.snapshotLoadError', { ns: 'datasetSettings' })))
+      .finally(() => setSnapshotListLoading(false))
+  }, [t])
+
+  const openSaveSnapshot = useCallback(() => {
+    // 默认名带回当前勾选数量与时间，可直接回车保存，也可改成 aaa / bbb
+    setSnapshotNameDraft(t('form.mpScope.snapshotDefaultName', {
+      ns: 'datasetSettings',
+      count: currentEnabledCodes().length,
+      time: formatSnapshotClock(new Date()),
+    }))
+    setSaveSnapshotOpen(true)
+    refreshSnapshots()
+  }, [currentEnabledCodes, refreshSnapshots, t])
+
+  // 「存为快照」：只归档当前勾选，不写 enabled，因此不影响检测
+  const submitSnapshot = useCallback(async (name: string, codes: string[]) => {
+    setSnapshotSaving(true)
+    try {
+      const res = await saveMemprivacyScopeSnapshot(name, codes)
+      if (res.overwritten)
+        toast.success(t('form.mpScope.snapshotOverwriteSuccess', { ns: 'datasetSettings', name: res.name, count: res.enabled_count }))
+      else
+        toast.success(t('form.mpScope.snapshotSaveSuccess', { ns: 'datasetSettings', name: res.name, count: res.enabled_count }))
+      setSaveSnapshotOpen(false)
+      setOverwriteTarget(null)
+      refreshSnapshots()
+    }
+    catch (error: unknown) {
+      const err = error as { message?: string }
+      toast.error(err?.message || t('form.mpScope.snapshotSaveError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setSnapshotSaving(false)
+    }
+  }, [refreshSnapshots, t])
+
+  const handleConfirmSaveSnapshot = useCallback(() => {
+    const name = snapshotNameDraft.trim()
+    if (!name) {
+      toast.error(t('form.mpScope.snapshotNameRequired', { ns: 'datasetSettings' }))
+      return
+    }
+    const codes = currentEnabledCodes()
+    // 同名先确认覆盖，避免手输重名时无意丢掉旧快照
+    if (snapshotList.some(item => item.name === name)) {
+      setOverwriteTarget({ name, codes })
+      return
+    }
+    submitSnapshot(name, codes)
+  }, [currentEnabledCodes, snapshotList, snapshotNameDraft, submitSnapshot, t])
+
+  const openLoadSnapshot = useCallback(() => {
+    setLoadSnapshotOpen(true)
+    refreshSnapshots()
+  }, [refreshSnapshots])
+
+  // 加载只恢复勾选，不写库；已删除的类型自动忽略
+  const applySnapshot = useCallback((snapshot: MpScopeSnapshot) => {
+    const available = new Set(types.filter(item => !item.ui_disabled).map(item => item.code))
+    const restored = snapshot.codes.filter(code => available.has(code))
+    const missing = snapshot.codes.length - restored.length
+    setCheckedCodes(new Set(restored))
+    setLoadSnapshotOpen(false)
+    toast.success(
+      t('form.mpScope.snapshotLoadSuccess', { ns: 'datasetSettings', name: snapshot.name, count: restored.length })
+      + (missing > 0 ? t('form.mpScope.snapshotLoadMissing', { ns: 'datasetSettings', count: missing }) : ''),
+    )
+  }, [t, types])
+
+  const handleDeleteSnapshot = useCallback(async () => {
+    if (!snapshotDeleteTarget)
+      return
+    setSnapshotDeleting(true)
+    try {
+      await deleteMemprivacyScopeSnapshot(snapshotDeleteTarget.id)
+      setSnapshotList(prev => prev.filter(item => item.id !== snapshotDeleteTarget.id))
+      toast.success(t('form.mpScope.snapshotDeleteSuccess', { ns: 'datasetSettings' }))
+      setSnapshotDeleteTarget(null)
+    }
+    catch (error: unknown) {
+      const err = error as { message?: string }
+      toast.error(err?.message || t('form.mpScope.snapshotDeleteError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setSnapshotDeleting(false)
+    }
+  }, [snapshotDeleteTarget, t])
 
   // ---- Prompt 固定段落：逐段保存 ----
   // 本段正文或提示任一与已保存值不同即视为有改动
@@ -658,11 +778,27 @@ const MemprivacyScopeSection = () => {
             <Button
               variant="primary"
               size="small"
+              onClick={openLoadSnapshot}
+              disabled={!loaded}
+            >
+              {t('form.mpScope.load', { ns: 'datasetSettings' })}
+            </Button>
+            <Button
+              variant="primary"
+              size="small"
+              onClick={openSaveSnapshot}
+              disabled={!loaded}
+            >
+              {t('form.mpScope.snapshotSaveAction', { ns: 'datasetSettings' })}
+            </Button>
+            <Button
+              variant="primary"
+              size="small"
               onClick={handleSave}
               disabled={!loaded}
               loading={saving}
             >
-              {t('form.mpScope.save', { ns: 'datasetSettings' })}
+              {t('form.mpScope.saveApply', { ns: 'datasetSettings' })}
             </Button>
           </div>
         </div>
@@ -1887,6 +2023,183 @@ const MemprivacyScopeSection = () => {
             </AlertDialogCancelButton>
             <AlertDialogConfirmButton
               onClick={handleDelete}
+            >
+              {t('operation.sure', { ns: 'common' })}
+            </AlertDialogConfirmButton>
+          </AlertDialogActions>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* 勾选快照：存为快照（只归档当前勾选，不写生效参数） */}
+      <Dialog
+        open={saveSnapshotOpen}
+        onOpenChange={open => !open && !snapshotSaving && setSaveSnapshotOpen(false)}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogTitle className="title-2xl-semi-bold text-text-primary">
+            {t('form.mpScope.snapshotSaveTitle', { ns: 'datasetSettings' })}
+          </DialogTitle>
+          <p className="mt-2 text-xs leading-5 text-text-tertiary">
+            {t('form.mpScope.snapshotSaveDesc', {
+              ns: 'datasetSettings',
+              count: currentEnabledCodes().length,
+            })}
+          </p>
+          <div className="mt-4 flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-text-secondary">
+              {t('form.mpScope.snapshotNameLabel', { ns: 'datasetSettings' })}
+            </span>
+            <Input
+              value={snapshotNameDraft}
+              onChange={e => setSnapshotNameDraft(e.target.value)}
+              placeholder={t('form.mpScope.snapshotNamePlaceholder', { ns: 'datasetSettings' })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter')
+                  handleConfirmSaveSnapshot()
+              }}
+            />
+          </div>
+          <div className="mt-5 flex justify-end gap-2">
+            <Button
+              variant="secondary"
+              size="small"
+              disabled={snapshotSaving}
+              onClick={() => setSaveSnapshotOpen(false)}
+            >
+              {t('form.mpScope.cancel', { ns: 'datasetSettings' })}
+            </Button>
+            <Button
+              variant="primary"
+              size="small"
+              loading={snapshotSaving}
+              onClick={handleConfirmSaveSnapshot}
+            >
+              {t('form.mpScope.snapshotSaveAction', { ns: 'datasetSettings' })}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* 勾选快照：加载（只恢复勾选，需再点保存生效） */}
+      <Dialog
+        open={loadSnapshotOpen}
+        onOpenChange={open => !open && setLoadSnapshotOpen(false)}
+      >
+        <DialogContent className="max-w-xl">
+          <DialogTitle className="title-2xl-semi-bold text-text-primary">
+            {t('form.mpScope.snapshotLoadTitle', { ns: 'datasetSettings' })}
+          </DialogTitle>
+          <p className="mt-2 text-xs leading-5 text-text-tertiary">
+            {t('form.mpScope.snapshotLoadDesc', { ns: 'datasetSettings' })}
+          </p>
+          <div className="mt-3 max-h-[50vh] overflow-y-auto rounded-lg border border-components-panel-border">
+            {snapshotListLoading && snapshotList.length === 0 && (
+              <div className="px-3 py-4 text-center text-xs text-text-tertiary">
+                {t('form.mpScope.snapshotLoading', { ns: 'datasetSettings' })}
+              </div>
+            )}
+            {!snapshotListLoading && snapshotList.length === 0 && (
+              <div className="px-3 py-4 text-center text-xs text-text-tertiary">
+                {t('form.mpScope.snapshotLoadEmpty', { ns: 'datasetSettings' })}
+              </div>
+            )}
+            {snapshotList.map(snapshot => (
+              <div
+                key={snapshot.id}
+                className="flex cursor-pointer items-center gap-3 border-b border-divider-subtle px-3 py-2.5 last:border-b-0 hover:bg-state-base-hover"
+                onClick={() => applySnapshot(snapshot)}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm text-text-primary">{snapshot.name}</div>
+                  <div className="mt-0.5 text-xs text-text-tertiary">
+                    {t('form.mpScope.snapshotItemCount', { ns: 'datasetSettings', count: snapshot.enabled_count })}
+                    {formatSnapshotTimestamp(snapshot.updated_at) && (
+                      <>
+                        {' · '}
+                        {t('form.mpScope.snapshotSavedAt', {
+                          ns: 'datasetSettings',
+                          time: formatSnapshotTimestamp(snapshot.updated_at),
+                        })}
+                      </>
+                    )}
+                  </div>
+                </div>
+                <Button
+                  variant="ghost-accent"
+                  size="small"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setSnapshotDeleteTarget(snapshot)
+                  }}
+                >
+                  {t('form.mpScope.delete', { ns: 'datasetSettings' })}
+                </Button>
+              </div>
+            ))}
+          </div>
+          <div className="mt-4 flex justify-end">
+            <Button variant="secondary" size="small" onClick={() => setLoadSnapshotOpen(false)}>
+              {t('form.mpScope.close', { ns: 'datasetSettings' })}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* 勾选快照：同名覆盖确认 */}
+      <AlertDialog
+        open={overwriteTarget !== null}
+        onOpenChange={open => !open && setOverwriteTarget(null)}
+      >
+        <AlertDialogContent>
+          <div className="flex flex-col gap-2 px-6 pt-6 pb-4">
+            <AlertDialogTitle className="w-full truncate title-2xl-semi-bold text-text-primary">
+              {t('form.mpScope.snapshotOverwriteTitle', { ns: 'datasetSettings' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-sm text-text-tertiary">
+              {t('form.mpScope.snapshotOverwriteDesc', {
+                ns: 'datasetSettings',
+                name: overwriteTarget?.name ?? '',
+              })}
+            </AlertDialogDescription>
+          </div>
+          <AlertDialogActions>
+            <AlertDialogCancelButton>
+              {t('operation.cancel', { ns: 'common' })}
+            </AlertDialogCancelButton>
+            <AlertDialogConfirmButton
+              disabled={snapshotSaving}
+              onClick={() => overwriteTarget && submitSnapshot(overwriteTarget.name, overwriteTarget.codes)}
+            >
+              {t('operation.sure', { ns: 'common' })}
+            </AlertDialogConfirmButton>
+          </AlertDialogActions>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* 勾选快照：删除确认 */}
+      <AlertDialog
+        open={snapshotDeleteTarget !== null}
+        onOpenChange={open => !open && setSnapshotDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <div className="flex flex-col gap-2 px-6 pt-6 pb-4">
+            <AlertDialogTitle className="w-full truncate title-2xl-semi-bold text-text-primary">
+              {t('form.mpScope.snapshotDeleteTitle', { ns: 'datasetSettings' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-sm text-text-tertiary">
+              {t('form.mpScope.snapshotDeleteDesc', {
+                ns: 'datasetSettings',
+                name: snapshotDeleteTarget?.name ?? '',
+              })}
+            </AlertDialogDescription>
+          </div>
+          <AlertDialogActions>
+            <AlertDialogCancelButton>
+              {t('operation.cancel', { ns: 'common' })}
+            </AlertDialogCancelButton>
+            <AlertDialogConfirmButton
+              disabled={snapshotDeleting}
+              onClick={handleDeleteSnapshot}
             >
               {t('operation.sure', { ns: 'common' })}
             </AlertDialogConfirmButton>

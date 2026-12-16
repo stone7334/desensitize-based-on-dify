@@ -153,6 +153,9 @@ def _serialize_task(task: DetectionTask, include_files: bool = False, files: lis
             "description": task.description,
             "status": task.status,
             "mode": task.mode,
+            # RaNER（mode="1"）下实际使用的模型槽位 key；前端据此区分
+            # base / large / 简历 三个变体，NULL 时回退为通用文案。
+            "raner_model_key": getattr(task, "raner_model_key", None),
             "kind": getattr(task, "kind", TaskKind.BATCH),
             "total_files": task.total_files,
             "completed_files": task.completed_files,

@@ -102,6 +102,10 @@ class DocMaskingTask(TypeBase):
         server_default=sa.text("'1'"),
         default="1",
     )
+    # RaNER 模式（mode="1"）下实际使用的模型槽位 key（"01"/"02"/"03"），由
+    # worker 在任务真正开始执行时写入；其他模式为 NULL。mode 本身区分不了
+    # base/large/简历 三个变体，这一列让任务列表与仪表盘能如实展示。
+    raner_model_key: Mapped[str | None] = mapped_column(sa.String(8), nullable=True, default=None)
     total_files: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     completed_files: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
     failed_files: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("0"), default=0)
@@ -187,6 +191,10 @@ class DocMaskingTaskFile(TypeBase):
         server_default=sa.text("'pending'"),
         default=DocMaskingTaskFileStatus.PENDING,
     )
+    # 该文件脱敏时实际使用的 RaNER 模型槽位 key（仅 mode="1" 时写入）。任务
+    # 可以重跑且重跑前可能切换过槽位，所以按"文件"记录，橙色版本行才能显示
+    # 每个版本真实的模型，而不是任务当前值。
+    raner_model_key: Mapped[str | None] = mapped_column(sa.String(8), nullable=True, default=None)
     # Masked copy written next to the original file
     # (``<原名>_脱敏_<yyyyMMdd_HHmmss>.docx``).
     output_path: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)

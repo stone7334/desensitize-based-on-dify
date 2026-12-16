@@ -167,6 +167,7 @@ const adaptMaskingTask = (m: DocMaskingTask): DetectionTask => ({
   // detection pending (排队中) badge + polling semantics.
   status: (m.status === 'pending' ? 'not_started' : m.status === 'queued' ? 'pending' : m.status) as TaskStatus,
   mode: m.mode,
+  raner_model_key: m.raner_model_key,
   kind: TASK_KIND_MASKING,
   total_files: m.total_files,
   completed_files: m.completed_files,
@@ -453,8 +454,11 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   const { t } = useTranslation()
   const modeDisplayLabel = useDetectionModeLabel()
   // Prefix the model name with its provider (e.g. "Ollama · MemPrivacy-4B-RL").
+  // ``ranerModelKey`` 是任务上记录的实际 RaNER 槽位，用来区分
+  // base / large / 简历 三个变体（历史任务为空 → 通用文案）。
   const formatModeLabel = useCallback(
-    (mode: string, tFunction?: TFunction) => modeDisplayLabel(mode, getModeLabel(mode, tFunction) ?? mode),
+    (mode: string, tFunction?: TFunction, ranerModelKey?: string | null) =>
+      modeDisplayLabel(mode, getModeLabel(mode, tFunction) ?? mode, ranerModelKey),
     [modeDisplayLabel],
   )
   const router = useRouter()
@@ -1589,7 +1593,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                 {task.name}
                               </h3>
                               <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px] whitespace-nowrap text-text-tertiary">
-                                <span className="truncate">{formatModeLabel(task.mode, t)}</span>
+                                <span className="truncate">{formatModeLabel(task.mode, t, task.raner_model_key)}</span>
                                 <span className="ml-auto shrink-0 tabular-nums">
                                   {startTimeText}
                                   {' ~ '}
@@ -1817,7 +1821,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                   {task.total_files}
                                 </td>
                                 <td className="w-12 px-3 py-1.5 text-xs text-text-tertiary">
-                                  {formatModeLabel(task.mode, t)}
+                                  {formatModeLabel(task.mode, t, task.raner_model_key)}
                                 </td>
                                 <td className="w-16 px-3 py-1.5 text-xs text-text-tertiary">
                                   {task.total_tokens > 0
@@ -1918,7 +1922,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                         {t('detectionTasks.detail.failedFiles', { ns: 'dataset', failed: taskDetail.failed_files })}
                       </span>
                       <span>
-                        {t('detectionTasks.detail.mode', { ns: 'dataset', mode: formatModeLabel(taskDetail.mode, t) })}
+                        {t('detectionTasks.detail.mode', { ns: 'dataset', mode: formatModeLabel(taskDetail.mode, t, taskDetail.raner_model_key) })}
                       </span>
                       {taskDetail.total_tokens > 0 && (
                         <span>

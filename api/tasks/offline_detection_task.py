@@ -56,6 +56,7 @@ from sqlalchemy import func, select, text
 from extensions.ext_database import db
 from internal.masking_common import MaskingInterruptedError
 from internal.memprivacy.mode_utils import is_llm_mode
+from internal.raner_local.raner_model_config import current_raner_model_key_for_mode
 from libs.datetime_utils import beijing_now
 from models.dataset import Dataset
 from models.detection_task import DetectionTask, DetectionTaskFile, TaskFileStatus, TaskKind, TaskStatus
@@ -313,7 +314,12 @@ def _try_claim_serial_execution(task_id: str) -> bool:
     db.session.execute(
         DetectionTask.__table__.update()
         .where(DetectionTask.id == task_id, DetectionTask.status == TaskStatus.PENDING)
-        .values(status=TaskStatus.RUNNING)
+        .values(
+            status=TaskStatus.RUNNING,
+            # RaNER 模式只记 mode="1"，这里补记实际使用的槽位，任务列表与
+            # 仪表盘才能区分 base / large / 简历 三个变体。
+            raner_model_key=current_raner_model_key_for_mode(task.mode),
+        )
     )
     # Commit both the claim and the advisory lock release atomically.
     db.session.commit()

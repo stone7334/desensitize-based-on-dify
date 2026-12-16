@@ -42,6 +42,7 @@ from extensions.ext_database import db
 from extensions.ext_storage import storage
 from internal.masking_common import MaskingInterruptedError
 from internal.memprivacy.mode_utils import is_llm_mode
+from internal.raner_local.raner_model_config import current_raner_model_key_for_mode
 from internal.txt_mask.text_encoding import encode_text
 from libs.datetime_utils import beijing_now
 from models.dataset import Dataset
@@ -345,6 +346,10 @@ def _run_doc_masking_task_impl(self, task_id: str):
         logger.info("Doc masking task %s interrupted, stopping", task_id)
         return
 
+    # 本次运行实际使用的 RaNER 槽位（mode != "1" 时恒为 None）。任务级和
+    # 文件级都写这个值：任务级供任务列表/仪表盘，文件级供橙色版本行按版本显示。
+    raner_key = current_raner_model_key_for_mode(task.mode)
+
     if self.request.retries == 0:
         # Reset in-flight / previously-failed / interrupted files back to
         # PENDING so a restart retries everything that has not succeeded
@@ -401,6 +406,11 @@ def _run_doc_masking_task_impl(self, task_id: str):
 
         task_update = {
             "status": DocMaskingTaskStatus.RUNNING,
+            # RaNER 模式下 mode 只记 "1"，三个变体（base / large / 简历）靠
+            # code_dictionary 里的槽位选择区分。任务真正开始执行的这一刻记下
+            # 实际使用的槽位，任务列表与仪表盘才能如实显示；之后在设置页切换
+            # 模型不会改写历史任务。
+            "raner_model_key": raner_key,
             "current_file_index": 0,
             "current_file_name": None,
             "current_paragraph_index": 0,
@@ -854,6 +864,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     .where(DocMaskingTaskFile.id == task_file.id)
                     .values(
                         status=DocMaskingTaskFileStatus.MASKED,
+                        raner_model_key=raner_key,
                         output_path=db_output_path,
                         output_file_name=output_name if is_library else os.path.basename(output_path),
                         file_size=db_file_size,
@@ -892,6 +903,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 .where(DocMaskingTaskFile.id == task_file.id)
                 .values(
                     status=DocMaskingTaskFileStatus.INTERRUPTED,
+                    raner_model_key=raner_key,
                     error_message="Task interrupted by user",
                     progress_history=build_progress_history("interrupted"),
                     total_tokens=interrupted_tokens,
@@ -949,6 +961,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 .where(DocMaskingTaskFile.id == task_file.id)
                 .values(
                     status=DocMaskingTaskFileStatus.FAILED,
+                    raner_model_key=raner_key,
                     error_message=str(e),
                     progress_history=build_progress_history(None if mask_returned else "failed"),
                     total_tokens=failed_tokens,

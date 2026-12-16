@@ -27,6 +27,9 @@ export type DocMaskingTaskFile = {
   file_name: string
   file_size: number | null
   status: DocMaskingTaskFileStatus
+  // 该版本脱敏时实际使用的 RaNER 模型槽位（base/large/简历 对应的 01/02/03）；
+  // 历史行与非 RaNER 模式为 null，展示时回退为通用文案。
+  raner_model_key?: string | null
   // Masked copy written next to the original file on local disk
   output_path: string | null
   output_file_name: string | null
@@ -57,6 +60,9 @@ export type DocMaskingTask = {
   description: string | null
   status: DocMaskingTaskStatus
   mode: string
+  // RaNER 模式（mode='1'）下本次运行实际使用的模型槽位 key；null/undefined
+  // 表示历史任务（mode='1' 的旧数据）或非 RaNER 模式。
+  raner_model_key?: string | null
   total_files: number
   completed_files: number
   failed_files: number
@@ -148,6 +154,22 @@ export function batchDeleteDocMaskingTasks(
   return post<{ success: boolean, deleted_count: number }>(`/datasets/${datasetId}/doc-masking-tasks/batch-delete`, { body: { task_ids: taskIds } })
 }
 
+/**
+ * 删除单个脱敏副本（文件清单里的橙色历史版本行）。
+ *
+ * 后端会同时删除该版本的任务文件行（含实体明细 / 转写 / 用量等 JSON 列）
+ * 和产物本体（storage 对象或旧本地模式的磁盘文件），并重算所属任务的计数。
+ * ``artifact_deleted`` 为 false 表示产物清理失败（数据库行已删除）。
+ */
+export function deleteDocMaskingTaskFile(
+  datasetId: string,
+  taskFileId: string,
+): Promise<{ success: boolean, task_file_id: string, task_id: string, artifact_deleted: boolean }> {
+  return del<{ success: boolean, task_file_id: string, task_id: string, artifact_deleted: boolean }>(
+    `/datasets/${datasetId}/doc-masking-task-files/${taskFileId}`,
+  )
+}
+
 export function runDocMaskingTask(
   datasetId: string,
   taskId: string,
@@ -198,6 +220,8 @@ export type MaskingMappingOutput = {
   task_id: string
   task_name: string
   mode: string
+  // 该版本脱敏时实际使用的 RaNER 槽位；null 表示历史数据或非 RaNER 模式。
+  raner_model_key?: string | null
   output_path: string
   output_file_name: string | null
   file_size: number | null

@@ -1,7 +1,7 @@
 'use client'
 
 import { useQuery } from '@tanstack/react-query'
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useProviderContext } from '@/context/provider-context'
 import { useRenderI18nObject } from '@/hooks/use-i18n'
@@ -18,9 +18,12 @@ const OPENAI_COMPATIBLE_FALLBACK = 'OpenAI-API-compatible'
  *   the model, e.g. ``Ollama · MemPrivacy-4B-RL``. The provider label comes from
  *   the workspace provider settings; legacy modes "2"/"3" are served through
  *   Ollama (see api/internal/memprivacy/mode_utils.py).
- * - RaNER ("1") shows the title of the selected radio option on the settings
- *   page, e.g. ``正则+RANER模型（中文通用领域base）``, instead of a generic
- *   "RaNER+正则" label.
+ * - RaNER ("1") has three selectable model slots (base / large / 简历) that
+ *   ``mode`` cannot distinguish. Callers pass the slot recorded on the row
+ *   (``raner_model_key``) so the badge shows the model that was **actually
+ *   used**. Rows without a recorded slot (历史数据) fall back to the generic
+ *   title instead of the currently selected slot — otherwise every historical
+ *   row would be silently relabelled whenever an admin switches models.
  */
 export function useDetectionModeLabel() {
   const { t } = useTranslation()
@@ -31,13 +34,8 @@ export function useDetectionModeLabel() {
     queryKey: ['raner-detection-models'],
     queryFn: fetchRanerModels,
   })
-  const ranerList = ranerModels?.models || []
-  const selectedRaner = ranerList.find(item => item.key === ranerModels?.selected)
-  // The settings page renders the same i18n template for the radio title, so
-  // the badge stays identical to what the admin sees there.
-  const ranerLabel = selectedRaner
-    ? t('form.piiDetectionMode.ranerOption', { ns: 'datasetSettings', label: selectedRaner.label })
-    : null
+  const ranerList = useMemo(() => ranerModels?.models ?? [], [ranerModels])
+  const ranerGeneric = t('form.piiDetectionMode.raner', { ns: 'datasetSettings' })
 
   const providerLabel = useCallback((mode: string): string | null => {
     const providerId = detectionModeProviderId(mode)
@@ -53,10 +51,17 @@ export function useDetectionModeLabel() {
     return null
   }, [modelProviders, renderI18nObject])
 
-  return useCallback((mode: string, modelLabel: string) => {
-    if (mode === '1' && ranerLabel)
-      return ranerLabel
+  return useCallback((mode: string, modelLabel: string, ranerModelKey?: string | null) => {
+    if (mode === '1') {
+      const slot = ranerModelKey
+        ? ranerList.find(item => item.key === ranerModelKey)
+        : undefined
+      // 与设置页单选项完全相同的 i18n 模板，保证徽标文案一致。
+      return slot
+        ? t('form.piiDetectionMode.ranerOption', { ns: 'datasetSettings', label: slot.label })
+        : ranerGeneric
+    }
     const provider = providerLabel(mode)
     return provider ? `${provider} · ${modelLabel}` : modelLabel
-  }, [providerLabel, ranerLabel])
+  }, [providerLabel, ranerList, ranerGeneric, t])
 }

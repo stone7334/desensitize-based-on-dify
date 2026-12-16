@@ -26,6 +26,8 @@ type CombinedTask = {
   name: string
   status: string
   mode: string
+  // RaNER 任务实际使用的模型槽位；null/undefined 表示历史任务或非 RaNER 模式。
+  raner_model_key?: string | null
   kind: 'detection' | 'masking'
   total_files: number
   completed_files: number
@@ -155,12 +157,12 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
 
   const modeDisplayLabel = useDetectionModeLabel()
 
-  const modeLabel = useCallback((mode: string): string => {
+  const modeLabel = useCallback((mode: string, ranerModelKey?: string | null): string => {
     const modelName = openAICompatibleModeModel(mode) ?? ollamaModeModel(mode)
     if (modelName)
       return modeDisplayLabel(mode, modelName)
     switch (mode) {
-      case '1': return modeDisplayLabel(mode, t('dashboard.modeRaner', { ns: 'datasetDocuments' }))
+      case '1': return modeDisplayLabel(mode, t('dashboard.modeRaner', { ns: 'datasetDocuments' }), ranerModelKey)
       case '2': return modeDisplayLabel(mode, t('dashboard.modeMemprivacy4b', { ns: 'datasetDocuments' }))
       case '3': return modeDisplayLabel(mode, t('dashboard.modeMemprivacy17b', { ns: 'datasetDocuments' }))
       default: return mode
@@ -205,6 +207,7 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
       name: t.name,
       status: t.status,
       mode: t.mode,
+      raner_model_key: t.raner_model_key,
       kind: 'detection',
       total_files: t.total_files,
       completed_files: t.completed_files,
@@ -219,6 +222,7 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
       name: t.name,
       status: t.status,
       mode: t.mode,
+      raner_model_key: t.raner_model_key,
       kind: 'masking',
       total_files: t.total_files,
       completed_files: t.completed_files,
@@ -284,7 +288,9 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
   const modeDist = useMemo(() => {
     const map: Record<string, number> = {}
     for (const t of filteredTasks) {
-      const label = modeLabel(t.mode)
+      // 按「模式 + 实际 RaNER 槽位」分桶：mode='1' 的三个变体各占一项，
+      // 否则 base / large / 简历 会被合并成同一根柱子。
+      const label = modeLabel(t.mode, t.raner_model_key)
       map[label] = (map[label] ?? 0) + 1
     }
     return map
@@ -664,7 +670,7 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
                                 ? t('dashboard.lastDetection', {
                                     ns: 'datasetDocuments',
                                     time: dayjs(lastCompletedTask.completed_at).format('MM-DD HH:mm'),
-                                    mode: modeLabel(lastCompletedTask.mode),
+                                    mode: modeLabel(lastCompletedTask.mode, lastCompletedTask.raner_model_key),
                                   })
                                 : t('dashboard.noCompletedTask', { ns: 'datasetDocuments' })}
                             </span>
@@ -973,7 +979,7 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
                                       : t('dashboard.detection', { ns: 'datasetDocuments' })}
                                   </td>
                                   <td className="px-3 py-2.5 system-xs-regular text-text-tertiary">
-                                    {modeLabel(task.mode)}
+                                    {modeLabel(task.mode, task.raner_model_key)}
                                   </td>
                                   <td className="px-3 py-2.5">
                                     <div className="flex items-center gap-2">

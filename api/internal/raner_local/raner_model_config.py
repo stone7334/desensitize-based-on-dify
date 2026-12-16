@@ -101,3 +101,16 @@ def get_selected_raner_model() -> dict[str, object]:
         if item["key"] == selected_key:
             return item
     return items[0]
+
+
+def current_raner_model_key_for_mode(mode: str) -> str | None:
+    """Return the RaNER slot key actually used for a task's ``mode``.
+
+    只有 ``mode="1"``（正则+RaNER）才有槽位概念；其他模式返回 ``None``，让
+    任务/文件行上的 ``raner_model_key`` 保持 NULL。检测任务与脱敏任务在真正
+    开始执行时调用它，把"当时实际用的变体"落到数据库——``mode`` 本身区分不了
+    base / large / 简历 三个变体。
+    """
+    if mode != "1":
+        return None
+    return get_selected_raner_model_key()

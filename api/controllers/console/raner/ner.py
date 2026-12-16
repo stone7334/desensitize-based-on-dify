@@ -2119,6 +2119,141 @@ class MemprivacyScopeApi(Resource):
         return {"success": True, "configured": True, "enabled_count": enabled_count}, 200
 
 
+@console_ns.route("/inner/raner/memprivacy-scope-snapshots")
+class MemprivacyScopeSnapshotsApi(Resource):
+    """Named snapshots of the MemPrivacy checkbox selection (text modes 2/3).
+
+    The settings screen used to keep exactly one selection: saving overwrote
+    ``memprivacy_scope_types.enabled``. Admins can now save several selections
+    under their own names (e.g. ``aaa`` with 10 checked types, ``bbb`` with 20)
+    and restore one later.
+
+    Invariants:
+
+    - A snapshot is **not** the live detection config. Detection keeps reading
+      ``memprivacy_scope_types.enabled``; loading a snapshot only restores the
+      checkboxes in the UI, and the admin presses Save to persist it.
+    - ``codes`` is a JSON array of scope type codes with no foreign key to the
+      taxonomy, so deleting a type never blocks on old snapshots. Both write
+      and load tolerate codes that no longer exist.
+    - ``name`` is unique: posting an existing name overwrites that row and the
+      response reports ``overwritten=True`` so the UI can warn.
+    """
+
+    @console_ns.doc("list_memprivacy_scope_snapshots")
+    @console_ns.doc(description="List saved MemPrivacy scope snapshots (newest first)")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        """Return every snapshot with its checked codes, newest first."""
+        from models.memprivacy_scope_snapshot import MemprivacyScopeSnapshot
+
+        rows = db.session.scalars(
+            select(MemprivacyScopeSnapshot).order_by(MemprivacyScopeSnapshot.updated_at.desc())
+        ).all()
+
+        return {
+            "snapshots": [
+                {
+                    "id": str(row.id),
+                    "name": row.name,
+                    "codes": row.code_list,
+                    "enabled_count": int(row.enabled_count or 0),
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                    "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+                }
+                for row in rows
+            ],
+            "total": len(rows),
+        }, 200
+
+    @console_ns.doc("save_memprivacy_scope_snapshot")
+    @console_ns.doc(description="Save (or overwrite by name) a MemPrivacy scope snapshot")
+    @console_ns.expect(
+        console_ns.model(
+            "SaveMemprivacyScopeSnapshotRequest",
+            {
+                "name": fields.String(required=True, description="Unique snapshot display name"),
+                "codes": fields.List(
+                    fields.String(),
+                    required=True,
+                    description="Checked scope type codes (e.g. 'P401')",
+                ),
+            },
+        )
+    )
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self):
+        """Upsert a snapshot by name; the live enabled flags are untouched."""
+        from internal.memprivacy.memprivacy_infer import load_memprivacy_scope_context
+        from models.memprivacy_scope_snapshot import MemprivacyScopeSnapshot
+
+        data = request.json or {}
+        name = str(data.get("name") or "").strip()
+        codes = data.get("codes")
+        if not name:
+            return {"error": "name is required"}, 400
+        if len(name) > 128:
+            return {"error": "name must be at most 128 characters"}, 400
+        if not isinstance(codes, list):
+            return {"error": "codes must be a list of scope type codes"}, 400
+
+        # Keep only codes the taxonomy still knows about: a snapshot must not
+        # claim to hold types that were deleted between save and now.
+        ctx = load_memprivacy_scope_context()
+        valid = {str(t["code"]) for t in ctx.types}
+        normalized = [str(code).strip() for code in codes if str(code).strip() in valid]
+
+        row = db.session.scalars(
+            select(MemprivacyScopeSnapshot).where(MemprivacyScopeSnapshot.name == name)
+        ).first()
+        overwritten = row is not None
+        if row is None:
+            row = MemprivacyScopeSnapshot(name=name)
+            db.session.add(row)
+        row.name = name
+        row.set_codes(normalized)
+        db.session.commit()
+
+        return {
+            "success": True,
+            "id": str(row.id),
+            "name": row.name,
+            "enabled_count": int(row.enabled_count or 0),
+            "overwritten": overwritten,
+        }, 200
+
+
+@console_ns.route("/inner/raner/memprivacy-scope-snapshots/<snapshot_id>")
+class MemprivacyScopeSnapshotApi(Resource):
+    """Delete one saved MemPrivacy scope snapshot.
+
+    Deletion is a hard row delete and deliberately does not touch
+    ``memprivacy_scope_types.enabled`` — removing a saved snapshot must never
+    change what the detector currently uses.
+    """
+
+    @console_ns.doc("delete_memprivacy_scope_snapshot")
+    @console_ns.doc(description="Delete a saved MemPrivacy scope snapshot")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def delete(self, snapshot_id: str):
+        """Delete the snapshot row; the live enabled flags stay as they are."""
+        from models.memprivacy_scope_snapshot import MemprivacyScopeSnapshot
+
+        row = db.session.get(MemprivacyScopeSnapshot, snapshot_id)
+        if not row:
+            return {"error": "Snapshot not found"}, 404
+
+        db.session.delete(row)
+        db.session.commit()
+        return {"message": "Snapshot deleted successfully"}, 204
+
+
 # The seven fixed prompt sections (code_type='mpstatic') plus their Chinese
 # tooltip text (code_type='mptip') share the same code_level1 keys. Editable
 # one section at a time from the settings UI.

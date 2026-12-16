@@ -2,18 +2,28 @@
 import type { FC } from 'react'
 import type { MaskingMappingOutput } from '@/service/knowledge/doc-masking-tasks'
 import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
+import {
+  AlertDialog,
+  AlertDialogActions,
+  AlertDialogCancelButton,
+  AlertDialogConfirmButton,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from '@langgenius/dify-ui/alert-dialog'
 import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { CheckboxGroup } from '@langgenius/dify-ui/checkbox-group'
 import { cn } from '@langgenius/dify-ui/cn'
 import { Pagination } from '@langgenius/dify-ui/pagination'
 import { StatusDot } from '@langgenius/dify-ui/status-dot'
-import { useQuery } from '@tanstack/react-query'
+import { toast } from '@langgenius/dify-ui/toast'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
 import { FileAppearanceTypeEnum } from '@/app/components/base/file-uploader/types'
 import { useDetectionModeLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
-import { getMaskingMappings } from '@/service/knowledge/doc-masking-tasks'
+import { deleteDocMaskingTaskFile, getMaskingMappings } from '@/service/knowledge/doc-masking-tasks'
 import { ollamaModeModel, openAICompatibleModeModel } from '@/service/knowledge/ner'
 import { formatTime } from '@/utils/time'
 
@@ -147,6 +157,36 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
     })
   }, [])
 
+  // 橙色版本行删除：目标版本（task_file_id + 展示名）与进行中标记。
+  const queryClient = useQueryClient()
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string, name: string } | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const handleConfirmDeleteVersion = useCallback(async () => {
+    if (!deleteTarget || deleting)
+      return
+    setDeleting(true)
+    try {
+      const res = await deleteDocMaskingTaskFile(datasetId, deleteTarget.id)
+      // artifact_deleted=false 表示数据库行已删除、但产物文件清理失败，
+      // 需要明确提示，避免用户以为磁盘/对象存储也干净了。
+      if (res.artifact_deleted)
+        toast.success(t('docMasking.deleteVersionSuccess', { ns: 'datasetDocuments' }))
+      else
+        toast.warning(t('docMasking.deleteVersionArtifactFailed', { ns: 'datasetDocuments' }))
+      setDeleteTarget(null)
+      // 版本角标与橙色子行来自 mappings，源文件的「已脱敏 / 脱敏时间」来自
+      // 文件列表，两个查询都必须失效，否则删掉的版本还留在界面上。
+      queryClient.invalidateQueries({ queryKey: ['doc-masking-mappings', datasetId] })
+      queryClient.invalidateQueries({ queryKey: ['docMaskingFiles', datasetId] })
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || t('docMasking.deleteVersionFailed', { ns: 'datasetDocuments' }))
+    }
+    finally {
+      setDeleting(false)
+    }
+  }, [datasetId, deleteTarget, deleting, queryClient, t])
+
   // Backend keys mappings by the normcase'd path (lowercased on Windows);
   // accept the exact key as well so non-Windows deployments keep matching.
   const getVersions = useCallback((path: string): MaskingMappingOutput[] => {
@@ -182,19 +222,20 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
 
   // Detection-mode labels shared with the detection task pages, prefixed with
   // the provider name so the badge shows e.g. "Ollama · MemPrivacy-4B-RL".
-  const modeLabel = useCallback((mode: string) => {
+  // RaNER 版本额外带上该行记录的槽位 key，按"当时实际用的模型"显示。
+  const modeLabel = useCallback((mode: string, ranerModelKey?: string | null) => {
     const openAIModel = openAICompatibleModeModel(mode)
     if (openAIModel)
-      return formatModeLabel(mode, openAIModel)
+      return formatModeLabel(mode, openAIModel, ranerModelKey)
     const ollamaModel = ollamaModeModel(mode)
     if (ollamaModel)
-      return formatModeLabel(mode, ollamaModel)
+      return formatModeLabel(mode, ollamaModel, ranerModelKey)
     const key = mode === '2'
       ? 'detectionTasks.mode.memprivacy4b'
       : mode === '3'
         ? 'detectionTasks.mode.memprivacy17b'
         : 'detectionTasks.mode.raner'
-    return formatModeLabel(mode, tDataset(key))
+    return formatModeLabel(mode, tDataset(key), ranerModelKey)
   }, [tDataset, formatModeLabel])
 
   const handleSelectAll = useCallback((checked: boolean) => {
@@ -504,9 +545,9 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                                 <span className="w-[260px] shrink-0 overflow-hidden">
                                   <span
                                     className="inline-flex h-[18px] max-w-full items-center rounded bg-[#eff4ff] px-1.5 system-xs-medium whitespace-nowrap text-[#1d4ed8]"
-                                    title={modeLabel(version.mode)}
+                                    title={modeLabel(version.mode, version.raner_model_key)}
                                   >
-                                    {modeLabel(version.mode)}
+                                    {modeLabel(version.mode, version.raner_model_key)}
                                   </span>
                                 </span>
                                 <span className="flex w-20 shrink-0 justify-end">
@@ -565,6 +606,26 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                                 >
                                   <span className="i-ri-find-replace-line inline-block size-4 align-middle text-components-button-secondary-text" />
                                 </button>
+                                {/* 删除该版本：行、实体明细、用量与产物本体一起删；
+                                    每行都渲染（宽度固定），保持徽标栈左右对齐。 */}
+                                <button
+                                  type="button"
+                                  disabled={deleting}
+                                  aria-label={t('docMasking.deleteVersion', { ns: 'datasetDocuments' })}
+                                  title={t('docMasking.deleteVersion', { ns: 'datasetDocuments' })}
+                                  className="h-6 w-6 shrink-0 cursor-pointer rounded-md border-none p-1 hover:bg-state-base-hover hover:text-text-destructive disabled:cursor-not-allowed disabled:opacity-50"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setDeleteTarget({
+                                      id: version.task_file_id,
+                                      name: version.output_file_name
+                                        ?? version.output_path.split(/[\\/]/).pop()
+                                        ?? file.name,
+                                    })
+                                  }}
+                                >
+                                  <span className="i-ri-delete-bin-line inline-block size-4 align-middle" />
+                                </button>
                               </div>
                             )
                           })}
@@ -602,6 +663,29 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
             : undefined}
         />
       )}
+
+      {/* 删除脱敏副本二次确认：产物、实体明细、用量记录一并删除且不可恢复。 */}
+      <AlertDialog open={!!deleteTarget} onOpenChange={open => !open && !deleting && setDeleteTarget(null)}>
+        <AlertDialogContent>
+          <div className="flex flex-col gap-2 px-6 pt-6 pb-4">
+            <AlertDialogTitle className="w-full truncate title-2xl-semi-bold text-text-primary">
+              {t('docMasking.deleteVersion', { ns: 'datasetDocuments' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription className="w-full system-md-regular wrap-break-word whitespace-pre-wrap text-text-tertiary">
+              {t('docMasking.deleteVersionConfirmDesc', {
+                ns: 'datasetDocuments',
+                name: deleteTarget?.name ?? '',
+              })}
+            </AlertDialogDescription>
+          </div>
+          <AlertDialogActions>
+            <AlertDialogCancelButton>{t('operation.cancel', { ns: 'common' })}</AlertDialogCancelButton>
+            <AlertDialogConfirmButton loading={deleting} disabled={deleting} onClick={handleConfirmDeleteVersion}>
+              {t('operation.sure', { ns: 'common' })}
+            </AlertDialogConfirmButton>
+          </AlertDialogActions>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

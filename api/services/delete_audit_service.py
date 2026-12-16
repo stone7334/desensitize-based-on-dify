@@ -272,14 +272,24 @@ class DeleteAuditService:
         reason: str | None = None,
         system_method: str | None = None,
         batch_id: str | None = None,
+        table_name: str | None = None,
+        menu_name: str | None = None,
     ) -> None:
         """Write one audit row per deleted file.
+
+        ``table_name`` / ``menu_name`` default to the 文档管理 conventions
+        (``user_upload_files`` / 文档管理).  Pass them explicitly for other
+        sources — e.g. 脱敏副本 rows deleted from
+        ``datasets_doc_masking_task_files``.
 
         Never raises: any failure is logged and swallowed so the deletion
         response is unaffected.
         """
         if not snapshots:
             return
+        # 审计行的来源表 / 菜单名随调用方走：文档管理传默认值以外的场景
+        # （脱敏副本）显式给出，避免审计页把它们显示成文档管理的删除。
+        audit_table_name = table_name or "user_upload_files"
         try:
             batch_id = batch_id or str(uuidv7())
             for snapshot in snapshots:
@@ -291,9 +301,9 @@ class DeleteAuditService:
                     operator_id=operator_id,
                     operator_name=operator_name,
                     menu_code=menu_code or DeleteAuditService.DEFAULT_MENU_CODE,
-                    menu_name=DeleteAuditService.DEFAULT_MENU_NAME,
+                    menu_name=menu_name or DeleteAuditService.DEFAULT_MENU_NAME,
                     system_method=system_method or DeleteAuditService.FILE_MANAGER_DELETE_METHOD,
-                    table_name="user_upload_files",
+                    table_name=audit_table_name,
                     file_name=snapshot["file_name"],
                     batch_id=batch_id,
                     operator_ip=operator_ip,
@@ -313,7 +323,7 @@ class DeleteAuditService:
                     deleted_rows=1,
                     storage_deleted=1 if storage_ok else 0,
                     affected_tables=[
-                        {"table": "user_upload_files", "rows": 1},
+                        {"table": audit_table_name, "rows": 1},
                         {"table": "storage", "objects": 1 if storage_ok else 0},
                     ],
                     related_leftover=DeleteAuditService.count_related_leftover(

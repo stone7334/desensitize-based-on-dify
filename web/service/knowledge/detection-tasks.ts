@@ -63,6 +63,9 @@ export type DetectionTask = {
   description: string | null
   status: TaskStatus
   mode: string
+  // RaNER 模式（mode='1'）下本次运行实际使用的模型槽位 key；null/undefined
+  // 表示历史任务或非 RaNER 模式，展示时回退为通用文案。
+  raner_model_key?: string | null
   kind: number
   total_files: number
   completed_files: number

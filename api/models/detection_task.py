@@ -131,6 +131,10 @@ class DetectionTask(TypeBase):
         server_default=sa.text("'1'"),
         default="1",
     )
+    # RaNER 模式（mode="1"）下实际使用的模型槽位 key（"01"/"02"/"03"），由
+    # worker 在任务真正开始执行时写入；其他模式为 NULL。mode 只记 "1"，区分
+    # 不了 base/large/简历 三个变体，这一列让任务列表与仪表盘能如实展示。
+    raner_model_key: Mapped[str | None] = mapped_column(sa.String(8), nullable=True, default=None)
     # 1 = single-document re-detection (kind=DOCUMENT), 2 = local-file batch
     # (kind=BATCH).  See TaskKind.  Historical rows are all batch tasks.
     kind: Mapped[int] = mapped_column(

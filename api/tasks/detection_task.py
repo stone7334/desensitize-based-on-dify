@@ -89,6 +89,7 @@ from internal.raner_local.raner_infer import (
 from internal.raner_local.raner_infer import (
     get_all_sensitive_info as _preloaded_get_all_sensitive_info,
 )
+from internal.raner_local.raner_model_config import current_raner_model_key_for_mode
 from models.dataset import Dataset, DatasetMetadataBinding, Document, DocumentSegment
 from models.detection_task import (
     DetectionTask,
@@ -789,7 +790,12 @@ def _try_claim_serial_execution(task_id: str) -> bool:
     db.session.execute(
         DetectionTask.__table__.update()
         .where(DetectionTask.id == task_id, DetectionTask.status == TaskStatus.PENDING)
-        .values(status=TaskStatus.RUNNING)
+        .values(
+            status=TaskStatus.RUNNING,
+            # RaNER 模式只记 mode="1"，这里补记实际使用的槽位，任务列表与
+            # 仪表盘才能区分 base / large / 简历 三个变体。
+            raner_model_key=current_raner_model_key_for_mode(task.mode),
+        )
     )
     # Commit both the claim and the advisory lock release atomically.
     db.session.commit()
@@ -1869,6 +1875,8 @@ def _run_document_detection_task_impl(task_id: str, segment_ids: list[str] | Non
         .values(
             status=TaskStatus.RUNNING,
             kind=TaskKind.DOCUMENT,
+            # 单文档重检测同样记录实际使用的 RaNER 槽位（mode="1" 时非空）。
+            raner_model_key=current_raner_model_key_for_mode(task.mode),
             total_files=1,
             current_file_index=0,
             current_file_name=task_file.file_name,

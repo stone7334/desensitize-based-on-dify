@@ -49,6 +49,7 @@ from models.doc_masking_task import (
 )
 from services.custom_role_service import CustomRoleService
 from services.dataset_service import DatasetService
+from services.delete_audit_service import DeleteAuditService
 from services.file_manager_service import FileManagerService
 
 from .ner import (
@@ -172,6 +173,9 @@ def _serialize_task_file(f: DocMaskingTaskFile) -> dict:
         "file_name": f.file_name,
         "file_size": f.file_size,
         "status": f.status,
+        # 该版本脱敏时实际使用的 RaNER 槽位（base/large/简历）；历史行与
+        # 非 RaNER 模式为 None，前端回退为通用文案。
+        "raner_model_key": f.raner_model_key,
         "output_path": f.output_path,
         "output_file_name": f.output_file_name,
         "text_entities_count": f.text_entities_count,
@@ -213,6 +217,9 @@ def _serialize_task(
             "description": task.description,
             "status": task.status,
             "mode": task.mode,
+            # RaNER 模式下实际使用的模型槽位；前端结合 mode 解析为
+            # 「正则+RANER模型（中文通用领域base/large/…）」，避免只显示 "1"。
+            "raner_model_key": task.raner_model_key,
             "total_files": task.total_files,
             "completed_files": task.completed_files,
             "failed_files": task.failed_files,
@@ -1081,6 +1088,7 @@ class DocMaskingTaskMappingsApi(Resource):
                 DocMaskingTaskFile.masked_at.label("masked_at"),
                 DocMaskingTaskFile.text_entities_count.label("text_entities_count"),
                 DocMaskingTaskFile.image_entities_count.label("image_entities_count"),
+                DocMaskingTaskFile.raner_model_key.label("raner_model_key"),
                 DocMaskingTask.name.label("task_name"),
                 DocMaskingTask.mode.label("mode"),
             )
@@ -1112,6 +1120,7 @@ class DocMaskingTaskMappingsApi(Resource):
                     "task_id": row.task_id,
                     "task_name": row.task_name,
                     "mode": row.mode,
+                    "raner_model_key": row.raner_model_key,
                     "output_path": row.output_path,
                     "output_file_name": row.output_file_name,
                     "file_size": row.file_size,
@@ -1189,6 +1198,197 @@ class DocMaskingTaskFileEntitiesApi(Resource):
             "images_masked_count": row.images_masked_count or 0,
             "transcript_segments": transcript_segments,
             "frame_ocr_segments": frame_ocr_segments,
+        }, 200
+
+
+# ----------------------------------------------------------------------
+# 单个脱敏副本（文件清单里的橙色历史版本行）删除
+# ----------------------------------------------------------------------
+
+# 删除审计的「菜单」口径：脱敏副本在「文档敏感信息脱敏（批次）」页删除，
+# 与文档管理的删除审计区分开，数据审计页可按 menu_code 过滤。
+MASKED_DELETE_MENU_CODE = "doc_masking.batch"
+MASKED_DELETE_MENU_NAME = "文档敏感信息脱敏（批次）"
+MASKED_DELETE_SYSTEM_METHOD = "controllers.console.raner.doc_masking_tasks.DocMaskingTaskFileApi.delete"
+
+
+def _delete_masked_artifact(output_path: str) -> bool:
+    """删除脱敏产物本体（storage 对象或旧的本地磁盘文件）。
+
+    ``output_path`` 在文档库模式存 storage key
+    （``masked_outputs/<tenant>/<task>/<file>/...``），历史本地模式存源文件
+    旁的绝对路径。本地路径仍走与下载/预览一致的白名单校验（防穿越、父目录
+    必须在允许的浏览根下、扩展名合法）；文件已被手工删掉时视为已清理。
+
+    返回是否清理成功（供审计记录 ``storage_deleted``）。失败只记日志、不回滚
+    已提交的数据库删除——与文档管理的删除口径一致。
+    """
+    from werkzeug.exceptions import NotFound
+
+    try:
+        if _looks_like_storage_key(output_path):
+            from extensions.ext_storage import storage as _storage
+
+            # 对象已不存在（被手工/上游清理过）视为已清理，不报“清理失败”。
+            if not _storage.exists(output_path):
+                return True
+            _storage.delete(output_path)
+            return True
+        try:
+            normalized = _validate_local_file_path(output_path, DOC_MASKING_ALLOWED_EXTENSIONS)
+        except NotFound:
+            return True
+        os.remove(normalized)
+        return True
+    except Exception:
+        logger.exception("Failed to delete masked artifact %s", output_path)
+        return False
+
+
+def _recount_task_files(task_id: str) -> None:
+    """按文件行重算任务的三个计数列（调用方负责 commit）。
+
+    ``total_files`` / ``completed_files`` / ``failed_files`` 是落库的计数，
+    删掉文件行后不会自动变化。这里沿用 worker 收尾时的同一口径（分别 count
+    全部 / masked / failed），避免任务列表出现「3 个文件 / 已完成 4 个」。
+
+    任务行本身不删：即使被删到 0 个文件，也只在任务列表里显示 0 文件。
+    """
+    total = db.session.scalar(
+        select(func.count(DocMaskingTaskFile.id)).where(DocMaskingTaskFile.task_id == task_id)
+    ) or 0
+    completed = db.session.scalar(
+        select(func.count(DocMaskingTaskFile.id)).where(
+            DocMaskingTaskFile.task_id == task_id,
+            DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+        )
+    ) or 0
+    failed = db.session.scalar(
+        select(func.count(DocMaskingTaskFile.id)).where(
+            DocMaskingTaskFile.task_id == task_id,
+            DocMaskingTaskFile.status == DocMaskingTaskFileStatus.FAILED,
+        )
+    ) or 0
+    db.session.execute(
+        DocMaskingTask.__table__.update()
+        .where(DocMaskingTask.id == task_id)
+        .values(total_files=int(total), completed_files=int(completed), failed_files=int(failed))
+    )
+
+
+def _record_masked_delete_audit(
+    *,
+    current_user,
+    tenant_id: str,
+    dataset_id: str,
+    snapshot: dict[str, Any],
+    artifact_deleted: bool,
+) -> None:
+    """写一条脱敏副本删除审计（独立事务，失败不影响删除响应）。"""
+    forwarded_for = request.headers.get("X-Forwarded-For", "")
+    operator_ip = forwarded_for.split(",")[0].strip() if forwarded_for else request.remote_addr
+    storage_key = snapshot.get("storage_key")
+    DeleteAuditService.record_file_deletions(
+        tenant_id=tenant_id,
+        dataset_id=dataset_id,
+        operator_id=current_user.id,
+        operator_name=current_user.name,
+        snapshots=[snapshot],
+        storage_results={storage_key: artifact_deleted} if storage_key else {},
+        operation_type="single",
+        operator_ip=operator_ip,
+        user_agent=(request.headers.get("User-Agent") or "")[:512] or None,
+        menu_code=MASKED_DELETE_MENU_CODE,
+        menu_name=MASKED_DELETE_MENU_NAME,
+        system_method=MASKED_DELETE_SYSTEM_METHOD,
+        page_route=request.headers.get("X-Page-Route"),
+        api_method=request.method,
+        api_path=request.path,
+        request_id=request.headers.get("X-Request-Id"),
+        table_name="datasets_doc_masking_task_files",
+    )
+
+
+@console_ns.route("/datasets/<uuid:dataset_id>/doc-masking-task-files/<uuid:file_id>")
+class DocMaskingTaskFileApi(Resource):
+    """删除单个脱敏副本（文件清单里的橙色历史版本行）。
+
+    一个脱敏副本 = ``datasets_doc_masking_task_files`` 的一行：状态/进度/
+    错误、文本与图片实体明细、转写与画面文字、阶段轨迹、LLM 用量、产物路径
+    全部挂在这一行上，删行即全部清除；**产物本体不在这张表里**——文档库模式
+    是 storage 对象，历史本地模式是源文件旁的磁盘文件，因此删行之后还要清理
+    一次产物（``_delete_masked_artifact``）。
+
+    只允许删除 ``masked`` 且带产物的行：pending/masking 行没有副本、且可能
+    正被 worker 写入。
+
+    已知历史问题（本次不改）：任务级删除 / 批量删除任务只删数据库行，不清理
+    storage 里的脱敏产物，会留下孤儿对象。
+    """
+
+    @console_ns.doc("delete_doc_masking_task_file")
+    @console_ns.doc(description="Delete one masked copy (task-file row + its artifact)")
+    @console_ns.doc(params={"dataset_id": "Dataset ID", "file_id": "Doc masking task file ID"})
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def delete(self, dataset_id: UUID, file_id: UUID):
+        current_user, current_tenant_id = current_account_with_tenant()
+        dataset_id_str = str(dataset_id)
+
+        _check_dataset_permission(dataset_id_str, current_user)
+
+        conditions = [
+            DocMaskingTaskFile.id == str(file_id),
+            DocMaskingTaskFile.tenant_id == current_tenant_id,
+        ]
+        # 与 ``by-file`` / ``entities`` 一致：默认按数据集限定，勾选了
+        # cross_dataset_view 伪菜单的成员放开到整个租户。
+        if not _can_view_across_datasets(current_user, current_tenant_id):
+            conditions.append(DocMaskingTaskFile.dataset_id == dataset_id_str)
+
+        row = db.session.scalar(select(DocMaskingTaskFile).where(*conditions))
+        if not row:
+            return {"error": "Task file not found"}, 404
+        if row.status != DocMaskingTaskFileStatus.MASKED or not row.output_path:
+            return {"error": "Only completed masked copies can be deleted."}, 400
+
+        output_path = row.output_path
+        task_id = row.task_id
+        output_name = row.output_file_name or os.path.basename(output_path)
+        # 审计快照必须在删行之前采集——删完这些字段就没了。
+        snapshot: dict[str, Any] = {
+            "file_id": row.id,
+            "file_name": output_name,
+            "file_ext": os.path.splitext(output_name)[1].lstrip(".").lower() or None,
+            "file_size_bytes": row.file_size,
+            "file_hash": None,
+            "folder_id": None,
+            "folder_path": None,
+            # 产物位置：storage key 或（本地模式）绝对路径，审计里按原值留痕。
+            "storage_key": output_path,
+        }
+
+        db.session.delete(row)
+        _recount_task_files(task_id)
+        db.session.commit()
+
+        # 产物清理放在 commit 之后：数据库是唯一真相，产物删除失败只影响
+        # 审计结果字段，不回滚已删除的行。
+        artifact_deleted = _delete_masked_artifact(output_path)
+        _record_masked_delete_audit(
+            current_user=current_user,
+            tenant_id=current_tenant_id,
+            dataset_id=dataset_id_str,
+            snapshot=snapshot,
+            artifact_deleted=artifact_deleted,
+        )
+
+        return {
+            "success": True,
+            "task_file_id": str(file_id),
+            "task_id": task_id,
+            "artifact_deleted": artifact_deleted,
         }, 200
 
 

@@ -859,6 +859,48 @@ export function saveMemprivacyScope(codes: string[]): Promise<SaveMpScopeRespons
   return post<SaveMpScopeResponse>('/inner/raner/memprivacy-scope', { body: { codes } })
 }
 
+// Named snapshots of the checkbox selection: each save stores its codes under
+// an admin-supplied name so a whole selection can be restored later. Loading a
+// snapshot only restores the checkboxes — detection keeps using the live
+// enabled flags until the admin presses Save.
+export type MpScopeSnapshot = {
+  id: string
+  name: string
+  codes: string[]
+  enabled_count: number
+  created_at: string | null
+  updated_at: string | null
+}
+
+export type FetchMpScopeSnapshotsResponse = {
+  snapshots: MpScopeSnapshot[]
+  total: number
+}
+
+export function fetchMemprivacyScopeSnapshots(): Promise<FetchMpScopeSnapshotsResponse> {
+  return withReadableError(get<FetchMpScopeSnapshotsResponse>('/inner/raner/memprivacy-scope-snapshots'))
+}
+
+export type SaveMpScopeSnapshotResponse = {
+  success: boolean
+  id: string
+  name: string
+  enabled_count: number
+  /** True when a snapshot with the same name already existed and was replaced. */
+  overwritten: boolean
+}
+
+export function saveMemprivacyScopeSnapshot(name: string, codes: string[]): Promise<SaveMpScopeSnapshotResponse> {
+  return withReadableError(post<SaveMpScopeSnapshotResponse>(
+    '/inner/raner/memprivacy-scope-snapshots',
+    { body: { name, codes } },
+  ))
+}
+
+export function deleteMemprivacyScopeSnapshot(id: string): Promise<void> {
+  return withReadableError(del<void>(`/inner/raner/memprivacy-scope-snapshots/${id}`))
+}
+
 export type CreateMemprivacyCustomTypeRequest = {
   label_en: string
   label_zh: string
