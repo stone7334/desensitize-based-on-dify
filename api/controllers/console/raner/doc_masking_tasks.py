@@ -176,6 +176,15 @@ def _serialize_task_file(f: DocMaskingTaskFile) -> dict:
         # 该版本脱敏时实际使用的 RaNER 槽位（base/large/简历）；历史行与
         # 非 RaNER 模式为 None，前端回退为通用文案。
         "raner_model_key": f.raner_model_key,
+        # 该版本实际调用图像检测所使用的引擎值；未调用图像检测（txt/csv/
+        # audio 等）与历史行为 None，前端不显示图像模型徽标。
+        "image_engine": f.image_engine,
+        # 该版本实际走音频模型链路时记录的模型标识（当前为 SenseVoiceSmall）；
+        # 未走音频链路与历史行为 None，前端不显示音频模型徽标。
+        "audio_model": f.audio_model,
+        # 该版本实际调用人像检测模型时记录的标识（当前为 BlazeFace）；
+        # 开关关闭、无可处理图片与历史行为 None，前端不显示人像模型徽标。
+        "face_model": f.face_model,
         "output_path": f.output_path,
         "output_file_name": f.output_file_name,
         "text_entities_count": f.text_entities_count,
@@ -1089,6 +1098,9 @@ class DocMaskingTaskMappingsApi(Resource):
                 DocMaskingTaskFile.text_entities_count.label("text_entities_count"),
                 DocMaskingTaskFile.image_entities_count.label("image_entities_count"),
                 DocMaskingTaskFile.raner_model_key.label("raner_model_key"),
+                DocMaskingTaskFile.image_engine.label("image_engine"),
+                DocMaskingTaskFile.audio_model.label("audio_model"),
+                DocMaskingTaskFile.face_model.label("face_model"),
                 DocMaskingTask.name.label("task_name"),
                 DocMaskingTask.mode.label("mode"),
             )
@@ -1121,6 +1133,9 @@ class DocMaskingTaskMappingsApi(Resource):
                     "task_name": row.task_name,
                     "mode": row.mode,
                     "raner_model_key": row.raner_model_key,
+                    "image_engine": row.image_engine,
+                    "audio_model": row.audio_model,
+                    "face_model": row.face_model,
                     "output_path": row.output_path,
                     "output_file_name": row.output_file_name,
                     "file_size": row.file_size,

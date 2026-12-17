@@ -466,6 +466,26 @@ const VideoDetectionSection = () => {
 
   return (
     <div className="space-y-4">
+      {/* 视频模型选择 */}
+      <div className={sectionTitleClass}>
+        <i className="i-ri-cpu-line size-4 shrink-0 text-text-secondary" />
+        {t('form.videoDetection.cardModel.title', { ns: 'datasetSettings' })}
+      </div>
+      <div className={cardClass}>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.modelFfmpegLabel', { ns: 'datasetSettings' })}</div>
+          <div className="flex grow items-center system-sm-regular text-text-primary">
+            {t('form.videoDetection.modelFfmpegDesc', { ns: 'datasetSettings' })}
+          </div>
+        </div>
+        <div className={rowClass}>
+          <div className={labelClass}>{t('form.videoDetection.modelDetectLabel', { ns: 'datasetSettings' })}</div>
+          <div className="flex grow items-center system-sm-regular text-text-primary">
+            {t('form.videoDetection.modelDetectDesc', { ns: 'datasetSettings' })}
+          </div>
+        </div>
+      </div>
+
       {/* A. 基础采样 */}
       <div className={sectionTitleClass}>
         <i className="i-ri-film-line size-4 shrink-0 text-text-secondary" />

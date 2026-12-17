@@ -497,13 +497,15 @@ def _run_doc_masking_task_impl(self, task_id: str):
     # code and vice versa).
     from internal.audio_mask.masker import AUDIO_EXTENSIONS as AUDIO_EXTS
     from internal.audio_mask.masker import build_masked_output_path as build_audio_path
-    from internal.audio_mask.masker import mask_audio_file
+    from internal.audio_mask.masker import collect_audio_model_usage, mask_audio_file
     from internal.csv_mask.masker import build_masked_output_path as build_csv_path
     from internal.csv_mask.masker import mask_csv_file
     from internal.docx_mask.masker import build_masked_output_path as build_docx_path
     from internal.docx_mask.masker import mask_docx_file
+    from internal.face_mask.processor import collect_face_model_usage
     from internal.html_mask.masker import build_masked_output_path as build_html_path
     from internal.html_mask.masker import mask_html_file
+    from internal.image_detect import collect_image_engine_usage
     from internal.image_mask.masker import build_masked_output_path as build_image_path
     from internal.image_mask.masker import mask_image_file
     from internal.pdf_mask.masker import build_masked_output_path as build_pdf_path
@@ -786,6 +788,16 @@ def _run_doc_masking_task_impl(self, task_id: str):
         # failure before the mask call never inherits the previous file's
         # totals). Filled by ``collect_detection_usage`` below.
         detection_usage: list[dict] = []
+        # 本文件实际调用图像检测所用的引擎值（每次迭代重置，避免失败在
+        # mask 调用之前时沿用上一个文件的值）。由 ``collect_image_engine_usage``
+        # 填充；未调用图像检测（txt/csv/audio 等）保持为空。
+        image_engines: list[str] = []
+        # 本文件实际走音频模型链路（SenseVoiceSmall + fsmn-vad）时记录的值；
+        # 未走音频链路（txt/csv/图片等，或无音轨视频）保持为空。
+        audio_models: list[str] = []
+        # 本文件实际调用人像检测模型（BlazeFace）时记录的值；开关关闭或
+        # 文件无可处理图片时保持为空。
+        face_models: list[str] = []
         try:
             build_path, mask_file = _masker_for(task_file.file_name)
 
@@ -811,7 +823,17 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 # Masking itself: every detection call the masker (or its
                 # nested OCR / ASR paths) makes is recorded here so the file
                 # row can report Tokens / 速率 / 生成速率 like 文档速检 does.
-                with collect_detection_usage() as detection_usage:
+                # ``collect_image_engine_usage`` captures the effective image
+                # detection engine (if any) so the version badge can show it.
+                with (
+                    collect_image_engine_usage() as collected_image_engines,
+                    collect_audio_model_usage() as collected_audio_models,
+                    collect_face_model_usage() as collected_face_models,
+                    collect_detection_usage() as detection_usage,
+                ):
+                    image_engines = collected_image_engines
+                    audio_models = collected_audio_models
+                    face_models = collected_face_models
                     if file_ext in AUDIO_EXTS or file_ext in VIDEO_EXTS:
                         masked_obj, stats = mask_file(
                             progress_cb=None,
@@ -823,41 +845,44 @@ def _run_doc_masking_task_impl(self, task_id: str):
                             progress_cb=report_paragraph_progress,
                             **common_kwargs,
                         )
-                mask_returned = True
+                    mask_returned = True
+
+                    # ---- 输出端 -------------------------------------------------
+                    # 必须留在模型收集器作用域内：audio/video 的 Output.save()
+                    # 是延迟执行的，视频逐帧涂抹时的人脸马赛克（BlazeFace）发生
+                    # 在 save() 里，移出作用域会漏记 face_model。
+                    # 按来源扩展名分流：.doc/.xls 要走完整的 .docx→.doc / .xlsx→.xls
+                    # 反向转换，必须落盘；audio/video/html 的 Output.save 只接 str，
+                    # 也必须落盘；其他（docx/xlsx/pptx/pdf/image/txt）可以直接
+                    # bytes 化再上传 storage（零磁盘）。
+                    source_name_lower = task_file.file_name.lower()
+                    # is_library 模式 output 目标是 storage（bytes 或 path 上传）；
+                    # 本地模式保持 build_path 磁盘文件不变。
+                    if is_library and file_id is not None:
+                        base = os.path.splitext(file_name)[0]
+                        ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S_%f")
+                        output_name = f"{base}_masked_{ts}.{file_ext}"
+                        output_storage_key = _build_masked_storage_key(
+                            tenant_id=tenant_id,
+                            task_id=task_id,
+                            file_id=file_id,
+                            output_name=output_name,
+                        )
+                        # 文档库模式：优先 bytes 上传，只有 .doc/.xls/audio/video/html
+                        # 这些必须磁盘的才走 storage.save(pathlib.Path)。
+                        db_file_size = _upload_output_to_storage(
+                            masked_obj, source_name_lower, output_storage_key, file_ext,
+                        )
+                        db_output_path = output_storage_key
+                    else:
+                        # 本地模式：保持原来的 build_path + save 磁盘文件不变。
+                        output_path = build_path(task_file.file_path)
+                        _save_masked_obj_to_disk(masked_obj, source_name_lower, output_path)
+                        db_output_path = output_path
+                        db_file_size = os.path.getsize(output_path)
                 file_total_tokens, file_completion_tokens, file_llm_latency = _sum_detection_usage(
                     detection_usage
                 )
-
-                # ---- 输出端 -------------------------------------------------
-                # 按来源扩展名分流：.doc/.xls 要走完整的 .docx→.doc / .xlsx→.xls
-                # 反向转换，必须落盘；audio/video/html 的 Output.save 只接 str，
-                # 也必须落盘；其他（docx/xlsx/pptx/pdf/image/txt）可以直接
-                # bytes 化再上传 storage（零磁盘）。
-                source_name_lower = task_file.file_name.lower()
-                # is_library 模式 output 目标是 storage（bytes 或 path 上传）；
-                # 本地模式保持 build_path 磁盘文件不变。
-                if is_library and file_id is not None:
-                    base = os.path.splitext(file_name)[0]
-                    ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S_%f")
-                    output_name = f"{base}_masked_{ts}.{file_ext}"
-                    output_storage_key = _build_masked_storage_key(
-                        tenant_id=tenant_id,
-                        task_id=task_id,
-                        file_id=file_id,
-                        output_name=output_name,
-                    )
-                    # 文档库模式：优先 bytes 上传，只有 .doc/.xls/audio/video/html
-                    # 这些必须磁盘的才走 storage.save(pathlib.Path)。
-                    db_file_size = _upload_output_to_storage(
-                        masked_obj, source_name_lower, output_storage_key, file_ext,
-                    )
-                    db_output_path = output_storage_key
-                else:
-                    # 本地模式：保持原来的 build_path + save 磁盘文件不变。
-                    output_path = build_path(task_file.file_path)
-                    _save_masked_obj_to_disk(masked_obj, source_name_lower, output_path)
-                    db_output_path = output_path
-                    db_file_size = os.path.getsize(output_path)
 
                 db.session.execute(
                     DocMaskingTaskFile.__table__.update()
@@ -865,6 +890,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     .values(
                         status=DocMaskingTaskFileStatus.MASKED,
                         raner_model_key=raner_key,
+                        image_engine=image_engines[0] if image_engines else None,
+                        audio_model=audio_models[0] if audio_models else None,
+                        face_model=face_models[0] if face_models else None,
                         output_path=db_output_path,
                         output_file_name=output_name if is_library else os.path.basename(output_path),
                         file_size=db_file_size,
@@ -904,6 +932,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 .values(
                     status=DocMaskingTaskFileStatus.INTERRUPTED,
                     raner_model_key=raner_key,
+                    image_engine=image_engines[0] if image_engines else None,
+                    audio_model=audio_models[0] if audio_models else None,
+                    face_model=face_models[0] if face_models else None,
                     error_message="Task interrupted by user",
                     progress_history=build_progress_history("interrupted"),
                     total_tokens=interrupted_tokens,
@@ -962,6 +993,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 .values(
                     status=DocMaskingTaskFileStatus.FAILED,
                     raner_model_key=raner_key,
+                    image_engine=image_engines[0] if image_engines else None,
+                    audio_model=audio_models[0] if audio_models else None,
+                    face_model=face_models[0] if face_models else None,
                     error_message=str(e),
                     progress_history=build_progress_history(None if mask_returned else "failed"),
                     total_tokens=failed_tokens,

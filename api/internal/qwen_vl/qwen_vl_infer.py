@@ -220,12 +220,59 @@ def _parse_response(raw: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _entities_from_parsed(parsed: dict[str, Any], image_url: str, source: str = "qwen2-vl") -> list[ImageEntity]:
+    """Normalise the parsed model JSON into the project-wide image entity schema."""
+    if not parsed.get("has_sensitive") and not parsed.get("items"):
+        return []
+
+    entities: list[ImageEntity] = []
+    for item in parsed.get("items", []) or []:
+        if not isinstance(item, dict):
+            continue
+        raw_value = str(item.get("value") or item.get("text") or "").strip()
+        if not raw_value:
+            continue
+
+        bbox = item.get("bbox")
+        normalised_bbox: list[float] | None = None
+        if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+            try:
+                normalised_bbox = [float(bbox[i]) for i in range(4)]
+                # Defensive: reject whole-image boxes (no localisation) so
+                # the frontend overlay doesn't cover the entire image.
+                if normalised_bbox == [0.0, 0.0, 1000.0, 1000.0]:
+                    normalised_bbox = None
+            except (TypeError, ValueError):
+                normalised_bbox = None
+
+        try:
+            prob = float(item.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            prob = None
+
+        entities.append(
+            {
+                "entity_text": raw_value,
+                "entity_type": str(item.get("type") or item.get("label") or "其他"),
+                "start": -1,
+                "end": -1,
+                "prob": prob,
+                "source": source,
+                "image_url": image_url,
+                "image_bbox": normalised_bbox,
+            }
+        )
+
+    return entities
+
+
 def detect_image_sensitive_entities(
     image_bytes: bytes,
     image_url: str,
     *,
     ollama_url: str | None = None,
     model_name: str | None = None,
+    api_key: str | None = None,
 ) -> list[ImageEntity]:
     """Call the Qwen2-VL-2B model via Ollama and normalise entities.
 
@@ -269,11 +316,13 @@ def detect_image_sensitive_entities(
         "options": _get_vl_options(),
     }
 
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
     started = time.perf_counter()
     try:
         resp = requests.post(
             f"{url.rstrip('/')}/api/generate",
             json=payload,
+            headers=headers,
             timeout=_DEFAULT_TIMEOUT,
         )
         resp.raise_for_status()
@@ -297,48 +346,105 @@ def detect_image_sensitive_entities(
     )
 
     parsed = _parse_response(raw_text)
-    if not parsed.get("has_sensitive") and not parsed.get("items"):
+    return _entities_from_parsed(parsed, image_url)
+
+
+def detect_image_sensitive_entities_via_openai_compatible(
+    image_bytes: bytes,
+    image_url: str,
+    provider: str,
+    model_name: str,
+    tenant_id: str,
+) -> list[ImageEntity]:
+    """Call an OpenAI-API-compatible multimodal LLM with the image payload.
+
+    The image is sent as an ``image_url`` data URI through Dify's
+    ``ModelManager`` so the provider credentials configured in
+    "模型供应商" (base URL / API key) are reused without touching the
+    text-detection ``piimodeselect`` setting.
+
+    Errors are logged and return ``[]`` (same failure semantics as the Ollama
+    path) so one bad image never aborts the whole detection run.
+    """
+    from core.model_manager import ModelManager
+    from graphon.model_runtime.entities.message_entities import (
+        ImagePromptMessageContent,
+        TextPromptMessageContent,
+        UserPromptMessage,
+    )
+    from graphon.model_runtime.entities.model_entities import ModelType
+
+    try:
+        model_manager = ModelManager.for_tenant(tenant_id=tenant_id)
+        model_instance = model_manager.get_model_instance(
+            tenant_id=tenant_id,
+            model_type=ModelType.LLM,
+            provider=provider,
+            model=model_name,
+        )
+    except Exception:
+        _logger.exception(
+            "Failed to get image-detection model instance (provider=%s, model=%s)",
+            provider,
+            model_name,
+        )
         return []
 
-    entities: list[ImageEntity] = []
-    for item in parsed.get("items", []) or []:
-        if not isinstance(item, dict):
-            continue
-        raw_value = str(item.get("value") or item.get("text") or "").strip()
-        if not raw_value:
-            continue
-
-        bbox = item.get("bbox")
-        normalised_bbox: list[float] | None = None
-        if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
-            try:
-                normalised_bbox = [float(bbox[i]) for i in range(4)]
-                # Defensive: reject whole-image boxes (no localisation) so
-                # the frontend overlay doesn't cover the entire image.
-                if normalised_bbox == [0.0, 0.0, 1000.0, 1000.0]:
-                    normalised_bbox = None
-            except (TypeError, ValueError):
-                normalised_bbox = None
-
-        try:
-            prob = float(item.get("confidence", 0.0))
-        except (TypeError, ValueError):
-            prob = None
-
-        entities.append(
-            {
-                "entity_text": raw_value,
-                "entity_type": str(item.get("type") or item.get("label") or "其他"),
-                "start": -1,
-                "end": -1,
-                "prob": prob,
-                "source": "qwen2-vl",
-                "image_url": image_url,
-                "image_bbox": normalised_bbox,
-            }
+    png_magic = image_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    image_format = "png" if png_magic else "jpeg"
+    mime_type = "image/png" if png_magic else "image/jpeg"
+    prompt = _load_prompt()
+    messages = [
+        UserPromptMessage(
+            content=[
+                TextPromptMessageContent(data=prompt),
+                ImagePromptMessageContent(
+                    base64_data=base64.b64encode(image_bytes).decode("ascii"),
+                    format=image_format,
+                    mime_type=mime_type,
+                    detail=ImagePromptMessageContent.DETAIL.HIGH,
+                ),
+            ]
         )
+    ]
 
-    return entities
+    credentials = getattr(model_instance, "credentials", None) or {}
+    try:
+        raw_max_tokens = credentials.get("max_tokens_to_sample")
+        configured_max_tokens = int(raw_max_tokens) if raw_max_tokens not in (None, "") else None
+    except (TypeError, ValueError):
+        configured_max_tokens = None
+    model_parameters: dict[str, Any] = {
+        "max_tokens": configured_max_tokens or 2048,
+        "temperature": 0,
+    }
+
+    started = time.perf_counter()
+    try:
+        response = model_instance.invoke_llm(
+            prompt_messages=messages,
+            model_parameters=model_parameters,
+            stream=False,
+        )
+    except Exception:
+        _logger.exception(
+            "Image detection invocation failed (provider=%s, model=%s, image_url=%s)",
+            provider,
+            model_name,
+            image_url,
+        )
+        return []
+
+    raw_text = response.message.get_text_content() if response.message else ""
+    raw_text = re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.DOTALL).strip()
+    _logger.info(
+        "OpenAI-compatible image inference done in %.1fs (provider=%s, model=%s, image_url=%s)",
+        time.perf_counter() - started,
+        provider,
+        model_name,
+        image_url,
+    )
+    return _entities_from_parsed(_parse_response(raw_text), image_url)
 
 
 # ---------------------------------------------------------------------------

@@ -49,7 +49,7 @@ export type ClusterMember = {
 /** 跨检测对齐后的同一个实体。 */
 export type EntityCluster = {
   key: string
-  /** 类型键：优先 taxonomy code，退化到类型原文。 */
+  /** 主类型键：同一处被多次检出时取出现次数最多的类型，优先 taxonomy code。 */
   typeKey: string
   text: string
   status: EntityStatus
@@ -57,7 +57,7 @@ export type EntityCluster = {
   hitRunKeys: string[]
   members: ClusterMember[]
   location: ComparisonLocation
-  /** 与其它类型在同一位置重叠时的对照类型键。 */
+  /** 类型分歧的对照类型键：同一处被判成不同类型，或与重叠实体类型不一致。 */
   conflictTypeKey: string | null
   /** 字符偏移区间，无偏移数据时为 null。 */
   range: [number, number] | null
@@ -74,6 +74,7 @@ export type ModelScore = {
   entityCount: number
   /** 命中实体数 / 全部实体数。 */
   coverage: number
+  /** 完全一致（忽略分歧）：已选检测全部命中的实体数，不看类型冲突 / 边界差异。 */
   consistentCount: number
   missingCount: number
   uniqueCount: number
@@ -113,6 +114,8 @@ export type ComparisonResult = {
 export type ClusterFilter
   = | 'all'
     | 'diff'
+    /** 已选检测全部命中（不看类型是否一致）。 */
+    | 'allhit'
     | 'exclusive'
     | 'conflict'
     | 'boundary'

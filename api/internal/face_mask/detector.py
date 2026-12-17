@@ -17,40 +17,86 @@ from PIL import Image
 
 logger = logging.getLogger(__name__)
 
-_MODEL_PATH = os.path.join(os.path.dirname(__file__), "models", "blaze_face_short_range.tflite")
+_BUNDLED_MODEL_DIR = os.path.join(os.path.dirname(__file__), "models")
+_MODEL_FILENAME = "blaze_face_short_range.tflite"
+# code_dictionary ``code_type`` for the face detection model directory.
+FACE_MODEL_DIR_CODE_TYPE = "imgfacemodeldir"
 # 人脸框外扩比例：BlazeFace 的框紧贴面部，外扩一圈确保头发/下颌也被马赛克覆盖
 _BOX_EXPAND_RATIO = 0.15
 
 _detector = None
 _detector_confidence: float | None = None
+_detector_model_path: str | None = None
 _detector_lock = threading.Lock()
+
+
+def get_bundled_model_dir() -> str:
+    """随仓库提供的内置模型目录（api/internal/face_mask/models）。"""
+    return _BUNDLED_MODEL_DIR
+
+
+def get_face_model_dir() -> str:
+    """读取人像检测模型目录 ``code_dictionary.imgfacemodeldir``。
+
+    无记录/空值/读取失败时回退内置模型目录（随源码打包）。
+    """
+    try:
+        from sqlalchemy import select
+
+        from extensions.ext_database import db
+        from models.code_dictionary import CodeDictionary
+
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == FACE_MODEL_DIR_CODE_TYPE)
+        )
+        raw = entry.code_name.strip() if entry is not None and entry.code_name else ""
+    except Exception as e:
+        logger.warning("读取 code_dictionary.imgfacemodeldir 失败，回退内置模型目录：%s", e)
+        raw = ""
+    return raw or _BUNDLED_MODEL_DIR
+
+
+def get_face_model_path() -> str:
+    """解析当前配置的人像检测模型文件路径（目录下固定文件名）。"""
+    return os.path.join(get_face_model_dir(), _MODEL_FILENAME)
 
 
 def _get_detector():
     """懒加载并缓存 FaceDetector 单例；加载失败抛异常由调用方降级。
 
-    每次调用读取设置页的置信度阈值（``imgfaceconf``，默认 0.3）；
-    配置变化时重建检测器，使设置保存后无需重启服务即生效。
+    每次调用读取设置页的置信度阈值（``imgfaceconf``，默认 0.3）与模型
+    目录（``imgfacemodeldir``，默认内置模型目录）；配置变化时重建检测器，
+    使设置保存后无需重启服务即生效。
     """
-    global _detector, _detector_confidence
+    global _detector, _detector_confidence, _detector_model_path
     from internal.face_mask.processor import load_face_min_confidence
 
     confidence = load_face_min_confidence()
-    if _detector is None or _detector_confidence != confidence:
+    model_path = get_face_model_path()
+    if (
+        _detector is None
+        or _detector_confidence != confidence
+        or _detector_model_path != model_path
+    ):
         with _detector_lock:
-            if _detector is None or _detector_confidence != confidence:
+            if (
+                _detector is None
+                or _detector_confidence != confidence
+                or _detector_model_path != model_path
+            ):
                 from mediapipe.tasks.python.core import base_options
                 from mediapipe.tasks.python.vision import FaceDetector, FaceDetectorOptions
 
                 if _detector is not None:
                     _detector.close()
                 options = FaceDetectorOptions(
-                    base_options=base_options.BaseOptions(model_asset_path=_MODEL_PATH),
+                    base_options=base_options.BaseOptions(model_asset_path=model_path),
                     min_detection_confidence=confidence,
                 )
                 _detector = FaceDetector.create_from_options(options)
                 _detector_confidence = confidence
-                logger.info("face detector loaded from %s (min_confidence=%s)", _MODEL_PATH, confidence)
+                _detector_model_path = model_path
+                logger.info("face detector loaded from %s (min_confidence=%s)", model_path, confidence)
     return _detector
 
 

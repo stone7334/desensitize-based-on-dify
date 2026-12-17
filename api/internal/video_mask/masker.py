@@ -33,10 +33,12 @@ ASR logic avoids two divergent copies.
 Settings: the 音频检测模型 tab is reused verbatim (``audiodetect`` master
 toggle, ``audioasropts``, ``audiomaskmode``) because the audio track behaves
 exactly like an audio file; the master toggle also gates video masking.
-画面检测 is pinned to PP-OCR (see :func:`_detect_frame_entities`) so it never
-competes with the Qwen2-VL/ASR models for GPU memory by default; its device
-follows the global ``ocrdevice`` setting (default CPU, GPU is opt-in). The 画面 branch's own
-knobs live in the 视频模型参数 tab (``videoframedetect`` / ``videoframeinterval``
+画面检测 is pinned to PP-OCRv6 (see :func:`_detect_frame_entities`) so it never
+competes with the Qwen2-VL/ASR models for GPU memory by default; its device is
+pinned to CPU, and its model root is strictly read from 图像检测模型设置
+(``code_dictionary.ocrpdxroot``) — missing/unreadable config raises and fails
+the video task (no default fallback). The 画面 branch's own knobs live in the
+视频模型参数 tab (``videoframedetect`` / ``videoframeinterval``
 / ``videomaxkeyframes`` / ``videoframemaxwidth`` / ``videoframededup`` /
 ``videodedupthreshold`` / ``videodedupalgorithm`` / ``videodeduppixdiff``); the
 OCR-text batching policy for frame detection uses its own rows in the same tab
@@ -1150,13 +1152,17 @@ def _visual_same(previous: tuple[int, Any], current: tuple[int, Any], threshold:
     return changed_ratio <= pixdiff_pct
 
 
-def _ocr_single_frame(frame_path: str) -> Any | None:
-    """Run PP-OCR on one frame, return the OcrPage (or None on failure)."""
+def _ocr_single_frame(frame_path: str, models_root: str) -> Any | None:
+    """Run PP-OCR on one frame, return the OcrPage (or None on failure).
+
+    ``models_root`` 来自「图像检测模型设置」的 ``ocrpdxroot``（严格读取、无默认
+    回退）；配置错误抛 ``OcrModelsRootError``（非 ``ValueError``），不在这里吞掉。
+    """
     from internal.paddle_ocr.ocr_infer import _recognise
 
     img_bytes = Path(frame_path).read_bytes()
     try:
-        return _recognise(img_bytes)
+        return _recognise(img_bytes, models_root=models_root)
     except ValueError:
         logger.exception("Frame OCR failed for %s", frame_path)
         return None
@@ -1213,6 +1219,7 @@ def _detect_frames_batch(
         _BBOX_NORM,
         _SOURCE_TAG,
         _find_entity_in_row,
+        _load_ocr_models_root,
         is_ocr_available,
     )
     from internal.raner_local.raner_infer import get_all_sensitive_info
@@ -1224,6 +1231,16 @@ def _detect_frames_batch(
     frame_count = len(frames)
     if frame_count == 0:
         return [], []
+
+    # PP-OCR 模型目录严格读取「图像检测模型设置」的 ocrpdxroot：缺失/不可读直接
+    # 抛错，不回退任何默认路径；整个视频任务只读一次，逐帧复用同一路径。
+    ocr_models_root = _load_ocr_models_root()
+
+    # 视频画面文字检测固定用 PP-OCR（复用图像检测模型设置），不经过
+    # detect_image_entities；显式登记 ocr 引擎，让版本行显示图像/OCR 模型徽标。
+    from internal.image_detect import record_image_engine_usage
+
+    record_image_engine_usage("ocr")
 
     # 微小行过滤比例（``videominrowratio``）：每个文件读一次设置。
     min_row_ratio = load_video_min_row_height_ratio()
@@ -1239,7 +1256,7 @@ def _detect_frames_batch(
     for done, (index, start_ms, end_ms, frame_path) in enumerate(frames, start=1):
         if should_stop_cb is not None and should_stop_cb():
             raise MaskingInterruptedError("Task interrupted during 画面 OCR")
-        page = _ocr_single_frame(frame_path)
+        page = _ocr_single_frame(frame_path, ocr_models_root)
         if page is not None:
             ocr_pages[index] = page
             lines = [line.text for line in page.lines if line.text]

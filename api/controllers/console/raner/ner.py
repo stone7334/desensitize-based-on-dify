@@ -28,6 +28,7 @@ from graphon.model_runtime.errors.invoke import (
     InvokeAuthorizationError,
     InvokeServerUnavailableError,
 )
+from internal.image_detect import detect_image_entities as _detect_image_entities_dispatch
 from internal.image_mask.burn_in import delete_masked_copies, get_or_burn_masked_image
 from internal.memprivacy.memprivacy_infer import (
     ScopeContextError,
@@ -37,11 +38,11 @@ from internal.memprivacy.memprivacy_infer import (
 )
 from internal.memprivacy.mode_utils import is_llm_mode, resolve_text_entities_field
 from internal.paddle_ocr.ocr_infer import (
+    OcrModelsRootError,
     detect_image_sensitive_entities_via_ocr,
     is_ocr_available,
 )
 from internal.qwen_vl.qwen_vl_infer import (
-    detect_image_sensitive_entities,
     get_detection_prompt_files,
     save_detection_prompt_file,
 )
@@ -276,31 +277,41 @@ def get_image_detection_enabled() -> bool:
 def get_image_detection_engine() -> str:
     """Read the image-detection engine selector from ``code_dictionary``.
 
-    Orthogonal to :func:`get_current_pii_mode`: the PII mode decides *how*
-    to judge sensitive text (RaNER+regex / MemPrivacy-4B / MemPrivacy-1.7B),
-    this selector decides *how to read text out of an image*:
+    Orthogonal to :func:`get_current_pii_mode`: this selector only affects
+    image detection / OCR and never changes the text-detection model stored in
+    ``piimodeselect``.
 
-    - ``"vl"``: Qwen2-VL-2B direct end-to-end detection (existing behaviour)
-    - ``"ocr"``: PP-OCRv6-medium row-level OCR → run the text-mode
-      pipeline (RaNER+regex / MemPrivacy) on the concatenated OCR text →
-      map entities back to OCR rows for bbox positioning
+    - ``"ocr"``: PP-OCRv6-medium row-level OCR → run the text-mode pipeline
+      on the concatenated OCR text → map entities back to OCR rows for bbox
+      positioning
+    - ``"ol:<provider>:<model>"``: a model configured under an Ollama provider
+      (e.g. Qwen2-VL) called directly with the image payload
+    - ``"oc:<provider>:<model>"``: a multimodal model configured under an
+      OpenAI-API-compatible provider
+    - ``"vl"``: legacy Qwen2-VL-2B behaviour (kept for backwards compatibility)
 
     ``code_dictionary`` row:
         code_type = "imgdetectengine"
-        code_name = "vl" / "ocr"
+        code_name = "ocr" / "ol:<provider>:<model>" / "oc:<provider>:<model>" / "vl"
 
-    No row ⇒ defaults to ``"vl"`` so existing deployments behave
-    identically until an admin explicitly switches to OCR.  An invalid
-    value (anything other than ``"ocr"``) also falls back to ``"vl"``
-    so a typo never silently breaks detection.
+    No row or an invalid value defaults to ``"vl"`` so existing deployments
+    behave identically until an admin saves a selection.
     """
     from models.code_dictionary import CodeDictionary
 
     entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == "imgdetectengine"))
     if not entry:
         return "vl"
-    value = (entry.code_name or "").strip().lower()
-    return "ocr" if value == "ocr" else "vl"
+    value = (entry.code_name or "").strip()
+    if value.lower() == "ocr":
+        return "ocr"
+    if value.lower() == "vl":
+        return "vl"
+    if value.startswith(("ol:", "oc:")):
+        parts = value.split(":", 2)
+        if len(parts) == 3 and parts[1] and parts[2]:
+            return value
+    return "vl"
 
 
 # Matches markdown image references: ![alt](url)
@@ -779,9 +790,11 @@ def _run_image_detection(seg: DocumentSegment, tenant_id: str, *, mode: str = "1
     does not go through Dify's LLM runtime so token counts are not
     available — latency and entity count are what we track).
 
-    Errors are logged but never re-raised — one bad image or a transient
-    Ollama/PaddleOCR hiccup must not abort the text-mode detection already
-    written for the same segment.
+    Ordinary per-image errors are logged and never re-raised — one bad image
+    or a transient Ollama/PaddleOCR hiccup must not abort the text-mode
+    detection already written for the same segment. ``OcrModelsRootError``
+    (missing/unreadable PP-OCR model dir) is the exception: it is re-raised
+    so the segment/task fails loudly instead of silently skipping OCR.
     """
     urls = _extract_markdown_images(seg.content)
     if not urls:
@@ -812,13 +825,17 @@ def _run_image_detection(seg: DocumentSegment, tenant_id: str, *, mode: str = "1
             if engine == "ocr":
                 ents = detect_image_sensitive_entities_via_ocr(img_bytes, url, mode=mode, tenant_id=tenant_id)
             else:
-                ents = detect_image_sensitive_entities(img_bytes, url)
+                ents = _detect_image_entities_dispatch(img_bytes, url, engine, mode, tenant_id)
             if ents:
                 all_image_ents.extend(ents)
+        except OcrModelsRootError:
+            # PP-OCR 模型目录配置缺失/不可读必须让检测失败报错，不能像普通
+            # 单张图片识别异常那样只记日志继续。
+            raise
         except Exception:
             logger.exception(
                 "%s detection failed for image %s (segment %s)",
-                "PP-OCRv6" if engine == "ocr" else "Qwen2-VL",
+                "PP-OCRv6" if engine == "ocr" else engine,
                 url,
                 seg.id,
             )
@@ -1549,6 +1566,27 @@ class RanerModelsApi(Resource):
         return {
             "models": get_raner_model_list(),
             "selected": get_selected_raner_model_key(),
+        }, 200
+
+
+@console_ns.route("/inner/raner/face-model")
+class FaceModelApi(Resource):
+    """Effective face-detection model directory for the dataset settings UI."""
+
+    @console_ns.doc("get_face_model")
+    @console_ns.doc(description="Get the effective MediaPipe BlazeFace model directory and file path")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        from internal.face_mask.detector import get_face_model_dir, get_face_model_path
+
+        model_dir = get_face_model_dir()
+        model_path = get_face_model_path()
+        return {
+            "model_dir": model_dir,
+            "model_path": model_path,
+            "exists": Path(model_path).exists(),
         }, 200
 
 

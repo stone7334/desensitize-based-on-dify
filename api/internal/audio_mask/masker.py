@@ -37,6 +37,10 @@ Settings (知识库设置 → 音频检测模型, all read per-call from
   (ms)，0 表示不淡化。
 - ``audiomaskpadms`` int in [0, 3000], default 60 — 敏感实体脱敏区间的
   首尾边界补偿 (ms)，避免短音节(单字)的送气/尾音泄漏。
+- ``audiomodelroot`` 本地 FunASR 模型根目录 (default
+  ``D:/models/funasr``)，其下需包含 ``SenseVoiceSmall`` 与
+  ``speech_fsmn_vad_zh-cn-16k-common-pytorch`` 两个模型目录；
+  修改后需重启 API/worker 使已缓存的模型单例重新加载。
 
 The masker never modifies the original file and never writes the masked
 copy itself: it returns an :class:`AudioMaskedOutput` whose ``save()`` the
@@ -51,6 +55,7 @@ and persisted on the task-file row's ``transcript_segments`` column so the
 preview page can render the sentence list and drive playback highlight.
 """
 
+import contextvars
 import io
 import json
 import logging
@@ -59,7 +64,8 @@ import os
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from internal.image_mask.burn_in import load_mask_char_rules, parse_mask_char_rule
@@ -76,10 +82,43 @@ from libs.datetime_utils import beijing_now
 
 logger = logging.getLogger(__name__)
 
+# 音频模型（SenseVoiceSmall + fsmn-vad）实际执行音频/视频脱敏时的标识值，
+# 落库到脱敏任务文件行（``audio_model``），供橙色版本行显示音频模型徽标。
+AUDIO_MODEL_USAGE_KEY = "SenseVoiceSmall"
+
+# Per-context list of audio model names actually used by ``mask_audio_file``
+# calls. Maskers resolve models independently, so a ContextVar lets the masking
+# task worker persist the audio model per task-file row without threading a
+# parameter through the video masker (which delegates to ``mask_audio_file``).
+_audio_model_sink: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "_audio_model_sink", default=None
+)
+
+
+@contextmanager
+def collect_audio_model_usage() -> Iterator[list[str]]:
+    """Collect the audio model name for every audio masking call in this context.
+
+    Yields a list appended with ``AUDIO_MODEL_USAGE_KEY`` once
+    ``mask_audio_file`` passes the model availability check (SenseVoiceSmall +
+    fsmn-vad really ran). Empty for files that never ran the audio pipeline
+    (txt/csv/image, or a video without an audio track).
+    """
+    sink: list[str] = []
+    token = _audio_model_sink.set(sink)
+    try:
+        yield sink
+    finally:
+        _audio_model_sink.reset(token)
+
+
 # Local model directories (same hard constraint as raner_infer: local only,
-# never download remotely). Manual download step lives in the deployment docs.
-SENSEVOICE_MODEL_PATH = "D:/models/funasr/SenseVoiceSmall"
-VAD_MODEL_PATH = "D:/models/funasr/speech_fsmn_vad_zh-cn-16k-common-pytorch"
+# never download remotely). The root is configurable via code_dictionary
+# ``audiomodelroot`` (settings → 音频检测模型设置 → 音频模型选择); the two
+# model directories below are resolved under that root at load time.
+_DEFAULT_AUDIO_MODELS_ROOT = "D:/models/funasr"
+SENSEVOICE_MODEL_DIR_NAME = "SenseVoiceSmall"
+VAD_MODEL_DIR_NAME = "speech_fsmn_vad_zh-cn-16k-common-pytorch"
 
 # Containers SenseVoiceSmall/fsmn-vad accept after the ffmpeg normalisation
 # step. Decode AND encode both go through ffmpeg (except plain wav, which
@@ -101,6 +140,7 @@ AUDIO_MASK_SOUND_CODE_TYPE = "audiomasksound"
 AUDIO_BEEP_AMPLITUDE_CODE_TYPE = "audiomaskbeepamp"
 AUDIO_BEEP_FADE_CODE_TYPE = "audiomaskfadems"
 AUDIO_MASK_PAD_CODE_TYPE = "audiomaskpadms"
+AUDIO_MODEL_ROOT_CODE_TYPE = "audiomodelroot"
 
 # audioasropts JSON defaults + clamps (mirrored by the settings tab UI).
 DEFAULT_ASR_OPTS: dict = {
@@ -317,6 +357,39 @@ def load_audio_beep_fade_ms() -> int:
     return max(_BEEP_FADE_MIN, min(_BEEP_FADE_MAX, fade))
 
 
+def load_audio_model_root() -> str:
+    """Load the local FunASR model root directory.
+
+    Reads ``code_dictionary.audiomodelroot`` (settings → 音频检测模型设置 →
+    音频模型选择). Missing/blank/erroring rows fall back to
+    ``_DEFAULT_AUDIO_MODELS_ROOT``.
+    """
+    from sqlalchemy import select
+
+    from extensions.ext_database import db
+    from models.code_dictionary import CodeDictionary
+
+    try:
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == AUDIO_MODEL_ROOT_CODE_TYPE)
+        )
+        raw = entry.code_name.strip() if entry is not None and entry.code_name else ""
+    except Exception as e:
+        logger.warning("读取 code_dictionary.audiomodelroot 失败，回退默认模型目录：%s", e)
+        raw = ""
+    return raw or _DEFAULT_AUDIO_MODELS_ROOT
+
+
+def get_sensevoice_model_path() -> str:
+    """Resolved SenseVoiceSmall model directory under the configured root."""
+    return os.path.join(load_audio_model_root(), SENSEVOICE_MODEL_DIR_NAME)
+
+
+def get_vad_model_path() -> str:
+    """Resolved fsmn-vad model directory under the configured root."""
+    return os.path.join(load_audio_model_root(), VAD_MODEL_DIR_NAME)
+
+
 def load_audio_entity_mask_pad_ms() -> int:
     """Load the entity-span boundary padding (ms) from code_dictionary.
 
@@ -357,7 +430,11 @@ def _ensure_audio_models_available() -> None:
         raise ValueError(
             "音频检测模型未开启：请在知识库设置「音频检测模型」中开启音频检测开关后重试"
         )
-    for path in (SENSEVOICE_MODEL_PATH, VAD_MODEL_PATH):
+    model_root = load_audio_model_root()
+    for path in (
+        os.path.join(model_root, SENSEVOICE_MODEL_DIR_NAME),
+        os.path.join(model_root, VAD_MODEL_DIR_NAME),
+    ):
         if not Path(path).exists():
             raise ValueError(f"音频检测模型目录不存在：{path}，请先手动下载模型到该目录。")
 
@@ -377,9 +454,10 @@ def _get_asr_model():
         from funasr import AutoModel
 
         device = _resolve_device(load_audio_asr_opts()["device"])
-        logger.info("Loading SenseVoiceSmall from %s (device=%s)", SENSEVOICE_MODEL_PATH, device)
+        model_path = get_sensevoice_model_path()
+        logger.info("Loading SenseVoiceSmall from %s (device=%s)", model_path, device)
         _asr_model = AutoModel(
-            model=SENSEVOICE_MODEL_PATH,
+            model=model_path,
             device=device,
             disable_update=True,
             disable_pbar=True,
@@ -395,9 +473,10 @@ def _get_vad_model():
         from funasr import AutoModel
 
         device = _resolve_device(load_audio_asr_opts()["device"])
-        logger.info("Loading fsmn-vad from %s (device=%s)", VAD_MODEL_PATH, device)
+        model_path = get_vad_model_path()
+        logger.info("Loading fsmn-vad from %s (device=%s)", model_path, device)
         _vad_model = AutoModel(
-            model=VAD_MODEL_PATH,
+            model=model_path,
             device=device,
             disable_update=True,
             disable_pbar=True,
@@ -885,6 +964,13 @@ def mask_audio_file(
         raise ValueError(f"不支持的音频格式：{source_ext}")
 
     _ensure_audio_models_available()
+
+    # 模型可用后才记录：该文件/视频音轨确实走了音频（SenseVoiceSmall +
+    # fsmn-vad）链路；关闭开关或目录缺失时 _ensure_audio_models_available
+    # 已抛错，不会写入。
+    audio_sink = _audio_model_sink.get()
+    if audio_sink is not None:
+        audio_sink.append(AUDIO_MODEL_USAGE_KEY)
 
     opts = load_audio_asr_opts()
     mask_mode = load_audio_mask_mode()

@@ -42,7 +42,8 @@ def _patch_deps(monkeypatch):
         0: _page(["腾讯会议", "吴昊"]),
         1: _page(["姜婉莹"]),
     }
-    monkeypatch.setattr(masker, "_ocr_single_frame", lambda path: pages.get(int(path)))
+    monkeypatch.setattr(masker, "_ocr_single_frame", lambda path, *_args: pages.get(int(path)))
+    monkeypatch.setattr(ocr_infer, "_load_ocr_models_root", lambda: "D:/test/paddleocr_models")
     monkeypatch.setattr(masker, "load_video_min_row_height_ratio", lambda: 0.0)
     monkeypatch.setattr(masker, "load_ocr_batch_max_chars", lambda: 4100)
     monkeypatch.setattr(masker, "load_ocr_batch_split", lambda: True)

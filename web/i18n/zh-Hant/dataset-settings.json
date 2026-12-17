@@ -58,7 +58,7 @@
   "form.piiDetectionMode.save": "儲存",
   "form.piiDetectionMode.saveError": "儲存失敗",
   "form.piiDetectionMode.saveSuccess": "儲存成功",
-  "form.piiDetectionMode.title": "敏感資訊檢測模式選擇",
+  "form.piiDetectionMode.title": "敏感資訊檢測模型選擇",
   "form.ranerModel.cancel": "取消",
   "form.ranerModel.dirMissing": "目錄不存在",
   "form.ranerModel.loadError": "載入模型目錄失敗",

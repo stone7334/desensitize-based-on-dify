@@ -7,7 +7,7 @@ import type { UserUploadFile } from '@/service/knowledge/file-manager'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useDetectionModeLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
+import { isStandaloneImageFile, useAudioModelLabel, useDetectionModeLabel, useFaceModelLabel, useImageEngineLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
 import { getMaskedTaskFileEntities, getMaskingMappings } from '@/service/knowledge/doc-masking-tasks'
 import { fetchFiles, fetchFolderTree, filterFolderTree, RESTRICTED_SYSTEM_FOLDER_KINDS } from '@/service/knowledge/file-manager'
 import { ollamaModeModel, openAICompatibleModeModel } from '@/service/knowledge/ner'
@@ -25,9 +25,12 @@ function libraryFilePath(file: UserUploadFile): string {
 /**
  * 模型归一 key：RaNER 的 ``mode`` 无法区分 base/large/简历 三个槽位，
  * 必须把 ``raner_model_key`` 一起纳入，否则三个模型会被当成同一个。
+ * 图像检测引擎（``image_engine``）同样决定实际模型：独立图片在 VL 类引擎
+ * 下只跑了视觉模型，同一文件用不同图像引擎脱敏的版本也应分列比对；历史
+ * 行两者为空，等价于原 key。
  */
 function modelKeyOf(version: MaskingMappingOutput): string {
-  return `${version.mode}::${version.raner_model_key ?? ''}`
+  return `${version.mode}::${version.raner_model_key ?? ''}::${version.image_engine ?? ''}::${version.audio_model ?? ''}::${version.face_model ?? ''}`
 }
 
 /**
@@ -155,6 +158,9 @@ function combineEntityResults(
  */
 export function useComparisonRuns(datasetId: string, filePath: string | null) {
   const formatModeLabel = useMaskingModeLabel()
+  const formatImageEngineLabel = useImageEngineLabel()
+  const formatAudioModelLabel = useAudioModelLabel()
+  const formatFaceModelLabel = useFaceModelLabel()
   const { t } = useTranslation('dataset')
 
   const versionsQuery = useQuery({
@@ -198,7 +204,24 @@ export function useComparisonRuns(datasetId: string, filePath: string | null) {
       const entities = entityState.entities[index]
       if (!entities)
         return
-      const baseLabel = formatModeLabel(version.mode, version.raner_model_key)
+      const textLabel = formatModeLabel(version.mode, version.raner_model_key)
+      const imageLabel = formatImageEngineLabel(version.image_engine)
+      const audioLabel = formatAudioModelLabel(version.audio_model)
+      const faceLabel = formatFaceModelLabel(version.face_model)
+      // 与橙色版本行一致：独立图片在 VL 类（非 OCR）引擎下文本模型未参与，
+      // 标签只显示图像模型；其余用到图像/音频/人像模型的版本按实际参与模型叠加。
+      const labelParts: string[] = [textLabel]
+      if (imageLabel) {
+        if (isStandaloneImageFile(filePath ?? '') && version.image_engine !== 'ocr')
+          labelParts.splice(0, labelParts.length, imageLabel)
+        else
+          labelParts.push(imageLabel)
+      }
+      if (audioLabel)
+        labelParts.push(audioLabel)
+      if (faceLabel)
+        labelParts.push(faceLabel)
+      const baseLabel = labelParts.join(' + ')
       list.push({
         taskFileId: version.task_file_id,
         taskName: version.task_name,
@@ -212,7 +235,7 @@ export function useComparisonRuns(datasetId: string, filePath: string | null) {
       })
     })
     return list
-  }, [versions, entityState, formatModeLabel, t])
+  }, [versions, entityState, formatModeLabel, formatImageEngineLabel, formatAudioModelLabel, formatFaceModelLabel, filePath, t])
 
   return {
     runs,

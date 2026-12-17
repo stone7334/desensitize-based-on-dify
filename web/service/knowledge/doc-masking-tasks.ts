@@ -30,6 +30,14 @@ export type DocMaskingTaskFile = {
   // 该版本脱敏时实际使用的 RaNER 模型槽位（base/large/简历 对应的 01/02/03）；
   // 历史行与非 RaNER 模式为 null，展示时回退为通用文案。
   raner_model_key?: string | null
+  // 该版本实际调用图像检测使用的引擎值（ocr / vl / ol:.. / oc:..）；未调用
+  // 图像检测与历史行为 null。
+  image_engine?: string | null
+  // 该版本实际走音频模型链路时记录的模型标识（SenseVoiceSmall）；未走音频
+  // 链路与历史行为 null。
+  audio_model?: string | null
+  // 该版本实际调用人像检测模型时记录的标识（BlazeFace）；未调用与历史行为 null。
+  face_model?: string | null
   // Masked copy written next to the original file on local disk
   output_path: string | null
   output_file_name: string | null
@@ -222,6 +230,12 @@ export type MaskingMappingOutput = {
   mode: string
   // 该版本脱敏时实际使用的 RaNER 槽位；null 表示历史数据或非 RaNER 模式。
   raner_model_key?: string | null
+  // 该版本实际调用图像检测使用的引擎值；null 表示未调用图像检测或历史数据。
+  image_engine?: string | null
+  // 该版本实际走音频模型链路时记录的模型标识；null 表示未走音频链路或历史数据。
+  audio_model?: string | null
+  // 该版本实际调用人像检测模型时记录的标识；null 表示未调用或历史数据。
+  face_model?: string | null
   output_path: string
   output_file_name: string | null
   file_size: number | null

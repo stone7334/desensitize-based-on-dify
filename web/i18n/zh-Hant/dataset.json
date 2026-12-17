@@ -175,7 +175,7 @@
   "modelComparison.metric.againstBaseline": "與基準一致",
   "modelComparison.metric.boundary": "邊界差異",
   "modelComparison.metric.conflict": "類型衝突",
-  "modelComparison.metric.consistent": "完全一致",
+  "modelComparison.metric.consistent": "完全一致（忽略分歧）",
   "modelComparison.metric.coverage": "覆蓋率",
   "modelComparison.metric.entityCount": "實體數",
   "modelComparison.metric.missing": "漏檢",

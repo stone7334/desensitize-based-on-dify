@@ -10,13 +10,51 @@
   以包部件（``part._blob``）承载图片的流程回写字节。
 """
 
+import contextvars
 import io
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from PIL import Image
 from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
+
+# 人像检测模型（MediaPipe BlazeFace short-range）实际运行时的标识值，
+# 落库到脱敏任务文件行（``face_model``），供橙色版本行显示人像模型徽标。
+FACE_MODEL_USAGE_KEY = "BlazeFace"
+
+# Per-context list of face-model names actually used by face detection calls.
+# Maskers resolve the switch independently, so a ContextVar lets the masking
+# task worker persist the face model per task-file row without changing every
+# masker signature.
+_face_model_sink: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "_face_model_sink", default=None
+)
+
+
+@contextmanager
+def collect_face_model_usage() -> Iterator[list[str]]:
+    """Collect the face model name for every face detection call in this context.
+
+    Yields a list appended with ``FACE_MODEL_USAGE_KEY`` once a face detection
+    actually runs (BlazeFace invoked on an image/page/frame). Empty when the
+    人像检测 switch is off or the masked file had no image to process.
+    """
+    sink: list[str] = []
+    token = _face_model_sink.set(sink)
+    try:
+        yield sink
+    finally:
+        _face_model_sink.reset(token)
+
+
+def _record_face_model_usage() -> None:
+    sink = _face_model_sink.get()
+    if sink is not None:
+        sink.append(FACE_MODEL_USAGE_KEY)
+
 
 _CODE_TYPE_FACE_MASK = "imgfacemask"
 _CODE_TYPE_FACE_CONFIDENCE = "imgfaceconf"
@@ -107,6 +145,7 @@ def process_pil_image_inplace(image: Image.Image, *, tiled: bool = False) -> boo
     """
     from internal.face_mask.detector import detect_face_boxes, detect_face_boxes_tiled
 
+    _record_face_model_usage()
     try:
         boxes = detect_face_boxes_tiled(image) if tiled else detect_face_boxes(image)
     except Exception:
@@ -153,6 +192,7 @@ def process_image_for_faces(blob: bytes) -> bytes | None:
         logger.warning("face mask: image bytes not decodable, skipped")
         return None
 
+    _record_face_model_usage()
     try:
         boxes = detect_face_boxes(image)
     except Exception:

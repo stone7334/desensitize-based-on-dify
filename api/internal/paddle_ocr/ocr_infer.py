@@ -40,16 +40,24 @@ Key invariants & gotchas
   that native error (observed once on a long-lived multi-queue worker),
   ``_predict_with_recovery`` discards the engine, rebuilds it on the
   runner thread (rebinding every predictor) and retries the image once.
-- **Local model storage**: ``PADDLE_PDX_CACHE_HOME`` is set to
-  ``D:/models/paddleocr_models`` before importing paddleocr so the
-  ~130MB PP-OCRv6 weights download into the project's shared local-models
-  root (same convention as RaNER's ``D:/models/raner_ner/...``) instead of
-  polluting the user's home directory. The setting must be applied at
-  module-import time, before paddlex's ``cache.py`` reads it.
+- **Local model storage**: models live under the local-models root read
+  strictly from dataset settings (``code_dictionary``
+  ``code_type='ocrpdxroot'``, 图像检测模型设置里的 PP-OCR 模型目录), with
+  PP-OCRv6 weights under ``<root>/official_models/<model_name>/``. There
+  is **no hardcoded default and no fallback** (not env, not a default
+  directory): missing/blank/unreadable rows or a non-directory path raise
+  ``OcrModelsRootError`` on every OCR entry (video frame, image, Office
+  embed, detection). The row is read on the caller thread and applied on
+  the OCR runner thread before constructing the engine. Because paddlex
+  captures ``PADDLE_PDX_CACHE_HOME`` in module constants at import time,
+  changing the root after import also updates those cached dir attributes
+  (``paddlex.utils.cache`` / ``official_models``).
 - **Lazy engine singleton**: ``PaddleOCR(...)`` downloads + initialises
   detection/orientation/recognition models on first call (network I/O,
-  ~10s cold start). The instance is cached in ``_OCR_ENGINE`` so repeated
-  calls reuse it across requests within the same process.
+  ~10s cold start). The instance is cached in ``_OCR_ENGINE`` together
+  with the root it was built from (``_OCR_ENGINE_ROOT``); repeated calls
+  for the same root reuse it, and a changed root rebuilds the engine on
+  the dedicated runner thread before the next OCR call.
 - **No token accounting**: PaddleOCR is a CV pipeline, not an LLM. The
   caller in ``ner.py::_run_image_detection`` records only ``latency`` and
   ``entity_count`` under ``detection_token_usage["image"]``; this module
@@ -86,18 +94,18 @@ import queue
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 # ---------------------------------------------------------------------------
 # Environment + import-order shims (must run before `import paddleocr`)
 # ---------------------------------------------------------------------------
-
-# Keep models under the project's local-models root, mirroring RaNER's
-# `D:/models/raner_ner/...` convention. paddlex reads PADDLE_PDX_CACHE_HOME
-# at import time and stores weights under `<cache>/official_models/`.
-_PADDLE_MODELS_ROOT = "D:/models/paddleocr_models"
-os.environ.setdefault("PADDLE_PDX_CACHE_HOME", _PADDLE_MODELS_ROOT)
-
+# Models live under the local-models root configured in dataset settings
+# (`code_dictionary` `code_type='ocrpdxroot'`, 图像检测模型设置里的
+# PP-OCR 模型目录) and are stored under `<root>/official_models/`. No
+# hardcoded default path is exported at import time: the configured root
+# is resolved strictly on each OCR entry and applied via
+# `_apply_ocr_models_root` before the engine is constructed.
 # Pre-import torch so its DLLs (libiomp5md, mkldnn, shm) are in memory
 # before paddlepaddle registers its own (incompatible) versions. Without
 # this, `import paddleocr` triggers `paddlex -> modelscope -> torch` and
@@ -198,12 +206,17 @@ class OcrPage:
 logger = logging.getLogger(__name__)
 
 _OCR_ENGINE: Any = None
+# Model root the cached engine was actually constructed from; used to
+# rebuild when the configured `ocrpdxroot` changes.
+_OCR_ENGINE_ROOT: str | None = None
 # Device string captured on the *caller* thread for the next engine build.
 # The runner thread that actually constructs the engine has no Flask app
 # context, so reading code_dictionary there fails with "Working outside of
 # application context"; the value is primed before dispatch instead.
 # ``None`` means "not primed yet" → CPU.
 _ocr_device_hint: str | None = None
+# Model root captured on the caller thread alongside the device hint.
+_ocr_models_root_hint: str | None = None
 _ENGINE_LOCK_TOKEN: str | None = None
 # OS thread ident of the thread that constructed the cached engine's native
 # predictors (always the runner thread in practice).  Recorded purely for
@@ -291,13 +304,30 @@ def _run_in_ocr_thread(fn, *args, **kwargs):
 # the audio tab's device setting).
 _OCR_DEVICE_CODE_TYPE = "ocrdevice"
 
+# code_dictionary ``code_type`` for the OCR model cache root (图像检测模型设置 tab).
+_OCR_MODELS_ROOT_CODE_TYPE = "ocrpdxroot"
+
+
+class OcrModelsRootError(RuntimeError):
+    """PP-OCR 模型目录配置缺失或不可读（严格报错，不允许回退默认路径）。"""
+
 
 def _load_ocr_device() -> str:
-    """Return the Paddle device string: ``"cpu"`` (default) or ``"gpu:0"``.
+    """Return the Paddle device string.
 
-    Accepts ``cpu`` / ``gpu`` / ``gpu:0`` / ``cuda`` / ``cuda:0``; anything
-    unrecognised falls back to CPU, which always works with both the CPU and
-    the GPU paddle builds.
+    PP-OCRv6-medium is temporarily pinned to CPU: the 图像检测模型设置 page no
+    longer exposes a CPU/GPU selector, so ``ocrdevice`` is intentionally
+    ignored until GPU support is re-enabled.
+    """
+    return "cpu"
+
+
+def _load_ocr_models_root() -> str:
+    """Strictly return the configured OCR model cache root.
+
+    Reads ``code_dictionary.ocrpdxroot`` (dataset settings → 图像检测模型设置).
+    No fallback of any kind: DB read errors, missing/blank rows and a path
+    that does not exist (or is not a directory) raise ``OcrModelsRootError``.
     """
     try:
         from sqlalchemy import select
@@ -305,46 +335,100 @@ def _load_ocr_device() -> str:
         from extensions.ext_database import db
         from models.code_dictionary import CodeDictionary
 
-        entry = db.session.scalar(select(CodeDictionary).where(CodeDictionary.code_type == _OCR_DEVICE_CODE_TYPE))
-        raw = entry.code_name.strip().lower() if entry is not None else "cpu"
-    except Exception as e:
-        logger.warning(
-            "读取 code_dictionary.ocrdevice 失败，回退 cpu：%s",
-            e,
+        entry = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == _OCR_MODELS_ROOT_CODE_TYPE)
         )
-        return "cpu"
-    return "gpu:0" if raw.startswith(("gpu", "cuda")) else "cpu"
+    except Exception as e:
+        raise OcrModelsRootError(
+            f"读取图像检测模型设置（PP-OCR 模型目录 {_OCR_MODELS_ROOT_CODE_TYPE}）失败：{e}"
+        ) from e
+    raw = entry.code_name.strip() if entry is not None and entry.code_name else ""
+    if not raw:
+        raise OcrModelsRootError(
+            f"图像检测模型设置中未配置 PP-OCR 模型目录（{_OCR_MODELS_ROOT_CODE_TYPE}）"
+        )
+    if not os.path.isdir(raw):
+        raise OcrModelsRootError(f"图像检测模型设置中的 PP-OCR 模型目录不存在或不是目录：{raw}")
+    return raw
 
 
-def _prime_ocr_device() -> None:
-    """Capture ``ocrdevice`` on the caller thread before dispatching to the runner.
+def _apply_ocr_models_root(root: str) -> None:
+    """Point paddlex at ``root`` before constructing the OCR engine.
+
+    paddlex evaluates ``PADDLE_PDX_CACHE_HOME`` once at import time
+    (``paddlex.utils.cache.CACHE_DIR``) and derives
+    ``_ModelManager._save_dir`` from it, so exporting the env var alone is
+    not enough when the root is configured after import. Patch the cached
+    dir attributes as well; failures are logged and ignored because the
+    default layout still works when paddlex internals change.
+    """
+    normalized = root.strip()
+    if not normalized:
+        return
+    os.environ["PADDLE_PDX_CACHE_HOME"] = normalized
+    locks_dir = os.path.join(normalized, "locks")
+    try:
+        from paddlex.utils import cache as paddlex_cache
+
+        paddlex_cache.CACHE_DIR = normalized
+        paddlex_cache.FUNC_CACHE_DIR = os.path.join(normalized, "func_ret")
+        paddlex_cache.FILE_LOCK_DIR = locks_dir
+        paddlex_cache.TEMP_DIR = os.path.join(normalized, "temp")
+    except Exception as e:
+        logger.warning("更新 paddlex 缓存目录失败：%s", e)
+    try:
+        from paddlex.inference.utils import official_models as paddlex_official_models
+
+        paddlex_official_models.CACHE_DIR = normalized
+        paddlex_official_models.FILE_LOCK_DIR = locks_dir
+        paddlex_official_models._ModelManager._save_dir = Path(normalized) / "official_models"
+    except Exception as e:
+        logger.warning("更新 paddlex 官方模型目录失败：%s", e)
+
+
+def _prime_ocr_settings(models_root: str | None = None) -> str:
+    """Resolve ``ocrpdxroot`` strictly on the caller thread before dispatch.
 
     ``db.session`` requires a Flask app context, which only the caller (task /
-    request thread) has — the OCR runner thread does not. Reads the row only
-    while no engine exists, so the per-image cost is a single query per
-    process (and none after a crash-triggered rebuild, which reuses the hint).
+    request thread) has — the OCR runner thread does not. The configured root
+    is read on every OCR call unless the caller already resolved it for a
+    batch (video frames resolve once and pass it through); missing/unreadable
+    configuration raises ``OcrModelsRootError`` instead of falling back.
     """
-    global _ocr_device_hint
-    if _OCR_ENGINE is None:
-        _ocr_device_hint = _load_ocr_device()
+    global _ocr_device_hint, _ocr_models_root_hint
+    root = models_root if models_root is not None else _load_ocr_models_root()
+    _ocr_device_hint = _load_ocr_device()
+    _ocr_models_root_hint = root
+    return root
 
 
-def _get_engine() -> Any:
-    """Lazy-load the PaddleOCR engine on first call.
+def _get_engine(models_root: str | None = None) -> Any:
+    """Lazy-load the PaddleOCR engine (rebuilds when the model root changes).
 
     Constructs a single ``PaddleOCR(...)`` instance and caches it on the
-    module. The instance is process-wide and not thread-safe per se, but
-    Flask's gevent workers serialise Python bytecode with the GIL, and
-    PaddleOCR's internal predictor is re-entrant across calls — concurrent
-    requests will simply queue on the same underlying inference call.
+    module together with the root it was built from. The instance is
+    process-wide and not thread-safe per se, but Flask's gevent workers
+    serialise Python bytecode with the GIL, and PaddleOCR's internal
+    predictor is re-entrant across calls — concurrent requests will simply
+    queue on the same underlying inference call.
 
-    Raises ``ValueError`` with a user-facing message if paddleocr could not
-    be imported or the engine cannot be constructed, so the controller
-    layer can convert it into a 400 BadRequest.
+    Raises ``OcrModelsRootError`` when no model root was resolved, and
+    ``ValueError`` with a user-facing message if paddleocr could not be
+    imported or the engine cannot be constructed, so the controller layer
+    can convert it into a 400 BadRequest.
     """
-    global _OCR_ENGINE, _engine_build_ident
+    global _OCR_ENGINE, _OCR_ENGINE_ROOT, _engine_build_ident
+    if models_root is None:
+        models_root = _ocr_models_root_hint or _load_ocr_models_root()
     if _OCR_ENGINE is not None:
-        return _OCR_ENGINE
+        if models_root == _OCR_ENGINE_ROOT:
+            return _OCR_ENGINE
+        logger.info(
+            "PP-OCR model root changed (%s -> %s); rebuilding engine",
+            _OCR_ENGINE_ROOT,
+            models_root,
+        )
+        _dispose_engine()
 
     if not _PADDLEOCR_AVAILABLE:
         raise ValueError(
@@ -367,6 +451,7 @@ def _get_engine() -> Any:
         )
 
     device = _ocr_device_hint or "cpu"
+    _apply_ocr_models_root(models_root)
     try:
         _OCR_ENGINE = _PaddleOCR(
             ocr_version=_OCR_VERSION,
@@ -389,18 +474,20 @@ def _get_engine() -> Any:
             return_word_box=True,
         )
     except Exception as e:
-        raise ValueError(f"PaddleOCR 初始化失败（模型路径：{_PADDLE_MODELS_ROOT}）。{e}")
+        raise ValueError(f"PaddleOCR 初始化失败（模型路径：{models_root}）。{e}")
 
     # Printed once per engine build (i.e. on the first OCR call after the
     # service starts or after a crash-triggered rebuild — not at process
     # startup, since the engine is lazy).
     logger.info(
-        "PP-OCR engine ready: ocr_version=%s lang=%s device=%s",
+        "PP-OCR engine ready: ocr_version=%s lang=%s device=%s models_root=%s",
         _OCR_VERSION,
         _OCR_LANG,
         device,
+        models_root,
     )
 
+    _OCR_ENGINE_ROOT = models_root
     _engine_build_ident = build_ident
     return _OCR_ENGINE
 
@@ -414,8 +501,9 @@ def _dispose_engine() -> None:
     old engine's last reference is released here as well, so its native
     teardown also runs on the runner thread that created it.
     """
-    global _OCR_ENGINE, _engine_build_ident
+    global _OCR_ENGINE, _OCR_ENGINE_ROOT, _engine_build_ident
     _OCR_ENGINE = None
+    _OCR_ENGINE_ROOT = None
     _engine_build_ident = None
 
 
@@ -436,23 +524,32 @@ class UnsupportedImageFormatError(ValueError):
     """
 
 
-def _recognise(img_bytes: bytes) -> OcrPage:
+def _recognise(img_bytes: bytes, models_root: str | None = None) -> OcrPage:
     """Run PP-OCRv6 on one image (executed on the dedicated runner thread).
+
+    ``models_root`` is the strict ``ocrpdxroot`` path resolved on the caller
+    thread; batch callers (video frames) resolve it once via
+    ``_load_ocr_models_root`` and pass it on every frame. When omitted it is
+    read strictly from ``code_dictionary.ocrpdxroot`` here (no fallback).
 
     Paddle's predictor is thread-affine (see ``_run_in_ocr_thread``), so the
     actual call must run on the thread that owns the engine singleton.
     """
-    _prime_ocr_device()
-    return _run_in_ocr_thread(_recognise_impl, img_bytes)
+    root = _prime_ocr_settings(models_root)
+    return _run_in_ocr_thread(_recognise_impl, img_bytes, root)
 
 
-def _recognise_impl(img_bytes: bytes) -> OcrPage:
+def _recognise_impl(img_bytes: bytes, models_root: str) -> OcrPage:
     """Run PP-OCRv6 on one image and return per-row text + polygon.
 
     The image is decoded from ``img_bytes``; we let paddleocr read it
     directly from a temporary on-disk path because ``PaddleOCR.predict``
     accepts a path (not raw bytes). Using ``tempfile.NamedTemporaryFile``
     keeps the file scoped to this call.
+
+    ``models_root`` is the strict configured OCR model root handed to the
+    engine (the engine is rebuilt if the cached one was built from another
+    root).
 
     Rows below ``_MIN_REC_SCORE`` are dropped — they tend to be background
     noise (seals, watermarks) that adds noise to the concatenated text and
@@ -487,7 +584,7 @@ def _recognise_impl(img_bytes: bytes) -> OcrPage:
         tmp_path = tmp.name
 
     try:
-        results = _predict_with_recovery(tmp_path)
+        results = _predict_with_recovery(tmp_path, models_root)
     finally:
         try:
             os.unlink(tmp_path)
@@ -503,7 +600,7 @@ def _recognise_impl(img_bytes: bytes) -> OcrPage:
     return _parse_paddleocr_result(first, true_width, true_height)
 
 
-def _predict_with_recovery(tmp_path: str) -> Any:
+def _predict_with_recovery(tmp_path: str, models_root: str) -> Any:
     """Run ``engine.predict`` once, rebuilding the engine on native crashes.
 
     Paddle's C++ layer raises a bare ``RuntimeError: Unknown exception``
@@ -517,7 +614,7 @@ def _predict_with_recovery(tmp_path: str) -> Any:
     is then retried exactly once.  Other RuntimeErrors propagate unchanged.
     """
     try:
-        return _get_engine().predict(tmp_path)
+        return _get_engine(models_root).predict(tmp_path)
     except RuntimeError as e:
         if "unknown exception" not in str(e).lower():
             raise
@@ -530,7 +627,7 @@ def _predict_with_recovery(tmp_path: str) -> Any:
             _engine_build_ident,
         )
         _dispose_engine()
-        return _get_engine().predict(tmp_path)
+        return _get_engine(models_root).predict(tmp_path)
 
 
 def _decode_image_dimensions(img_bytes: bytes) -> tuple[int, int]:
@@ -1012,10 +1109,13 @@ def detect_image_sensitive_entities_via_ocr(
         it.
 
     Raises:
+        ``OcrModelsRootError`` when the configured ``ocrpdxroot`` is missing,
+        unreadable or not a directory (propagated; no default fallback).
         ``ValueError`` if paddleocr is not installed, the engine cannot
         initialise, or the image cannot be decoded. The controller in
-        ``ner.py::_run_image_detection`` catches this and logs it without
-        aborting the segment's text detection.
+        ``ner.py::_run_image_detection`` logs ordinary ``ValueError`` without
+        aborting the segment's text detection, but re-raises
+        ``OcrModelsRootError`` so missing OCR config fails loudly.
     """
     started = time.perf_counter()
 
@@ -1202,12 +1302,8 @@ def is_ocr_available() -> bool:
 
 
 def get_model_root() -> str:
-    """Return the local model storage path used by this module.
-
-    Exposed so ``ner.py`` can surface it in error messages and so the
-    settings UI can show where the OCR models live.
-    """
-    return _PADDLE_MODELS_ROOT
+    """Return the strictly configured OCR model root (no fallback)."""
+    return _load_ocr_models_root()
 
 
 def warm_up() -> None:
@@ -1218,8 +1314,8 @@ def warm_up() -> None:
     detection request. Errors are caught and logged so a warm-up failure
     does not break the request that triggered it.
     """
-    _prime_ocr_device()
     try:
-        _run_in_ocr_thread(_get_engine)
+        root = _prime_ocr_settings()
+        _run_in_ocr_thread(_get_engine, root)
     except Exception:
         logger.exception("PaddleOCR warm-up failed")

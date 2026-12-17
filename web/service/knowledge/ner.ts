@@ -154,6 +154,16 @@ export function fetchCodeDictionary(codeType = 'ranermodel'): Promise<FetchCodeD
   return get<FetchCodeDictionaryResponse>(`/inner/raner/code-dictionary?code_type=${codeType}`)
 }
 
+export type FaceModelConfigResponse = {
+  model_dir: string
+  model_path: string
+  exists: boolean
+}
+
+export function fetchFaceModelConfig(): Promise<FaceModelConfigResponse> {
+  return get<FaceModelConfigResponse>('/inner/raner/face-model')
+}
+
 export type SavePIIDetectionModeRequest = {
   code_type: string
   code_name: string
@@ -1007,7 +1017,7 @@ export async function fetchCurrentImageDetectEngine(): Promise<string> {
     const res = await fetchCodeDictionary('imgdetectengine')
     const first = res.entries?.[0]
     if (first)
-      return first.code_name === 'ocr' ? 'ocr' : 'vl'
+      return (first.code_name || '').trim() || 'vl'
     return 'vl' // default to Qwen2-VL
   }
   catch {

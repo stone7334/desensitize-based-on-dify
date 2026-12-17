@@ -78,7 +78,6 @@ from internal.masking_common import (
     build_mask_text,
     load_text_mask_chars,
 )
-from internal.qwen_vl.qwen_vl_infer import detect_image_sensitive_entities
 from internal.raner_local.raner_infer import get_all_sensitive_info
 from libs.datetime_utils import beijing_now
 
@@ -321,17 +320,12 @@ def _get_image_engine() -> str | None:
 def _detect_image_entities(img_bytes: bytes, image_url: str, engine: str, mode: str, tenant_id: str) -> Any:
     """Run the same engine selection as the detection pipeline.
 
-    ``"ocr"`` (PP-OCR + text-mode pipeline) when configured and available,
-    otherwise Qwen2-VL end-to-end.
+    Delegates to :func:`internal.image_detect.detect_image_entities` so xlsx
+    masking supports the same engines (``ocr`` / ``vl`` / ``ol:`` / ``oc:``).
     """
-    from internal.paddle_ocr.ocr_infer import (
-        detect_image_sensitive_entities_via_ocr,
-        is_ocr_available,
-    )
+    from internal.image_detect import detect_image_entities
 
-    if engine == "ocr" and is_ocr_available():
-        return detect_image_sensitive_entities_via_ocr(img_bytes, image_url, mode=mode, tenant_id=tenant_id)
-    return detect_image_sensitive_entities(img_bytes, image_url)
+    return detect_image_entities(img_bytes, image_url, engine, mode, tenant_id)
 
 
 def _process_xlsx_image(

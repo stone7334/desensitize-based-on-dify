@@ -89,7 +89,11 @@ const MetadataDocument: FC<Props> = ({
     currentMode,
     MODE_LABELS[currentMode] || openAICompatibleModeModel(currentMode) || ollamaModeModel(currentMode) || MODE_LABELS['1'] || '',
   )
-  const imageEngineLabel = IMAGE_ENGINE_LABELS[imageEngine] || IMAGE_ENGINE_LABELS.vl
+  const imageEngineLabel = IMAGE_ENGINE_LABELS[imageEngine]
+    || formatModeLabel(
+      imageEngine,
+      openAICompatibleModeModel(imageEngine) || ollamaModeModel(imageEngine) || imageEngine,
+    )
 
   const handleStartDetection = React.useCallback(() => {
     runDetection(datasetId, documentId)

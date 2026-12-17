@@ -214,15 +214,15 @@ def get_gate_status(*, force_refresh: bool = False) -> dict[str, bool]:
     audio_model = False
     try:
         from internal.audio_mask.masker import (
-            SENSEVOICE_MODEL_PATH,
-            VAD_MODEL_PATH,
+            get_sensevoice_model_path,
+            get_vad_model_path,
             load_audio_detect_enabled,
         )
 
         audio_model = (
             load_audio_detect_enabled()
-            and Path(SENSEVOICE_MODEL_PATH).exists()
-            and Path(VAD_MODEL_PATH).exists()
+            and Path(get_sensevoice_model_path()).exists()
+            and Path(get_vad_model_path()).exists()
         )
     except Exception:
         logger.warning("gate probe: failed to evaluate audio detection readiness", exc_info=True)

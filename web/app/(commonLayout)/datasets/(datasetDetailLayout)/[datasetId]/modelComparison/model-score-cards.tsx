@@ -3,9 +3,11 @@
 import type { FC } from 'react'
 import type { ModelScore } from './types'
 import { cn } from '@langgenius/dify-ui/cn'
+import { Popover, PopoverContent, PopoverTrigger } from '@langgenius/dify-ui/popover'
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatTime } from '@/utils/time'
+import { modelBadgeLabel, modelBadgeTone } from './comparison'
 
 type Props = {
   scores: ModelScore[]
@@ -39,6 +41,35 @@ const RowMetric: FC<{ label: string, value: string, tone?: string }> = ({ label,
     <span className="system-xs-regular text-text-tertiary">{label}</span>
     <span className={cn('system-xs-medium tabular-nums', tone)}>{value}</span>
   </div>
+)
+
+/**
+ * 「覆盖率」标签 + 黄色问号。
+ *
+ * 问号本身只负责打开定义说明，按项目约定用 Popover（悬停或点击都能开），
+ * 而不是 Tooltip，触屏和键盘用户也能读到解释。
+ */
+const CoverageLabel: FC<{ text: string, tip: string }> = ({ text, tip }) => (
+  <span className="flex items-center gap-1">
+    <span className="system-xs-regular text-text-tertiary">{text}</span>
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={300}
+        closeDelay={200}
+        aria-label={tip}
+        className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center border-0 bg-transparent p-0 focus-visible:ring-1 focus-visible:ring-components-input-border-hover focus-visible:outline-hidden"
+      >
+        <span aria-hidden className="i-ri-question-line size-3.5 text-util-colors-warning-warning-600 hover:text-util-colors-warning-warning-700" />
+      </PopoverTrigger>
+      <PopoverContent
+        placement="top"
+        popupClassName="max-w-[280px] rounded-md px-3 py-2 system-xs-regular text-text-tertiary"
+      >
+        {tip}
+      </PopoverContent>
+    </Popover>
+  </span>
 )
 
 /**
@@ -110,18 +141,26 @@ function ModelComparisonScoreCards({ scores, baselineRunKey, onSelectBaseline }:
       {view === 'cards'
         ? (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {scores.map((score) => {
+              {scores.map((score, index) => {
                 const isBaseline = score.runKey === baselineRunKey
                 return (
                   <div
                     key={score.runKey}
                     className={cn(
-                      'flex flex-col gap-2 rounded-xl border bg-components-panel-bg p-4 shadow-xs',
-                      isBaseline ? 'border-components-main-nav-nav-button-border' : 'border-divider-intense',
+                      'flex flex-col gap-2 rounded-xl border border-divider-intense p-4 shadow-xs',
+                      // 基准卡只换底色，边框保持与其它卡一致，避免框体跳动。
+                      isBaseline ? 'bg-components-input-bg-normal' : 'bg-components-panel-bg',
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 system-sm-semibold text-text-primary">
+                      <div className="flex min-w-0 items-start gap-1.5 system-sm-semibold text-text-primary">
+                        <span className={cn(
+                          'flex size-5 shrink-0 items-center justify-center rounded-full system-2xs-medium',
+                          modelBadgeTone(index),
+                        )}
+                        >
+                          {modelBadgeLabel(index)}
+                        </span>
                         {/* 名称完整显示，不在卡片标题里省略。 */}
                         <span className="break-all">{score.runLabel}</span>
                       </div>
@@ -144,9 +183,10 @@ function ModelComparisonScoreCards({ scores, baselineRunKey, onSelectBaseline }:
 
                     <div className="flex items-end justify-between gap-2">
                       <div className="flex flex-col gap-0.5">
-                        <span className="system-xs-regular text-text-tertiary">
-                          {t('modelComparison.metric.coverage')}
-                        </span>
+                        <CoverageLabel
+                          text={t('modelComparison.metric.coverage')}
+                          tip={t('modelComparison.metric.coverageTip')}
+                        />
                         <span className="system-xl-semibold text-text-primary tabular-nums">
                           {formatPercent(score.coverage)}
                         </span>
@@ -212,7 +252,7 @@ function ModelComparisonScoreCards({ scores, baselineRunKey, onSelectBaseline }:
           )
         : (
             <div className="flex flex-col gap-2">
-              {scores.map((score) => {
+              {scores.map((score, index) => {
                 const isBaseline = score.runKey === baselineRunKey
                 return (
                   <div
@@ -223,7 +263,14 @@ function ModelComparisonScoreCards({ scores, baselineRunKey, onSelectBaseline }:
                     )}
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <div className="min-w-0 system-sm-semibold text-text-primary">
+                      <div className="flex min-w-0 items-start gap-1.5 system-sm-semibold text-text-primary">
+                        <span className={cn(
+                          'flex size-5 shrink-0 items-center justify-center rounded-full system-2xs-medium',
+                          modelBadgeTone(index),
+                        )}
+                        >
+                          {modelBadgeLabel(index)}
+                        </span>
                         <span className="break-all">{score.runLabel}</span>
                       </div>
                       {isBaseline
@@ -256,9 +303,10 @@ function ModelComparisonScoreCards({ scores, baselineRunKey, onSelectBaseline }:
 
                     <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="system-xs-regular text-text-tertiary">
-                          {t('modelComparison.metric.coverage')}
-                        </span>
+                        <CoverageLabel
+                          text={t('modelComparison.metric.coverage')}
+                          tip={t('modelComparison.metric.coverageTip')}
+                        />
                         <span className="h-1.5 w-16 overflow-hidden rounded-full bg-components-progress-bar-bg">
                           <span
                             className="block h-full rounded-full bg-util-colors-blue-light-blue-light-400"

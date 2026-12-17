@@ -195,6 +195,18 @@ class DocMaskingTaskFile(TypeBase):
     # 可以重跑且重跑前可能切换过槽位，所以按"文件"记录，橙色版本行才能显示
     # 每个版本真实的模型，而不是任务当前值。
     raner_model_key: Mapped[str | None] = mapped_column(sa.String(8), nullable=True, default=None)
+    # 该文件脱敏时实际调用图像检测所使用的引擎值（"ocr" / "vl" / "ol:<provider>:<model>"
+    # / "oc:<provider>:<model>"）。图像检测引擎是全局设置，管理员切换后历史版本
+    # 不能漂移，因此按文件记录当时真实生效的引擎；未调用图像检测（txt/csv/audio
+    # 等）与历史行为 NULL。
+    image_engine: Mapped[str | None] = mapped_column(sa.String(256), nullable=True, default=None)
+    # 该文件脱敏时实际使用的音频模型标识（当前仅 "SenseVoiceSmall"：本地
+    # FunASR 转写 + fsmn-vad 链路，音频文件与带音轨视频会写入）；未走音频
+    # 链路（txt/图片，或无音轨视频）与历史行为 NULL。
+    audio_model: Mapped[str | None] = mapped_column(sa.String(128), nullable=True, default=None)
+    # 该文件脱敏时实际调用人像检测模型（MediaPipe BlazeFace）时记录的标识；
+    # 开关关闭、无图片可处理与历史行为 NULL。
+    face_model: Mapped[str | None] = mapped_column(sa.String(128), nullable=True, default=None)
     # Masked copy written next to the original file
     # (``<原名>_脱敏_<yyyyMMdd_HHmmss>.docx``).
     output_path: Mapped[str | None] = mapped_column(LongText, nullable=True, default=None)

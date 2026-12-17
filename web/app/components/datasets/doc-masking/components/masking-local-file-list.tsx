@@ -22,7 +22,7 @@ import { Fragment, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
 import { FileAppearanceTypeEnum } from '@/app/components/base/file-uploader/types'
-import { useDetectionModeLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
+import { isStandaloneImageFile, useAudioModelLabel, useDetectionModeLabel, useFaceModelLabel, useImageEngineLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
 import { deleteDocMaskingTaskFile, getMaskingMappings } from '@/service/knowledge/doc-masking-tasks'
 import { ollamaModeModel, openAICompatibleModeModel } from '@/service/knowledge/ner'
 import { formatTime } from '@/utils/time'
@@ -121,6 +121,9 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   const { t } = useTranslation()
   const { t: tDataset } = useTranslation('dataset')
   const formatModeLabel = useDetectionModeLabel()
+  const formatImageEngineLabel = useImageEngineLabel()
+  const formatAudioModelLabel = useAudioModelLabel()
+  const formatFaceModelLabel = useFaceModelLabel()
   const pageSize = pagination.limit ?? 50
   const totalPages = Math.max(Math.ceil(pagination.total / pageSize), 1)
 
@@ -521,10 +524,20 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                               : undefined)
                             const isLatest = vIndex === versions.length - 1
                             const entityTotal = version.text_entities_count + version.image_entities_count
+                            const textModelLabel = modeLabel(version.mode, version.raner_model_key)
+                            const imageModelLabel = formatImageEngineLabel(version.image_engine)
+                            const audioModelLabel = formatAudioModelLabel(version.audio_model)
+                            const faceModelLabel = formatFaceModelLabel(version.face_model)
+                            // 独立图片在 VL 类（非 OCR）图像引擎下只跑了视觉模型，文本检测
+                            // 模型未参与，隐藏蓝色文本徽标只显示紫色图像模型徽标；OCR 引擎
+                            // 两者都参与，均显示；历史版本无 image_engine 时回退原文本徽标。
+                            const hideTextModelLabel = isStandaloneImageFile(version.output_file_name ?? file.name)
+                              && !!imageModelLabel
+                              && version.image_engine !== 'ocr'
                             return (
                               <div
                                 key={version.task_file_id}
-                                className="flex h-8 items-center gap-2 pr-3 pl-4"
+                                className="flex min-h-8 items-center gap-2 py-1 pr-3 pl-4"
                               >
                                 <FileTypeIcon
                                   type={EXT_TO_FILE_TYPE[outExt] ?? FileAppearanceTypeEnum.document}
@@ -538,17 +551,44 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                                   {version.output_file_name
                                     ?? version.output_path.split(/[\\/]/).pop()}
                                 </span>
-                                {/* Fixed-width slots keep the model badge's left edge
-                                    aligned across rows regardless of mode label length,
-                                    entity-count digits, or trailing elements. The slot is
-                                    wide enough for the "provider · model" label. */}
-                                <span className="w-[260px] shrink-0 overflow-hidden">
-                                  <span
-                                    className="inline-flex h-[18px] max-w-full items-center rounded bg-[#eff4ff] px-1.5 system-xs-medium whitespace-nowrap text-[#1d4ed8]"
-                                    title={modeLabel(version.mode, version.raner_model_key)}
-                                  >
-                                    {modeLabel(version.mode, version.raner_model_key)}
-                                  </span>
+                                {/* Fixed-width slots keep the model badges' left edge
+                                    aligned across rows regardless of label lengths,
+                                    entity-count digits, or trailing elements. Text and
+                                    image / audio model badges stack vertically (one model per
+                                    line) so each label gets the slot's full width. */}
+                                <span className="flex w-[300px] shrink-0 flex-col items-start gap-0.5 overflow-hidden">
+                                  {!hideTextModelLabel && (
+                                    <span
+                                      className="inline-flex h-[18px] max-w-full min-w-0 items-center rounded bg-[#eff4ff] px-1.5 system-xs-medium text-[#1d4ed8]"
+                                      title={textModelLabel}
+                                    >
+                                      <span className="truncate">{textModelLabel}</span>
+                                    </span>
+                                  )}
+                                  {imageModelLabel && (
+                                    <span
+                                      className="inline-flex h-[18px] max-w-full min-w-0 items-center rounded bg-[#f5f3ff] px-1.5 system-xs-medium text-[#6d28d9]"
+                                      title={imageModelLabel}
+                                    >
+                                      <span className="truncate">{imageModelLabel}</span>
+                                    </span>
+                                  )}
+                                  {audioModelLabel && (
+                                    <span
+                                      className="inline-flex h-[18px] max-w-full min-w-0 items-center rounded bg-[#ecfeff] px-1.5 system-xs-medium text-[#0e7490]"
+                                      title={audioModelLabel}
+                                    >
+                                      <span className="truncate">{audioModelLabel}</span>
+                                    </span>
+                                  )}
+                                  {faceModelLabel && (
+                                    <span
+                                      className="inline-flex h-[18px] max-w-full min-w-0 items-center rounded bg-[#fdf2f8] px-1.5 system-xs-medium text-[#be185d]"
+                                      title={faceModelLabel}
+                                    >
+                                      <span className="truncate">{faceModelLabel}</span>
+                                    </span>
+                                  )}
                                 </span>
                                 <span className="flex w-20 shrink-0 justify-end">
                                   <span className="inline-flex h-[18px] items-center rounded bg-black/5 px-1.5 system-xs-medium text-text-tertiary">
