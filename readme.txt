@@ -40,7 +40,8 @@ http://localhost:3001
 
 
 ********************************   二、启动密码   *****************************************************
-dify管理员用户密码：jibing@cloudstorm.com.cn,jibing,1234qwer
+dify管理员用户密码：jibing@cloudstorm.com.cn,jibing,
+all password：1234qwer
 wsl ubuntu password：1111
 
 

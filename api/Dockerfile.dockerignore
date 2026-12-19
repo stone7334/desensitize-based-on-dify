@@ -15,10 +15,6 @@ api/*.env.*
 api/.idea
 api/.mypy_cache
 api/.ruff_cache
-api/storage/generate_files/*
-api/storage/privkeys/*
-api/storage/tools/*
-api/storage/upload_files/*
 api/logs
 api/*.log*
 **/__pycache__

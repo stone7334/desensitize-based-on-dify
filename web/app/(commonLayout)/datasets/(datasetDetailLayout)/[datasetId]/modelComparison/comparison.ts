@@ -412,7 +412,9 @@ function computeScores(
       runKey: run.taskFileId,
       runLabel: runLabels[run.taskFileId] ?? run.modelLabel,
       maskedAt: run.maskedAt,
-      entityCount: run.textEntities.length,
+      // 与文件列表「实体 N」口径一致：文本实体 + 图像实体（视频画面 OCR 等
+      // 归在 imageEntityCount，不参与文本聚类，但计入本次检测的实体总数）。
+      entityCount: run.textEntities.length + run.imageEntityCount,
       coverage: clusters.length > 0 ? present.size / clusters.length : 0,
       consistentCount,
       missingCount,

@@ -15,7 +15,7 @@
 !sdks/nodejs-client/package.json
 
 .git
-node_modules
+**/node_modules
 .pnpm-store
 web/.env
 web/.env.*
