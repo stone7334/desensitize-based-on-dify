@@ -40,7 +40,7 @@ http://localhost:3001
 
 
 ********************************   二、启动密码   *****************************************************
-dify管理员用户密码：jibing@cloudstorm.com.cn,jibing,
+dify管理员用户密码：admin，test1,
 all password：1234qwer
 wsl ubuntu password：1111
 
@@ -99,11 +99,17 @@ Remove-Item -Recurse -Force node_modules\.cache
 IP地址：(?<![0-9.])(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?![0-9.])
 银行卡号：(?<![0-9])\d{16,19}(?![0-9])
 
-------------------open web ui-----------------
-用户：stone，邮箱:26820786@qq.com, passw:aaaa1111
+
 
 ------------------git 项目备份命令-----------------
 git clone --mirror "D:\DEV\dify114\dify" "D:\DEV_HIS\dify114_bak\20261030"
 
 ------------------git 追加文件到上一次的提交中-----------------
 git commit --amend --no-edit
+
+
+------------------ 提交到 github -----------------
+$env:HTTP_PROXY="http://127.0.0.1:10809"
+ $env:HTTPS_PROXY="http://127.0.0.1:10809"
+ git push -u myrepo HEAD
+执行完毕后删除readme.txt

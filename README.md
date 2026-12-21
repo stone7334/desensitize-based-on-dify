@@ -1,222 +1,148 @@
-![cover-v5-optimized](./images/GitHub_README_if.png)
-
-<p align="center">
-  <a href="https://cloud.dify.ai">Dify Cloud</a> ·
-  <a href="https://docs.dify.ai/getting-started/install-self-hosted">Self-hosting</a> ·
-  <a href="https://docs.dify.ai">Documentation</a> ·
-  <a href="https://dify.ai/pricing">Dify edition overview</a>
-</p>
-
-<p align="center">
-    <a href="https://dify.ai" target="_blank">
-        <img alt="Static Badge" src="https://img.shields.io/badge/Product-F04438"></a>
-    <a href="https://dify.ai/pricing" target="_blank">
-        <img alt="Static Badge" src="https://img.shields.io/badge/free-pricing?logo=free&color=%20%23155EEF&label=pricing&labelColor=%20%23528bff"></a>
-    <a href="https://discord.gg/FngNHpbcY7" target="_blank">
-        <img src="https://img.shields.io/discord/1082486657678311454?logo=discord&labelColor=%20%235462eb&logoColor=%20%23f5f5f5&color=%20%235462eb"
-            alt="chat on Discord"></a>
-    <a href="https://reddit.com/r/difyai" target="_blank">  
-        <img src="https://img.shields.io/reddit/subreddit-subscribers/difyai?style=plastic&logo=reddit&label=r%2Fdifyai&labelColor=white"
-            alt="join Reddit"></a>
-    <a href="https://twitter.com/intent/follow?screen_name=dify_ai" target="_blank">
-        <img src="https://img.shields.io/twitter/follow/dify_ai?logo=X&color=%20%23f5f5f5"
-            alt="follow on X(Twitter)"></a>
-    <a href="https://www.linkedin.com/company/langgenius/" target="_blank">
-        <img src="https://custom-icon-badges.demolab.com/badge/LinkedIn-0A66C2?logo=linkedin-white&logoColor=fff"
-            alt="follow on LinkedIn"></a>
-    <a href="https://hub.docker.com/u/langgenius" target="_blank">
-        <img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/langgenius/dify-web?labelColor=%20%23FDB062&color=%20%23f79009"></a>
-    <a href="https://github.com/langgenius/dify/graphs/commit-activity" target="_blank">
-        <img alt="Commits last month" src="https://img.shields.io/github/commit-activity/m/langgenius/dify?labelColor=%20%2332b583&color=%20%2312b76a"></a>
-    <a href="https://github.com/langgenius/dify/" target="_blank">
-        <img alt="Issues closed" src="https://img.shields.io/github/issues-search?query=repo%3Alanggenius%2Fdify%20is%3Aclosed&label=issues%20closed&labelColor=%20%237d89b0&color=%20%235d6b98"></a>
-    <a href="https://github.com/langgenius/dify/discussions/" target="_blank">
-        <img alt="Discussion posts" src="https://img.shields.io/github/discussions/langgenius/dify?labelColor=%20%239b8afb&color=%20%237a5af8"></a>
-    <a href="https://insights.linuxfoundation.org/project/langgenius-dify" target="_blank">
-        <img alt="LFX Health Score" src="https://insights.linuxfoundation.org/api/badge/health-score?project=langgenius-dify"></a>
-    <a href="https://insights.linuxfoundation.org/project/langgenius-dify" target="_blank">
-        <img alt="LFX Contributors" src="https://insights.linuxfoundation.org/api/badge/contributors?project=langgenius-dify"></a>
-    <a href="https://insights.linuxfoundation.org/project/langgenius-dify" target="_blank">
-        <img alt="LFX Active Contributors" src="https://insights.linuxfoundation.org/api/badge/active-contributors?project=langgenius-dify"></a>
-</p>
-
-<p align="center">
-  <a href="./README.md"><img alt="README in English" src="https://img.shields.io/badge/English-d9d9d9"></a>
-  <a href="./docs/zh-TW/README.md"><img alt="繁體中文文件" src="https://img.shields.io/badge/繁體中文-d9d9d9"></a>
-  <a href="./docs/zh-CN/README.md"><img alt="简体中文文件" src="https://img.shields.io/badge/简体中文-d9d9d9"></a>
-  <a href="./docs/ja-JP/README.md"><img alt="日本語のREADME" src="https://img.shields.io/badge/日本語-d9d9d9"></a>
-  <a href="./docs/es-ES/README.md"><img alt="README en Español" src="https://img.shields.io/badge/Español-d9d9d9"></a>
-  <a href="./docs/fr-FR/README.md"><img alt="README en Français" src="https://img.shields.io/badge/Français-d9d9d9"></a>
-  <a href="./docs/tlh/README.md"><img alt="README tlhIngan Hol" src="https://img.shields.io/badge/Klingon-d9d9d9"></a>
-  <a href="./docs/ko-KR/README.md"><img alt="README in Korean" src="https://img.shields.io/badge/한국어-d9d9d9"></a>
-  <a href="./docs/ar-SA/README.md"><img alt="README بالعربية" src="https://img.shields.io/badge/العربية-d9d9d9"></a>
-  <a href="./docs/tr-TR/README.md"><img alt="Türkçe README" src="https://img.shields.io/badge/Türkçe-d9d9d9"></a>
-  <a href="./docs/vi-VN/README.md"><img alt="README Tiếng Việt" src="https://img.shields.io/badge/Ti%E1%BA%BFng%20Vi%E1%BB%87t-d9d9d9"></a>
-  <a href="./docs/de-DE/README.md"><img alt="README in Deutsch" src="https://img.shields.io/badge/German-d9d9d9"></a>
-  <a href="./docs/it-IT/README.md"><img alt="README in Italiano" src="https://img.shields.io/badge/Italiano-d9d9d9"></a>
-  <a href="./docs/pt-BR/README.md"><img alt="README em Português do Brasil" src="https://img.shields.io/badge/Portugu%C3%AAs%20do%20Brasil-d9d9d9"></a>
-  <a href="./docs/sl-SI/README.md"><img alt="README Slovenščina" src="https://img.shields.io/badge/Sloven%C5%A1%C4%8Dina-d9d9d9"></a>
-  <a href="./docs/bn-BD/README.md"><img alt="README in বাংলা" src="https://img.shields.io/badge/বাংলা-d9d9d9"></a>
-  <a href="./docs/hi-IN/README.md"><img alt="README in हिन्दी" src="https://img.shields.io/badge/Hindi-d9d9d9"></a>
-</p>
+## 一、感谢Dify
+**1. 本项目基于Dify完成:**
+首先声明本项目所有前后端功能都是基于Dify项目完成的，所有Dify的声明我都保留，包括LOGO。
+我使用了Dify的基础框架功能完成了上层业务功能的搭建，感谢Dify。
 
-Dify is an open-source LLM app development platform. Its intuitive interface combines AI workflow, RAG pipeline, agent capabilities, model management, observability features (including [Opik](https://www.comet.com/docs/opik/integrations/dify), [Langfuse](https://docs.langfuse.com), and [Arize Phoenix](https://docs.arize.com/phoenix)) and more, letting you quickly go from prototype to production. Here's a list of the core features:
+**2. 保留Dify的所有商业声明:**
+没有删除任何Dify源码中的商业声明，全部保留，如果有不小心删除的，请联系我，我会马上处理。
 
-## Quick start
+**2. 我的声明:**
+现在的仓库里是包含Dify的源码和我的业务功能源码。在做这件事之前，我查阅了大量资料，确保我可以发布这个仓库，而不会触犯到什么商业条款。如果有不合理的地方，请联系我，我会马上处理。
 
-> Before installing Dify, make sure your machine meets the following minimum system requirements:
->
-> - CPU >= 2 Core
-> - RAM >= 4 GiB
 
-<br/>
+## 二、关于本地运行
+**1. 我的开发:**
+我的开发环境是本地trae里启动了前后端API和WEB服务，其他都运行在docker里，包括数据库、redis等等。
+所以我不会写个复杂的本地运行模式操作文档了，你可以直接参考Dify的官方文档，或者网络上大量的关于Dify的本地运行的参考文档。
 
-The easiest way to start the Dify server is through [Docker Compose](docker/docker-compose.yaml). Before running Dify with the following commands, make sure that [Docker](https://docs.docker.com/get-docker/) and [Docker Compose](https://docs.docker.com/compose/install/) are installed on your machine:
+## 三、关于DEMO环境
+**1. demo环境:**
+提供公网全演示环境，搭建于windows的全docker环境。
 
-```bash
-cd dify
-cd docker
-cp .env.example .env
-docker compose up -d
-```
+**2. 如何访问demo环境:**
+因为服务器并不是公开托管，所以需要处理一些域名和公网的访问问题，所幸的是都已经解决了，再有几天就可访问。
 
-After running, you can access the Dify dashboard in your browser at [http://localhost/install](http://localhost/install) and start the initialization process.
+**3. demo环境的模型问题:**
+因为大部分业务需要大模型支撑，所以在demo环境里也搭建了一套模型环境，但是只能运行一些1-4b的小模型。
+我会定期连到公网的已租用的GPU卡，来运行一些大模型，保证产出一些大模型的运行数据，这样就可以在demo环境里使用这些大模型数据来验证系统的业务功能是否正常。
 
-#### Seeking help
+## 四、系统功能说明
 
-Please refer to our [FAQ](https://docs.dify.ai/getting-started/install-self-hosted/faqs) if you encounter problems setting up Dify. Reach out to [the community and us](#community--contact) if you are still having issues.
+本系统在 Dify 基础框架之上，围绕“敏感信息检测库”构建了一套面向文档敏感信息识别、脱敏、定级与审计的业务功能。进入任一敏感信息检测库后，页面左侧为功能菜单，按使用场景分为数据与概览、检测与脱敏、定级与分析、审计与可视化、配置与扩展五类。下表「路由」列省略公共前缀 `/datasets/{id}`，完整路径为 `/datasets/{id}` + 路由；为控制列宽，菜单列使用界面菜单简称：上传检测＝文档上传检测（批量任务），敏感检测＝文档敏感信息检测（批次），文档脱敏＝文档敏感信息脱敏（批次），关系视图＝数据关系视图。
 
-> If you'd like to contribute to Dify or do additional development, refer to our [guide to deploying from source code](https://docs.dify.ai/getting-started/install-self-hosted/local-source-code)
+### 1. 数据与概览
 
-## Key features
+| 菜单 | 路由 | 功能说明 |
+| --- | --- | --- |
+| 概览首页 | `/dashboard` | 检测与脱敏任务数据总览：总任务数、已完成/进行中/失败任务、累计处理文件、文件成功率等统计卡片；近 7 天任务趋势图、任务状态分布环形图、敏感实体类型分布、检测模式分布；支持全部/近 7 天/近 30 天时间筛选、刷新、新建检测任务、查看失败任务及最近任务列表 |
+| 文档管理 | `/file‍Manager` | 知识库文档的目录化管理：左侧文件夹树（新建/重命名/删除、系统内置目录保护）与存储配额条；支持上传文件、文件夹、文件夹树（同名冲突可选覆盖/跳过/保留两份，支持断点续传与上传队列）、上传历史；文件列表支持搜索、排序、分页、预览、下载、重命名与批量删除 |
+| 文档速检 | `/documents` | 面向知识库文档的快速检测入口：文档列表展示索引状态与敏感检测状态，支持搜索、筛选、排序、分页与自动轮询；支持添加文档、管理元数据，并可进入文档详情查看分段与检测结果 |
 
-**1. Workflow**:
-Build and test powerful AI workflows on a visual canvas, leveraging all the following features and beyond.
+### 2. 检测与脱敏
 
-**2. Comprehensive model support**:
-Seamless integration with hundreds of proprietary / open-source LLMs from dozens of inference providers and self-hosted solutions, covering GPT, Mistral, Llama3, and any OpenAI API-compatible models. A full list of supported model providers can be found [here](https://docs.dify.ai/getting-started/readme/model-providers).
+| 菜单 | 路由 | 功能说明 |
+| --- | --- | --- |
+| 上传检测 | `/sensitive‍Detection` | 浏览本地目录并选择单个或多个文件创建批量检测任务；支持 RaNER+正则、MemPrivacy-4B、MemPrivacy-1.7B 三种检测模式；提供敏感实体摘要与类型分布、任务侧边栏（开始/停止、文件进度、阶段进度）与结果统计；任务建立后文件清单不可再增删 |
+| 敏感检测 | `/offline‍Detection` | 对本地文件批量检测，不做结构化解析和上传，仅在服务端保留检测后的敏感信息；复用文档管理目录树（只读）；文件清单展示检测状态、检测次数、开始/结束时间与历史进度，支持文件名预览、搜索排序、创建与运行检测任务 |
+| 文档脱敏 | `/doc‍Masking` | 对本地文件批量脱敏：文字替换为 `*****`，内嵌图片按遮盖方式烧录，在原文件旁生成 `_脱敏_时间` 副本且不修改原文件；支持多版本管理与删除副本；提供原文/脱敏预览对比（docx、xlsx、pdf、txt、html、图片、音频、视频）、联动滚动、敏感类型侧边栏定位；支持任务创建、开始/停止、进度与阶段展示 |
+| 任务管理 | `/detection‍Tasks` | 统一管理四类任务（文档速检、文档上传检测批量、文档敏感信息检测批次、文档敏感信息脱敏批次）；支持按任务分类、名称、日期筛选，块/行两种视图，分页与自动轮询；支持任务运行、停止、删除与批量删除；任务详情包含文件进度、音频/视频多阶段进度条、历史进度、Prompt 查看以及 Tokens、生成速率等指标 |
 
-![providers-v5](https://github.com/langgenius/dify/assets/13230914/5a17bdbe-097a-4100-8363-40255b70f6e3)
+### 3. 定级与分析
 
-**3. Prompt IDE**:
-Intuitive interface for crafting prompts, comparing model performance, and adding additional features such as text-to-speech to a chat-based app.
+#### 3.1 库文件级别分析
 
-**4. RAG Pipeline**:
-Extensive RAG capabilities that cover everything from document ingestion to retrieval, with out-of-box support for text extraction from PDFs, PPTs, and other common document formats.
+路由：`/datasets/{id}/fileGrading`
 
-**5. Agent capabilities**:
-You can define agents based on LLM Function Calling or ReAct, and add pre-built or custom tools for the agent. Dify provides 50+ built-in tools for AI agents, such as Google Search, DALL·E, Stable Diffusion and WolframAlpha.
+基于本地脱敏检测结果的多维度定级分析，采用 GB/T 42460-2023 可识别性口径，用于掌握检测库内文件的整体风险分布、定级构成与变化趋势。
 
-**6. LLMOps**:
-Monitor and analyze application logs and performance over time. You could continuously improve prompts, datasets, and models based on production data and annotations.
+| 功能项 | 说明 |
+| --- | --- |
+| 统计指标卡片 | 展示已定级文件数、1 级高风险文件数、敏感信息总数、1 级文件占比、平均每文件敏感项 |
+| 定级分布环形图 | 按 1–4 级展示文件数量与占比，1 级红色、2 级橙色、3 级绿色、4 级灰色 |
+| 敏感类型分布条形图 | 按敏感实体类型展示命中数量，无数据时显示空态提示 |
+| 各文件类型定级分布 | 以堆叠柱状图按扩展名统计各等级文件构成 |
+| 近 14 天定级趋势 | 以折线图按天展示各等级定级文件数量变化 |
+| 定级判定规则表 | 列出 1–4 级判定条件及对应文件数，鼠标悬停等级徽标可查看规则说明 |
+| 风险覆盖概览 | 将 1 级归为高风险、2 级归为中风险、3/4 级归为低风险，用进度条展示各类文件占比 |
+| 高风险文件列表 | 展示文件名、扩展名、定级徽标、主要敏感类型及命中次数、敏感信息总数，支持按扩展名标签筛选；点击文件名跳转到对应预览页 |
+| 文件明细表 | 展示文件名、定级、敏感项数量、主要类型、检测时间；支持按等级筛选（全部 / 1–4 级标签）、分页以及每页条数切换（10/20/50）；点击文件名可打开文件预览 |
+| 空态提示 | 尚无定级文件时提示先运行本地检测任务 |
 
-**7. Backend-as-a-Service**:
-All of Dify's offerings come with corresponding APIs, so you could effortlessly integrate Dify into your own business logic.
+#### 3.2 文件定级
 
-## Using Dify
+路由：`/datasets/{id}/fileGradingFiles`
 
-- **Cloud <br/>**
-  We host a [Dify Cloud](https://dify.ai) service for anyone to try with zero setup. It provides all the capabilities of the self-deployed version, and includes 200 free GPT-4 calls in the sandbox plan.
+对检测库内文件执行 GB/T 42460-2023 定级，查看单个文件的定级身份证与定级过程报告。
 
-- **Self-hosting Dify Community Edition<br/>**
-  Quickly get Dify running in your environment with this [starter guide](#quick-start).
-  Use our [documentation](https://docs.dify.ai) for further references and more in-depth instructions.
+| 功能项 | 说明 |
+| --- | --- |
+| 顶部操作区 | 提供「一键全库定级」「文件定级」「详细报告」「重新检测」按钮及右侧栏开关；当前「一键全库定级」「重新检测」为置灰状态并给出提示，「文件定级」对当前选中记录执行定级 |
+| 三栏布局 | 左侧为只读文档库目录树（切换目录时清空选择并回到第一页）；中间上方为文件队列、下方为定级身份证，支持拖动调整上下高度；右侧为可折叠侧栏 |
+| 文件队列筛选与批量操作 | 支持按文件名搜索、按等级筛选（全部等级 / 1–4 级）、全选与逐行多选；勾选后出现「开始定级 (N)」批量按钮，可对选中文件统一执行定级 |
+| 文件队列表格 | 展示复选框、文件名（带文件类型图标）、等级、敏感信息数、数据来源（检测为蓝色标识、脱敏为绿色标识）、定级时间；支持分页与每页条数切换（10/20/50） |
+| 定级身份证 | 展示等级印章、文件名、报告编号、敏感信息总数、Top 5 敏感类型（类型名称、数量与占比条）、检测时间与定级时间；未定级文件显示未定级提示 |
+| 定级过程报告 | 点击「详细报告」跳转应用内 GB/T 42460-2023 定级过程报告页（iframe 内嵌展示，支持新窗口打开）；身份证右上角外链按钮可直接在新标签页打开报告 |
 
-- **Dify for enterprise / organizations<br/>**
-  We provide additional enterprise-centric features. [Send us an email](mailto:business@dify.ai?subject=%5BGitHub%5DBusiness%20License%20Inquiry) to discuss your enterprise needs. <br/>
+#### 3.3 模型比对分析
 
-  > For startups and small businesses using AWS, check out [Dify Premium on AWS Marketplace](https://aws.amazon.com/marketplace/pp/prodview-t22mebxzwjhu6) and deploy it to your own AWS VPC with one click. It's an affordable AMI offering with the option to create apps with custom logo and branding.
+路由：`/datasets/{id}/modelComparison`
 
-## Staying ahead
+对同一份源文件的多次检测（脱敏）结果进行横向评测，比较不同模型或不同检测轮次的识别差异。
 
-Star Dify on GitHub and be instantly notified of new releases.
+| 功能项 | 说明 |
+| --- | --- |
+| 文件选择器 | 左侧按目录浏览并搜索待评测文件；仅检测次数不少于 2 次的文件可进行比对，无可比对文件或未选择文件时给出对应提示 |
+| 参与计算的模型筛选 | 勾选参与比对的检测记录（同一模型多次运行也各占一列），支持全选、清空、确定；勾选结果按「检测库 + 源文件路径」记忆到本地，切换文件时自动还原 |
+| 基准模型 | 可将任意一次检测设为基准，默认以最新一次检测为基准；被排除的基准会自动回落到已选中的最新一次 |
+| 总览 Tab | 展示检测次数、检出实体总数、加载失败模型数；提供共识分布（每个实体被多少次检测检出）以及模型记分卡（实体数、覆盖率、与基准一致、边界差异、类型冲突、漏检、独有、稳定性、模型命中率等指标） |
+| 类型对比 Tab | 按敏感类型矩阵对比各次检测的识别量，红色表示该次检测漏检，并展示共识列 |
+| 实体明细 Tab | 按实体簇列出敏感实体名称、各次检测的命中状态（完全一致、部分命中、边界差异、类型冲突、仅一次检出等）、位置信息（页码、段落、字符区间、语音段、表格行列）、置信度与来源等，支持搜索实体文本 |
+| 空态与提示 | 仅有 1 次检测结果时提示无法比对差异；仅含图片实体时提示暂不支持偏移级比对；检测结果加载失败时提示失败模型数量 |
 
-![star-us](https://github.com/langgenius/dify/assets/13230914/b823edc1-6388-4e25-ad45-2f6b187adbb4)
+### 4. 审计与可视化
 
-## Advanced Setup
+| 菜单 | 路由 | 功能说明 |
+| --- | --- | --- |
+| 数据审计 | `/dataAudit` | 记录知识库内文件删除操作，用于安全审计与追溯：展示文件名、操作用户、删除菜单、删除方法、结果（成功/部分成功/已拒绝/失败）、删除时间；支持关键词搜索、结果筛选、排序与分页；详情抽屉展示文件信息、操作信息（IP、User-Agent、请求 ID）、删除结果、涉及表与删除行数及关联残留数据 |
+| 关系视图 | `/data‍Relation‍Viewer` | 可视化本地文件从上传、分块、向量化到敏感信息检测涉及的核心表关系：左侧关系树（任务文件、文档、分块、子分块、原始上传、元数据绑定）；提供关系总览、链路详情、配置&元数据、分块+敏感明细四个 Tab；包含 ER 示意图、字段明细（主键/外键/JSON 标记、复制 JSON、外键跳转）、关联表交叉引用、分块内容与三种模式的敏感实体明细及原文件下载 |
+| 召回测试 | `/hit‍Testing` | 基于查询文本测试知识召回效果：输入源文本，查看召回段落与子段落、最近查询记录、召回设置修改、向量图表，并支持外部知识库测试 |
 
-### Custom configurations
+### 5. 配置与扩展
 
-If you need to customize the configuration, edit `docker/.env`. The essential startup defaults live in [`docker/.env.example`](docker/.env.example), and optional advanced variables are split under `docker/envs/` by theme. After making any changes, re-run `docker compose up -d` from the `docker` directory. You can find the full list of available environment variables [here](https://docs.dify.ai/getting-started/install-self-hosted/environments).
+| 菜单 | 路由 | 功能说明 |
+| --- | --- | --- |
+| 设置 | `/settings` | 包含 10 个设置页签：基础参数、模型敏感信息范围、文本检测模型设置、图像检测模型设置、xlsx 分段、Word/PDF 分段、人脸检测、音频检测、视频检测、存储管理参数 |
+| 流水线 | `/pipeline` | 检测库的 RAG 流水线编排（沿用 Dify Pipeline 能力） |
 
-### Metrics Monitoring with Grafana
+### 典型业务流程
 
-Import the dashboard to Grafana, using Dify's PostgreSQL database as data source, to monitor metrics in granularity of apps, tenants, messages, and more.
+| 步骤 | 说明 |
+| --- | --- |
+| 1 | 创建敏感信息检测库，在「文档管理」中建立目录并上传待检测文档 |
+| 2 | 通过「文档速检」对知识库文档进行单篇快速检测，或在「文档上传检测（批量任务）」「文档敏感信息检测（批次）」中创建批量检测任务 |
+| 3 | 在「检测任务管理」中跟踪任务进度与结果，失败文件可重试或排查 |
+| 4 | 对需要交付或共享的文件，在「文档敏感信息脱敏（批次）」中生成脱敏副本并预览对比 |
+| 5 | 通过「库文件级别分析」「文件定级」「模型比对分析」评估敏感信息分布与模型效果，借助「数据审计」「数据关系视图」完成追溯与数据链路核查 |
 
-- [Grafana Dashboard by @bowenliang123](https://github.com/bowenliang123/dify-grafana-dashboard)
+### 菜单可用性说明
 
-### Deployment with Kubernetes
+| 场景 | 说明 |
+| --- | --- |
+| 外部知识库 | 外部知识库（`provider = external`）不显示「文档管理」「文档速检」「流水线」 |
+| 流水线未发布 | 流水线模式下未发布时，依赖文档处理的菜单（文档管理、文档速检、敏感检测、离线检测、脱敏、召回测试等）将置灰禁用 |
+| 角色权限 | 「文档上传检测（批量任务）」仅在角色具备 `local_doc_detection` 菜单权限时显示 |
+| 检测库类型与侧边栏 | 普通检测库不显示「流水线」菜单；侧边栏支持折叠/展开（快捷键 Ctrl+B） |
 
-If you'd like to configure a highly available setup, there are community-contributed [Helm Charts](https://helm.sh/) and YAML files which allow Dify to be deployed on Kubernetes.
+## 五、安全问题
 
-- [Helm Chart by @LeoQuote](https://github.com/douban/charts/tree/master/charts/dify)
-- [Helm Chart by @BorisPolonsky](https://github.com/BorisPolonsky/dify-helm)
-- [Helm Chart by @magicsong](https://github.com/magicsong/ai-charts)
-- [YAML file by @Winson-030](https://github.com/Winson-030/dify-kubernetes)
-- [YAML file by @wyy-holding](https://github.com/wyy-holding/dify-k8s)
-- [🚀 NEW! YAML files (Supports Dify v1.6.0) by @Zhoneym](https://github.com/Zhoneym/DifyAI-Kubernetes)
+为了保护您的隐私，请避免在 GitHub 上发布安全问题。
 
-#### Using Terraform for Deployment
+## 六、License
 
-Deploy Dify to Cloud Platform with a single click using [terraform](https://www.terraform.io/)
+本仓库遵循 [Dify Open Source License](../../LICENSE) 开源协议，该许可证本质上是 Apache 2.0，但有一些额外的限制。
 
-##### Azure Global
 
-- [Azure Terraform by @nikawang](https://github.com/nikawang/dify-azure-terraform)
+## 七、联系方式
 
-##### Google Cloud
-
-- [Google Cloud Terraform by @sotazum](https://github.com/DeNA/dify-google-cloud-terraform)
-
-#### Using AWS CDK for Deployment
-
-Deploy Dify to AWS with [CDK](https://aws.amazon.com/cdk/)
-
-##### AWS
-
-- [AWS CDK by @KevinZhao (EKS based)](https://github.com/aws-samples/solution-for-deploying-dify-on-aws)
-- [AWS CDK by @tmokmss (ECS based)](https://github.com/aws-samples/dify-self-hosted-on-aws)
-
-#### Using Alibaba Cloud Computing Nest
-
-Quickly deploy Dify to Alibaba cloud with [Alibaba Cloud Computing Nest](https://computenest.console.aliyun.com/service/instance/create/default?type=user&ServiceName=Dify%E7%A4%BE%E5%8C%BA%E7%89%88)
-
-#### Using Alibaba Cloud Data Management
-
-One-Click deploy Dify to Alibaba Cloud with [Alibaba Cloud Data Management](https://www.alibabacloud.com/help/en/dms/dify-in-invitational-preview/)
-
-#### Deploy to AKS with Azure Devops Pipeline
-
-One-Click deploy Dify to AKS with [Azure Devops Pipeline Helm Chart by @LeoZhang](https://github.com/Ruiruiz30/Dify-helm-chart-AKS)
-
-## Contributing
-
-For those who'd like to contribute code, see our [Contribution Guide](https://github.com/langgenius/dify/blob/main/CONTRIBUTING.md).
-At the same time, please consider supporting Dify by sharing it on social media and at events and conferences.
-
-> We are looking for contributors to help translate Dify into languages other than Mandarin or English. If you are interested in helping, please see the [i18n README](https://github.com/langgenius/dify/blob/main/web/i18n-config/README.md) for more information, and leave us a comment in the `global-users` channel of our [Discord Community Server](https://discord.gg/8Tpq4AcN9c).
-
-## Community & contact
-
-- [GitHub Discussion](https://github.com/langgenius/dify/discussions). Best for: sharing feedback and asking questions.
-- [GitHub Issues](https://github.com/langgenius/dify/issues). Best for: bugs you encounter using Dify.AI, and feature proposals. See our [Contribution Guide](https://github.com/langgenius/dify/blob/main/CONTRIBUTING.md).
-- [Discord](https://discord.gg/FngNHpbcY7). Best for: sharing your applications and hanging out with the community.
-- [X(Twitter)](https://twitter.com/dify_ai). Best for: sharing your applications and hanging out with the community.
-
-**Contributors**
-
-<a href="https://github.com/langgenius/dify/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=langgenius/dify" />
-</a>
-
-## Star history
-
-[![Star History Chart](https://api.star-history.com/svg?repos=langgenius/dify&type=Date)](https://star-history.com/#langgenius/dify&Date)
-
-## Security disclosure
-
-To protect your privacy, please avoid posting security issues on GitHub. Instead, report issues to security@dify.ai, and our team will respond with detailed answer.
-
-## License
-
-This repository is licensed under the [Dify Open Source License](LICENSE), based on Apache 2.0 with additional conditions.
+**1. 联系邮箱:**
+站内私信 或者 26820786@qq.com
