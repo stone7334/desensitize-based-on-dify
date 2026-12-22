@@ -238,6 +238,15 @@ class PluginConfig(BaseSettings):
         default=600.0,
     )
 
+    OLLAMA_PLUGIN_STORAGE_ROOT: str | None = Field(
+        description=(
+            "Plugin storage root used to patch the Ollama plugin timeout. "
+            "Defaults to /app/storage inside the api container; local dev can point it "
+            "at the host directory mounted as plugin_daemon's /app/storage."
+        ),
+        default=None,
+    )
+
     INNER_API_KEY_FOR_PLUGIN: str = Field(description="Inner api key for plugin", default="inner-api-key")
 
     PLUGIN_REMOTE_INSTALL_HOST: str = Field(

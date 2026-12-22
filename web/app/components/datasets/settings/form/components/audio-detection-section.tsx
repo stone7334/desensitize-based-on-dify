@@ -460,8 +460,11 @@ const AudioDetectionSection = () => {
                   <div className="flex items-center gap-2">
                     <Input
                       value={modelRoot}
-                      readOnly
                       title={modelRoot}
+                      onChange={(e) => {
+                        setModelRoot(e.target.value)
+                        setModelRootExists(true)
+                      }}
                       className="grow font-mono text-xs"
                     />
                     {!modelRootExists && (

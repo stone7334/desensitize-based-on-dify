@@ -255,17 +255,21 @@ export type MaskingMappingsResponse = {
 
 /**
  * Batch-fetch every masked output for a list of green source file paths.
- * Feeds the file list's version-count badge and expandable masked-copy
- * children.
+ * Feeds the file list's expandable masked-copy children and the model
+ * comparison page.
+ *
+ * Uses POST with a JSON body: a GET query string overflows gunicorn's
+ * default 4094-byte request-line limit once a folder holds ~30 library
+ * paths (the path list is percent-encoded UTF-8).  The backend keeps the
+ * GET variant for backwards compatibility.
  */
 export function getMaskingMappings(
   datasetId: string,
   filePaths: string[],
 ): Promise<MaskingMappingsResponse> {
-  const sp = new URLSearchParams()
-  filePaths.forEach(p => sp.append('file_paths', p))
-  return get<MaskingMappingsResponse>(
-    `/datasets/${datasetId}/doc-masking-tasks/mappings?${sp.toString()}`,
+  return post<MaskingMappingsResponse>(
+    `/datasets/${datasetId}/doc-masking-tasks/mappings`,
+    { body: { file_paths: filePaths } },
   )
 }
 

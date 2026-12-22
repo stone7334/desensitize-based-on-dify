@@ -47,6 +47,8 @@ export type LocalFileInfo = {
   // Unix timestamp (seconds) when masking completed for this file (both
   // source and its masked copy carry the same value)
   masked_at?: number | null
+  // 该源文件已脱敏的版本数量（来自 file-manager/files 列表接口的聚合）。
+  masked_version_count?: number
   // 指定预览的具体脱敏版本（doc_masking_task_files.id）；仅橘色子行
   // 跳转预览时携带，缺省展示最新版本。
   masking_task_file_id?: string | null

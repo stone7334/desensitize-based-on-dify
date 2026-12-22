@@ -1420,6 +1420,105 @@ class CodeDictionaryApi(Resource):
         }, 200
 
 
+@console_ns.route("/inner/raner/ollama-timeout")
+class OllamaTimeoutApi(Resource):
+    """Read and save the Ollama plugin HTTP read timeout (seconds).
+
+    The timeout is hard-coded in the installed ``langgenius/ollama`` plugin;
+    saving rewrites the plugin working copy and cached zip package (see
+    :mod:`internal.ollama_plugin_config`). The plugin daemon must be restarted
+    for the new value to take effect, and upper-layer timeouts
+    (``PLUGIN_DAEMON_TIMEOUT`` / plugin daemon max execution timeout) still cap
+    the effective value.
+    """
+
+    @console_ns.doc("get_ollama_timeout")
+    @console_ns.doc(description="Read the installed Ollama plugin HTTP read timeout")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def get(self):
+        from internal.ollama_plugin_config import (
+            DEFAULT_OLLAMA_TIMEOUT,
+            MAX_OLLAMA_TIMEOUT,
+            MIN_OLLAMA_TIMEOUT,
+            OLLAMA_TIMEOUT_CODE_TYPE,
+            read_plugin_timeout,
+        )
+        from models.code_dictionary import CodeDictionary
+
+        plugin_timeout = read_plugin_timeout()
+        timeout = plugin_timeout
+        if timeout is None:
+            row = db.session.scalar(
+                select(CodeDictionary).where(CodeDictionary.code_type == OLLAMA_TIMEOUT_CODE_TYPE)
+            )
+            try:
+                timeout = int(row.code_name) if row and row.code_name else DEFAULT_OLLAMA_TIMEOUT
+            except (TypeError, ValueError):
+                timeout = DEFAULT_OLLAMA_TIMEOUT
+        return {
+            "timeout": timeout,
+            "default": DEFAULT_OLLAMA_TIMEOUT,
+            "min": MIN_OLLAMA_TIMEOUT,
+            "max": MAX_OLLAMA_TIMEOUT,
+            "plugin_available": plugin_timeout is not None,
+        }, 200
+
+    @console_ns.doc("save_ollama_timeout")
+    @console_ns.doc(description="Patch the installed Ollama plugin HTTP read timeout")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self):
+        from internal.ollama_plugin_config import (
+            MAX_OLLAMA_TIMEOUT,
+            MIN_OLLAMA_TIMEOUT,
+            OLLAMA_TIMEOUT_CODE_TYPE,
+            OllamaPluginTimeoutError,
+            apply_plugin_timeout,
+        )
+        from models.code_dictionary import CodeDictionary
+
+        data = request.get_json(silent=True) or {}
+        raw_timeout = data.get("timeout")
+        if isinstance(raw_timeout, bool):
+            raw_timeout = None
+        try:
+            timeout = int(raw_timeout)
+        except (TypeError, ValueError):
+            return {"error": "timeout must be an integer number of seconds"}, 400
+        if timeout < MIN_OLLAMA_TIMEOUT or timeout > MAX_OLLAMA_TIMEOUT:
+            return {
+                "error": f"timeout must be between {MIN_OLLAMA_TIMEOUT} and {MAX_OLLAMA_TIMEOUT} seconds"
+            }, 400
+
+        try:
+            apply_plugin_timeout(timeout)
+        except OllamaPluginTimeoutError as exc:
+            logger.exception("Failed to patch Ollama plugin timeout to %ss", timeout)
+            return {"error": str(exc)}, 500
+
+        existing = db.session.scalar(
+            select(CodeDictionary).where(CodeDictionary.code_type == OLLAMA_TIMEOUT_CODE_TYPE)
+        )
+        if existing:
+            existing.code_name = str(timeout)
+            existing.updated_at = beijing_now()
+        else:
+            db.session.add(CodeDictionary(
+                code_type=OLLAMA_TIMEOUT_CODE_TYPE,
+                type_name="Ollama Timeout",
+                code_level1="default",
+                code_level2="",
+                code_name=str(timeout),
+                enabled=True,
+                sort_order=0,
+            ))
+        db.session.commit()
+        return {"timeout": timeout}, 200
+
+
 @console_ns.route("/inner/raner/raner-models")
 class RanerModelsApi(Resource):
     """Read and save the three selectable local RaNER model directories.

@@ -17,7 +17,7 @@ import { cn } from '@langgenius/dify-ui/cn'
 import { Pagination } from '@langgenius/dify-ui/pagination'
 import { StatusDot } from '@langgenius/dify-ui/status-dot'
 import { toast } from '@langgenius/dify-ui/toast'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
@@ -135,19 +135,9 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
 
   const allPaths = useMemo(() => visibleFiles.map(f => f.absolute_path), [visibleFiles])
 
-  // Green source files in the list — batch-fetch every masked version so
-  // each green row can show a version-count badge and fold its masked
-  // copies underneath (one source may be masked repeatedly).
-  const greenPaths = useMemo(
-    () => visibleFiles.filter(f => f.masked).map(f => f.absolute_path),
-    [visibleFiles],
-  )
-  const { data: mappingsData } = useQuery({
-    queryKey: ['doc-masking-mappings', datasetId, greenPaths.join('|')],
-    queryFn: () => getMaskingMappings(datasetId, greenPaths),
-    enabled: !!datasetId && greenPaths.length > 0,
-    staleTime: 30_000,
-  })
+  // 版本明细懒加载：列表接口已返回 masked_version_count 供「x 个版本」角标
+  // 直接展示；只有用户点击展开某一行时，才按单个源文件拉取版本明细，
+  // 避免整页路径拼成超长请求，也支持大目录（服务端分页）场景。
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set())
   const toggleExpanded = useCallback((path: string) => {
     setExpandedPaths((prev) => {
@@ -159,6 +149,38 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
       return next
     })
   }, [])
+
+  const expandedFiles = useMemo(
+    () => visibleFiles.filter(f => f.masked && expandedPaths.has(f.absolute_path)),
+    [visibleFiles, expandedPaths],
+  )
+  // Backend keys mappings by the normcase'd path (lowercased on Windows);
+  // accept the exact key as well so non-Windows deployments keep matching.
+  const { versionsByPath, versionsLoadingPaths } = useQueries({
+    queries: expandedFiles.map(file => ({
+      queryKey: ['doc-masking-mappings', datasetId, file.absolute_path],
+      queryFn: () => getMaskingMappings(datasetId, [file.absolute_path]),
+      staleTime: 30_000,
+    })),
+    combine: (results) => {
+      const versionsByPath = new Map<string, MaskingMappingOutput[]>()
+      const versionsLoadingPaths = new Set<string>()
+      expandedFiles.forEach((file, index) => {
+        const result = results[index]
+        if (result?.isLoading)
+          versionsLoadingPaths.add(file.absolute_path)
+        const data = result?.data
+        if (!data)
+          return
+        const mappings = data.mappings
+        versionsByPath.set(
+          file.absolute_path,
+          mappings[file.absolute_path] ?? mappings[file.absolute_path.toLowerCase()] ?? [],
+        )
+      })
+      return { versionsByPath, versionsLoadingPaths }
+    },
+  })
 
   // 橙色版本行删除：目标版本（task_file_id + 展示名）与进行中标记。
   const queryClient = useQueryClient()
@@ -190,24 +212,32 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
     }
   }, [datasetId, deleteTarget, deleting, queryClient, t])
 
-  // Backend keys mappings by the normcase'd path (lowercased on Windows);
-  // accept the exact key as well so non-Windows deployments keep matching.
   const getVersions = useCallback((path: string): MaskingMappingOutput[] => {
-    const mappings = mappingsData?.mappings ?? {}
-    return mappings[path] ?? mappings[path.toLowerCase()] ?? []
-  }, [mappingsData])
+    return versionsByPath.get(path) ?? []
+  }, [versionsByPath])
+
+  // 角标数量：优先用已加载的版本明细（删除版本后立即准确），未展开时
+  // 直接用列表接口返回的 masked_version_count。
+  const getVersionCount = useCallback((file: LocalFileInfo): number => {
+    if (!file.masked)
+      return 0
+    const loaded = versionsByPath.get(file.absolute_path)
+    if (loaded)
+      return loaded.length
+    return file.masked_version_count ?? 0
+  }, [versionsByPath])
 
   // Orange flat rows whose green parent is in the list are always folded
   // under that parent (visible only when expanded) and must not render
   // again at their list position.
   const foldedOutputPaths = useMemo(() => {
     const folded = new Set<string>()
-    for (const path of greenPaths) {
-      for (const version of getVersions(path))
+    for (const versions of versionsByPath.values()) {
+      for (const version of versions)
         folded.add(version.output_path.toLowerCase())
     }
     return folded
-  }, [greenPaths, getVersions])
+  }, [versionsByPath])
 
   // Sequence numbers renumber continuously over actually rendered rows,
   // skipping ones folded under their green parent.
@@ -407,6 +437,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
               if (isFolded)
                 return null
               const versions = file.masked ? getVersions(file.absolute_path) : []
+              const versionCount = getVersionCount(file)
               const isExpanded = expandedPaths.has(file.absolute_path)
               // Colour the whole row's text by masking status: masked source →
               // green, masked copy → orange, everything else keeps defaults.
@@ -458,7 +489,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                     <td className="text-left">
                       <div className="flex items-center">
                         {renderStatus(file)}
-                        {versions.length > 0 && (
+                        {versionCount > 0 && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -469,7 +500,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                             title={t('docMasking.toggleVersions', { ns: 'datasetDocuments' })}
                             className="ml-2 inline-flex h-[18px] shrink-0 cursor-pointer items-center rounded-full bg-orange-50 px-1.5 text-[11px] font-medium text-orange-600 hover:bg-orange-100"
                           >
-                            {t('docMasking.versionBadge', { ns: 'datasetDocuments', count: versions.length })}
+                            {t('docMasking.versionBadge', { ns: 'datasetDocuments', count: versionCount })}
                           </button>
                         )}
                       </div>
@@ -502,10 +533,15 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                       </div>
                     </td>
                   </tr>
-                  {isExpanded && versions.length > 0 && (
+                  {isExpanded && (versionsLoadingPaths.has(file.absolute_path) || versions.length > 0) && (
                     <tr className="border-b border-divider-subtle bg-orange-50/50">
                       <td colSpan={7} className="p-0">
                         <div className="ml-3 border-l-2 border-orange-200">
+                          {versions.length === 0 && versionsLoadingPaths.has(file.absolute_path) && (
+                            <div className="flex min-h-8 items-center py-1 pl-4">
+                              <span className="i-ri-loader-4-line size-4 animate-spin text-text-tertiary" aria-hidden="true" />
+                            </div>
+                          )}
                           {versions.map((version, vIndex) => {
                             const outExt = (version.output_file_name ?? '').split('.').pop()?.toLowerCase() ?? ''
                             // Library-mode masked copies are storage-only (no

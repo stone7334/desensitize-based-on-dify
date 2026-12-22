@@ -1009,12 +1009,24 @@ class FileManagerService:
         folder_id: str | None,
         sort_by: str = "created_at",
         sort_dir: str = "desc",
-    ) -> list[UserUploadFile | LibraryFileRow]:
+        keyword: str | None = None,
+        page: int | None = None,
+        limit: int | None = None,
+    ) -> tuple[list[UserUploadFile | LibraryFileRow], int]:
         """Return files directly under ``folder_id`` (NULL = root).
 
         ``sort_by`` must be one of :attr:`_ALLOWED_SORT_BY`; unknown values
         fall back to ``created_at``.  ``sort_dir`` is ``asc`` or ``desc``
-        (default ``desc``).
+        (default ``desc``).  ``keyword`` filters ``original_name``
+        case-insensitively.
+
+        When both ``page`` (1-based) and ``limit`` are given, only that page
+        is returned and the second tuple element is the total matching count
+        (SQL-level pagination for the plain user library; in-Python slicing
+        for the restricted system libraries, whose virtual rows are merged
+        in Python).  When omitted, every matching row is returned and the
+        total equals the returned length — existing callers keep the old
+        full-list behaviour.
 
         When ``folder_id`` points at one of the restricted system libraries
         the result additionally includes their virtual content: 02 merges
@@ -1033,32 +1045,47 @@ class FileManagerService:
                 )
             )
 
-        query = select(UserUploadFile).where(
+        conditions = [
             UserUploadFile.tenant_id == tenant_id,
             UserUploadFile.dataset_id == dataset_id,
             UserUploadFile.owner_id == owner_id,
-        )
+        ]
         if folder_id is None:
-            query = query.where(UserUploadFile.folder_id.is_(None))
+            conditions.append(UserUploadFile.folder_id.is_(None))
         else:
-            query = query.where(UserUploadFile.folder_id == folder_id)
+            conditions.append(UserUploadFile.folder_id == folder_id)
+        kw = (keyword or "").strip()
+        if kw:
+            conditions.append(UserUploadFile.original_name.ilike(f"%{kw}%"))
 
         column_name = sort_by if sort_by in FileManagerService._ALLOWED_SORT_BY else "created_at"
         column = getattr(UserUploadFile, column_name)
-        if sort_dir == "asc":
-            query = query.order_by(column.asc())
-        else:
-            query = query.order_by(column.desc())
-        real_files = list(db.session.scalars(query).all())
+        order_by = column.asc() if sort_dir == "asc" else column.desc()
 
         virtual_files: list[LibraryFileRow] = []
-        if folder is not None:
+        if folder is not None and folder.kind in RESTRICTED_SYSTEM_KINDS:
             virtual_files = FileManagerService._system_library_rows_for_kind(
                 kind=folder.kind, tenant_id=tenant_id, dataset_id=dataset_id
             )
-        if not virtual_files:
-            return real_files
+            if kw:
+                lowered = kw.lower()
+                virtual_files = [
+                    row for row in virtual_files
+                    if lowered in (row.original_name or "").lower()
+                ]
 
+        if not virtual_files:
+            total = int(db.session.scalar(
+                select(func.count()).select_from(UserUploadFile).where(*conditions)
+            ) or 0)
+            query = select(UserUploadFile).where(*conditions).order_by(order_by)
+            if page is not None and limit is not None:
+                query = query.offset((page - 1) * limit).limit(limit)
+            return list(db.session.scalars(query).all()), total
+
+        real_files = list(db.session.scalars(
+            select(UserUploadFile).where(*conditions).order_by(order_by)
+        ).all())
         reverse = sort_dir != "asc"
 
         def _sort_key(row: UserUploadFile | LibraryFileRow):
@@ -1070,7 +1097,11 @@ class FileManagerService:
             # None-safe: rows missing the timestamp sort first on asc.
             return (value is not None, value or datetime.min)
 
-        return sorted([*real_files, *virtual_files], key=_sort_key, reverse=reverse)
+        merged = sorted([*real_files, *virtual_files], key=_sort_key, reverse=reverse)
+        total = len(merged)
+        if page is not None and limit is not None:
+            merged = merged[(page - 1) * limit: page * limit]
+        return merged, total
 
     @staticmethod
     def get_file(

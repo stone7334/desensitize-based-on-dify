@@ -591,8 +591,11 @@ const ImageDetectionSection = () => {
                   <div className="flex items-center gap-2">
                     <Input
                       value={ocrModelDir}
-                      readOnly
                       title={ocrModelDir}
+                      onChange={(e) => {
+                        setOcrModelDir(e.target.value)
+                        setOcrModelDirExists(true)
+                      }}
                       className="grow font-mono text-xs"
                     />
                     {!ocrModelDirExists && (

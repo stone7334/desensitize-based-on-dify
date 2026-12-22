@@ -180,7 +180,13 @@ def _serialize_folder(node: FolderNode) -> dict:
     }
 
 
-def _serialize_file(f: UserUploadFile | LibraryFileRow, masked_at: datetime | None = None) -> dict:
+def _serialize_file(
+    f: UserUploadFile | LibraryFileRow,
+    masked_at: datetime | None = None,
+    masked_version_count: int | None = None,
+) -> dict:
+    if masked_version_count is None:
+        masked_version_count = 1 if masked_at is not None else 0
     return {
         "id": f.id,
         "folder_id": f.folder_id,
@@ -195,6 +201,9 @@ def _serialize_file(f: UserUploadFile | LibraryFileRow, masked_at: datetime | No
         "source": getattr(f, "source", "user") or "user",
         "masked": masked_at is not None,
         "masked_at": masked_at.isoformat() if masked_at else None,
+        # 脱敏版本数（doc_masking_task_files 中 MASKED 行数），供列表直接显示
+        # 「x 个版本」角标，避免前端再批量拉取 mappings。
+        "masked_version_count": masked_version_count,
     }
 
 
@@ -241,14 +250,18 @@ def _record_delete_audit(
     )
 
 
-def _masked_at_for_files(files: list[UserUploadFile], tenant_id: str) -> dict[str, datetime]:
-    """Map ``file_id -> latest masked_at`` for the given library files.
+def _masked_summary_for_files(
+    files: list[UserUploadFile | LibraryFileRow], tenant_id: str
+) -> dict[str, tuple[datetime, int]]:
+    """Map ``file_id -> (latest masked_at, masked version count)``.
 
     Masked outputs are derivative artifacts tracked in
     ``doc_masking_task_files`` (storage-only, no ``user_upload_files`` row),
     so the library list annotates each source row from this lookup instead
     of listing them as uploads — keeping the upload quota
     (``sum(UserUploadFile.size_bytes)``) and the 上传清单 semantics intact.
+    The version count feeds the list's「x 个版本」badge directly so the
+    frontend no longer needs a second batch mappings request per page.
     """
     if not files:
         return {}
@@ -259,6 +272,7 @@ def _masked_at_for_files(files: list[UserUploadFile], tenant_id: str) -> dict[st
         select(
             DocMaskingTaskFile.file_path,
             func.max(DocMaskingTaskFile.masked_at).label("masked_at"),
+            func.count(DocMaskingTaskFile.id).label("version_count"),
         ).where(
             DocMaskingTaskFile.tenant_id == tenant_id,
             DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
@@ -267,12 +281,12 @@ def _masked_at_for_files(files: list[UserUploadFile], tenant_id: str) -> dict[st
         )
         .group_by(DocMaskingTaskFile.file_path)
     ).all()
-    masked_at_by_id: dict[str, datetime] = {}
-    for file_path, masked_at in rows:
+    summary_by_id: dict[str, tuple[datetime, int]] = {}
+    for file_path, masked_at, version_count in rows:
         file_id = path_to_id.get(file_path)
         if file_id and masked_at:
-            masked_at_by_id[file_id] = masked_at
-    return masked_at_by_id
+            summary_by_id[file_id] = (masked_at, int(version_count or 0))
+    return summary_by_id
 
 
 def _serialize_session(s: UserUploadSession, uploaded_chunk_indexes: list[int] | None = None) -> dict:
@@ -1082,16 +1096,43 @@ class FileManagerFileListApi(Resource):
         folder_id = request.args.get("folder_id") or None
         sort_by = request.args.get("sort_by") or "created_at"
         sort_dir = request.args.get("sort_dir") or "desc"
-        files = FileManagerService.list_files(
+        keyword = request.args.get("keyword") or None
+
+        # 服务端分页：仅当调用方显式传 page/limit 时启用，未传时保持旧的
+        # 全量返回行为（文档管理页、离线检测页等既有调用方不受影响）。
+        page: int | None = None
+        limit: int | None = None
+        if request.args.get("page") is not None or request.args.get("limit") is not None:
+            try:
+                page = max(int(request.args.get("page") or 1), 1)
+                limit = min(max(int(request.args.get("limit") or 50), 1), 200)
+            except ValueError:
+                return {"message": "Invalid page/limit."}, 400
+
+        files, total = FileManagerService.list_files(
             tenant_id=current_tenant_id,
             dataset_id=dataset_id_str,
             owner_id=current_user.id,
             folder_id=folder_id,
             sort_by=sort_by,
             sort_dir=sort_dir,
+            keyword=keyword,
+            page=page,
+            limit=limit,
         )
-        masked_at_by_id = _masked_at_for_files(files, current_tenant_id)
-        return {"files": [_serialize_file(f, masked_at_by_id.get(f.id)) for f in files]}
+        masked_summary = _masked_summary_for_files(files, current_tenant_id)
+        serialized = []
+        for f in files:
+            summary = masked_summary.get(f.id)
+            serialized.append(_serialize_file(
+                f,
+                summary[0] if summary else None,
+                summary[1] if summary else 0,
+            ))
+        response: dict = {"files": serialized}
+        if page is not None and limit is not None:
+            response.update({"total": total, "page": page, "limit": limit})
+        return response
 
     @console_ns.doc("file_manager_direct_upload")
     @setup_required

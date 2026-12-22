@@ -66,6 +66,8 @@ export type UserUploadFile = {
   // list marks a source row instead of listing them as uploads.
   masked?: boolean
   masked_at?: string | null
+  // 该源文件已脱敏的版本数量（doc_masking_task_files MASKED 行数）。
+  masked_version_count?: number
 }
 
 export type UploadSessionStatus
@@ -171,6 +173,50 @@ export function fetchFiles(
     params.set('sort_dir', sortDir)
   const qs = params.toString()
   return get<{ files: UserUploadFile[] }>(`/datasets/${datasetId}/file-manager/files${qs ? `?${qs}` : ''}`)
+}
+
+export type FetchFilesPagedParams = {
+  folderId: string | null
+  sortBy?: string
+  sortDir?: string
+  /** 1-based page number. */
+  page?: number
+  limit?: number
+  /** Server-side case-insensitive file name filter. */
+  keyword?: string
+}
+
+export type FetchFilesPagedResponse = {
+  files: UserUploadFile[]
+  total: number
+  page: number
+  limit: number
+}
+
+/**
+ * Server-side paginated file list (脱敏页使用)。
+ *
+ * 后端仅在显式传 page/limit 时启用分页，未传时保持全量返回，因此
+ * ``fetchFiles`` 的既有调用方不受影响。
+ */
+export function fetchFilesPaged(
+  datasetId: string,
+  params: FetchFilesPagedParams,
+): Promise<FetchFilesPagedResponse> {
+  const sp = new URLSearchParams()
+  if (params.folderId)
+    sp.set('folder_id', params.folderId)
+  if (params.sortBy)
+    sp.set('sort_by', params.sortBy)
+  if (params.sortDir)
+    sp.set('sort_dir', params.sortDir)
+  if (params.page)
+    sp.set('page', String(params.page))
+  if (params.limit)
+    sp.set('limit', String(params.limit))
+  if (params.keyword)
+    sp.set('keyword', params.keyword)
+  return get<FetchFilesPagedResponse>(`/datasets/${datasetId}/file-manager/files?${sp.toString()}`)
 }
 
 export function deleteFile(datasetId: string, fileId: string): Promise<{ deleted: number }> {

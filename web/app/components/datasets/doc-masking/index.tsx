@@ -29,7 +29,7 @@ import {
   stopDocMaskingTask,
 } from '@/service/knowledge/doc-masking-tasks'
 import {
-  fetchFiles,
+  fetchFilesPaged,
   fetchFolderTree,
   filterFolderTree,
   RESTRICTED_SYSTEM_FOLDER_KINDS,
@@ -304,11 +304,24 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
       setCurrentPath('')
   }, [currentPath, rawTree, setCurrentPath])
 
+  // 关键字搜索：交给后端过滤（服务端分页后只能对当前页筛选是不对的）。
+  const [keyword, setKeyword] = useState('')
+  const debouncedKeyword = useDebounce(keyword, { wait: 500 })
+
   // Right panel: files directly under the selected folder. The tree/folder
   // UI is folder-scoped exactly like 文档管理 (no "all files" root view).
+  // 服务端分页（page/limit）与关键字过滤：大目录只返回当前页，版本数量
+  // 角标由列表接口的 masked_version_count 聚合返回。
   const { data: filesRes, isFetching: isFilesFetching } = useQuery({
-    queryKey: ['docMaskingFiles', datasetId, currentPath, sortBy, sortDir],
-    queryFn: () => fetchFiles(datasetId, currentPath, sortBy, sortDir),
+    queryKey: ['docMaskingFiles', datasetId, currentPath, sortBy, sortDir, currPage, limit, debouncedKeyword],
+    queryFn: () => fetchFilesPaged(datasetId, {
+      folderId: currentPath,
+      sortBy,
+      sortDir,
+      page: currPage + 1,
+      limit,
+      keyword: debouncedKeyword.trim() || undefined,
+    }),
     enabled: !!currentPath,
     placeholderData: keepPreviousData,
     staleTime: 0,
@@ -342,11 +355,8 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     // expandable children from the mappings endpoint.
     masked: !!f.masked,
     masked_at: f.masked_at ? Math.floor(new Date(f.masked_at).getTime() / 1000) : null,
+    masked_version_count: f.masked_version_count ?? 0,
   })), [filesRes])
-
-  // Simple front-end keyword filter (order is kept from the backend sort).
-  const [keyword, setKeyword] = useState('')
-  const debouncedKeyword = useDebounce(keyword, { wait: 500 })
 
   const sortItems = useMemo(() => [
     { value: 'original_name', name: t('fileManager.fileName', { ns: 'datasetDocuments' }) as string },
@@ -386,23 +396,12 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     handlePageChange(0)
   }, [handlePageChange])
 
-  const localFiles: LocalFileInfo[] = useMemo(() => {
-    const kw = debouncedKeyword.trim().toLowerCase()
-    if (!kw)
-      return allFiles
-    return allFiles.filter(f => f.name.toLowerCase().includes(kw))
-  }, [allFiles, debouncedKeyword])
-  const localTotal = localFiles.length
-  // 前端分页：数据源是后端已排序的当前文件夹全量列表。
-  const pagedFiles = useMemo(
-    () => localFiles.slice(currPage * limit, (currPage + 1) * limit),
-    [localFiles, currPage, limit],
-  )
+  const localTotal = filesRes?.total ?? 0
 
   const selectedFileDetails = useMemo(() => {
     if (selectedPaths.length === 0)
       return []
-    const pathMap = new Map(localFiles.map(f => [f.absolute_path, f]))
+    const pathMap = new Map(allFiles.map(f => [f.absolute_path, f]))
     return selectedPaths.map((path) => {
       const file = pathMap.get(path)
       if (file)
@@ -410,7 +409,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
       const parts = path.replace(/\\/g, '/').split('/')
       return { name: parts[parts.length - 1] || path, path }
     })
-  }, [selectedPaths, localFiles])
+  }, [selectedPaths, allFiles])
 
   // -------------------------- Task create & run ----------------------------
 
@@ -539,6 +538,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
             onSelect={(id) => {
               setCurrentPath(id ?? '')
               setKeyword('')
+              handlePageChange(0)
             }}
             onRefresh={() => refetchTree()}
             readOnly
@@ -578,7 +578,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
                   : (
                       <MaskingLocalFileList
                         datasetId={datasetId}
-                        files={pagedFiles}
+                        files={allFiles}
                         selectedPaths={selectedPaths}
                         onSelectedPathsChange={handleSelectedPathsChange}
                         isDetecting={localIsDetectingFlag}

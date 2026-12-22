@@ -16,8 +16,10 @@ import {
   buildOpenAICompatibleMode,
   fetchCodeDictionary,
   fetchOllamaDetectionModels,
+  fetchOllamaTimeout,
   fetchOpenAICompatibleDetectionModels,
   fetchRanerModels,
+  saveOllamaTimeout,
   savePiIDetectionMode,
   saveRanerModels,
 } from '@/service/knowledge/ner'
@@ -55,6 +57,11 @@ const SensitiveModelSection = () => {
   const [openAIModelsLoading, setOpenAIModelsLoading] = useState(true)
   const [ollamaModels, setOllamaModels] = useState<OllamaDetectionModel[]>([])
   const [ollamaModelsLoading, setOllamaModelsLoading] = useState(true)
+  const [ollamaTimeout, setOllamaTimeout] = useState('300')
+  const [ollamaTimeoutMin, setOllamaTimeoutMin] = useState(30)
+  const [ollamaTimeoutMax, setOllamaTimeoutMax] = useState(3600)
+  const [ollamaTimeoutLoading, setOllamaTimeoutLoading] = useState(true)
+  const [ollamaTimeoutSaving, setOllamaTimeoutSaving] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -129,6 +136,52 @@ const SensitiveModelSection = () => {
       cancelled = true
     }
   }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    fetchOllamaTimeout()
+      .then((res) => {
+        if (cancelled)
+          return
+        setOllamaTimeout(String(res.timeout))
+        setOllamaTimeoutMin(res.min)
+        setOllamaTimeoutMax(res.max)
+      })
+      .catch(() => {
+        // 读取失败保留默认值，页面仍可编辑
+      })
+      .finally(() => {
+        if (!cancelled)
+          setOllamaTimeoutLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const handleSaveOllamaTimeout = useCallback(async () => {
+    const value = Number(ollamaTimeout)
+    if (!Number.isInteger(value) || value < ollamaTimeoutMin || value > ollamaTimeoutMax) {
+      toast.error(t('form.ollamaTimeout.invalid', {
+        ns: 'datasetSettings',
+        min: ollamaTimeoutMin,
+        max: ollamaTimeoutMax,
+      }))
+      return
+    }
+    setOllamaTimeoutSaving(true)
+    try {
+      const res = await saveOllamaTimeout(value)
+      setOllamaTimeout(String(res.timeout))
+      toast.success(t('form.ollamaTimeout.saveSuccess', { ns: 'datasetSettings' }))
+    }
+    catch (e) {
+      toast.error((e as Error).message || t('form.ollamaTimeout.saveError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setOllamaTimeoutSaving(false)
+    }
+  }, [ollamaTimeout, ollamaTimeoutMin, ollamaTimeoutMax, t])
 
   // Legacy saved values ("2"/"3") map onto the equivalent Ollama model so the
   // correct radio is preselected without rewriting the stored value. The
@@ -288,8 +341,8 @@ const SensitiveModelSection = () => {
                   <div className="flex items-center gap-x-2 pl-[22px]">
                     <Input
                       value={item.path}
-                      readOnly
                       title={item.path}
+                      onChange={e => setRanerModels(prev => prev.map(model => model.key === item.key ? { ...model, path: e.target.value, exists: true } : model))}
                       className="grow font-mono text-xs"
                     />
                     {!item.exists && (
@@ -429,6 +482,53 @@ const SensitiveModelSection = () => {
                 </div>
               )}
             </RadioGroup>
+          </div>
+        </div>
+      </div>
+
+      {/* Ollama request timeout — own card */}
+      <div className="mt-4 -ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary">
+        <i className="i-ri-time-line size-4 shrink-0 text-text-secondary" />
+        {t('form.ollamaTimeout.title', { ns: 'datasetSettings' })}
+      </div>
+      <div className="mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
+        <div className="flex items-start justify-between gap-x-4">
+          <div className="min-w-0 grow">
+            <div className="system-sm-regular text-text-secondary">
+              {t('form.ollamaTimeout.description', {
+                ns: 'datasetSettings',
+                min: ollamaTimeoutMin,
+                max: ollamaTimeoutMax,
+              })}
+            </div>
+            <div className="mt-1 text-xs text-text-tertiary">
+              {t('form.ollamaTimeout.restartHint', { ns: 'datasetSettings' })}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-x-2">
+            <Input
+              type="number"
+              min={ollamaTimeoutMin}
+              max={ollamaTimeoutMax}
+              step={1}
+              value={ollamaTimeout}
+              disabled={ollamaTimeoutLoading || ollamaTimeoutSaving}
+              onChange={e => setOllamaTimeout(e.target.value)}
+              className="w-[120px]"
+            />
+            <span className="text-xs text-text-tertiary">
+              {t('form.ollamaTimeout.unit', { ns: 'datasetSettings' })}
+            </span>
+            <button
+              type="button"
+              onClick={handleSaveOllamaTimeout}
+              disabled={ollamaTimeoutLoading || ollamaTimeoutSaving}
+              className="rounded-md bg-primary-600 px-3 py-1 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+            >
+              {ollamaTimeoutSaving
+                ? t('form.ollamaTimeout.saving', { ns: 'datasetSettings' })
+                : t('form.ollamaTimeout.save', { ns: 'datasetSettings' })}
+            </button>
           </div>
         </div>
       </div>

@@ -15,7 +15,7 @@ import { ollamaModeModel, openAICompatibleModeModel } from '@/service/knowledge/
 /** 文档库文件的稳定标识：后端 ``filemanager://<file_id>/<name>``。 */
 const LIBRARY_FILE_PREFIX = 'filemanager://'
 
-/** 单次 mappings 查询上限，与后端 getlist 的 200 条上限保持一致。 */
+/** 单次 mappings 查询上限（POST JSON body，后端上限 1000 条）。 */
 const MAX_PATHS_PER_QUERY = 200
 
 function libraryFilePath(file: UserUploadFile): string {

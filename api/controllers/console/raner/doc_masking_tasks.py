@@ -1014,6 +1014,113 @@ class DocMaskingTaskByFileApi(Resource):
         return {"file": _serialize_task_file(row)}, 200
 
 
+def _build_masking_mappings(raw_paths: list[str], tenant_id: str) -> dict[str, list[dict]]:
+    """Validate ``raw_paths`` and aggregate their MASKED task-file rows.
+
+    Paths failing the browse-root whitelist (stale/deleted between browse
+    and this call) are skipped individually so the rest of the batch still
+    resolves.  Keys use the same normalisation as ``by-file`` (library
+    identifiers as-is, local paths lower-cased on Windows).
+    """
+    if not raw_paths:
+        return {}
+
+    # Validate each path against the browse-root whitelist (traversal,
+    # existence and extension — same checks as the by-file endpoint).
+    # A batch listing must not fail as a whole when one path went stale
+    # (deleted/renamed between browse and this call) — skip just that
+    # path so the rest of the page still gets its version badges.
+    from werkzeug.exceptions import HTTPException
+
+    normalized_paths: list[str] = []
+    for raw in raw_paths:
+        if raw.startswith(LIBRARY_FILE_PREFIX):
+            # 文档库标识没有本地路径可校验，原样保留。
+            normalized_paths.append(raw.strip())
+            continue
+        try:
+            normalized_paths.append(
+                _validate_local_file_path(raw, DOC_MASKING_ALLOWED_EXTENSIONS)
+            )
+        except HTTPException:
+            logger.warning("Skipping invalid path in mappings batch: %s", raw)
+    if not normalized_paths:
+        return {}
+
+    # 区分 filemanager:// 标识 和 本地路径：标识不走 func.lower()，
+    # 本地路径（Windows）走 lower 保持大小写不敏感。
+    lib_paths = [p for p in normalized_paths if p.startswith(LIBRARY_FILE_PREFIX)]
+    local_paths = [p for p in normalized_paths if not p.startswith(LIBRARY_FILE_PREFIX)]
+    where_clauses = []
+    if lib_paths:
+        where_clauses.append(DocMaskingTaskFile.file_path.in_(lib_paths))
+    if local_paths:
+        where_clauses.append(func.lower(DocMaskingTaskFile.file_path).in_([p.lower() for p in local_paths]))
+    if not where_clauses:
+        return {}
+
+    rows = db.session.execute(
+        select(
+            DocMaskingTaskFile.file_path.label("file_path"),
+            DocMaskingTaskFile.id.label("task_file_id"),
+            DocMaskingTaskFile.task_id.label("task_id"),
+            DocMaskingTaskFile.output_path.label("output_path"),
+            DocMaskingTaskFile.output_file_name.label("output_file_name"),
+            DocMaskingTaskFile.file_size.label("file_size"),
+            DocMaskingTaskFile.masked_at.label("masked_at"),
+            DocMaskingTaskFile.text_entities_count.label("text_entities_count"),
+            DocMaskingTaskFile.image_entities_count.label("image_entities_count"),
+            DocMaskingTaskFile.raner_model_key.label("raner_model_key"),
+            DocMaskingTaskFile.image_engine.label("image_engine"),
+            DocMaskingTaskFile.audio_model.label("audio_model"),
+            DocMaskingTaskFile.face_model.label("face_model"),
+            DocMaskingTask.name.label("task_name"),
+            DocMaskingTask.mode.label("mode"),
+        )
+        .join(DocMaskingTask, DocMaskingTask.id == DocMaskingTaskFile.task_id)
+        .where(
+            DocMaskingTaskFile.tenant_id == tenant_id,
+            DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
+            DocMaskingTaskFile.output_path.is_not(None),
+            db.or_(*where_clauses),
+        )
+        # Oldest first: the file list renders versions chronologically
+        # and marks the final entry as the latest version.
+        .order_by(DocMaskingTaskFile.masked_at.asc().nullslast(), DocMaskingTaskFile.id.asc())
+    ).all()
+
+    def _norm_key(p: str) -> str:
+        """Filemanager:// identifiers are stable & case-sensitive;
+        local absolute paths stay Windows-case-folded."""
+        if p.startswith(LIBRARY_FILE_PREFIX):
+            return p
+        return p.lower() if os.name == "nt" else p
+
+    mappings: dict[str, list[dict]] = {}
+    for row in rows:
+        key = _norm_key(row.file_path)
+        mappings.setdefault(key, []).append(
+            {
+                "task_file_id": row.task_file_id,
+                "task_id": row.task_id,
+                "task_name": row.task_name,
+                "mode": row.mode,
+                "raner_model_key": row.raner_model_key,
+                "image_engine": row.image_engine,
+                "audio_model": row.audio_model,
+                "face_model": row.face_model,
+                "output_path": row.output_path,
+                "output_file_name": row.output_file_name,
+                "file_size": row.file_size,
+                "masked_at": row.masked_at.isoformat() if row.masked_at else None,
+                "text_entities_count": row.text_entities_count,
+                "image_entities_count": row.image_entities_count,
+            }
+        )
+
+    return mappings
+
+
 @console_ns.route("/datasets/<uuid:dataset_id>/doc-masking-tasks/mappings")
 class DocMaskingTaskMappingsApi(Resource):
     """Return ALL masked outputs for a batch of original file paths.
@@ -1033,6 +1140,15 @@ class DocMaskingTaskMappingsApi(Resource):
     ``absolute_path`` without re-normalising.  Rows are tenant-scoped
     (not dataset-scoped) because the output is a physical file visible
     from any dataset browsing the same folder.
+
+    Both GET (repeatable query params, capped at 200 paths for URL safety)
+    and POST (JSON ``{"file_paths": [...]}``, capped at 1000) are supported.
+    Long path lists must use POST: gunicorn rejects request lines over
+    4094 bytes by default, which a folder of ~30 library paths already
+    exceeds.  The file list's version badge now comes from
+    ``file-manager/files`` (``masked_version_count``); this endpoint is
+    called lazily per file when a row is expanded, plus by the model
+    comparison page.
     """
 
     @console_ns.doc("get_doc_masking_task_mappings")
@@ -1043,109 +1159,28 @@ class DocMaskingTaskMappingsApi(Resource):
     @account_initialization_required
     def get(self, dataset_id: UUID):
         current_user, current_tenant_id = current_account_with_tenant()
-        dataset_id_str = str(dataset_id)
+        _check_dataset_permission(str(dataset_id), current_user)
 
-        _check_dataset_permission(dataset_id_str, current_user)
-
-        # The client sends at most one page of file rows; cap defensively.
+        # Legacy query-param variant; capped defensively because the whole
+        # path list travels in the request line.
         raw_paths = request.args.getlist("file_paths")[:200]
-        if not raw_paths:
-            return {"mappings": {}}, 200
+        return {"mappings": _build_masking_mappings(raw_paths, current_tenant_id)}, 200
 
-        # Validate each path against the browse-root whitelist (traversal,
-        # existence and extension — same checks as the by-file endpoint).
-        # A batch listing must not fail as a whole when one path went stale
-        # (deleted/renamed between browse and this call) — skip just that
-        # path so the rest of the page still gets its version badges.
-        from werkzeug.exceptions import HTTPException
+    @console_ns.doc("post_doc_masking_task_mappings")
+    @console_ns.doc(description="List every masked output for a batch of original file paths (JSON body)")
+    @setup_required
+    @login_required
+    @account_initialization_required
+    def post(self, dataset_id: UUID):
+        current_user, current_tenant_id = current_account_with_tenant()
+        _check_dataset_permission(str(dataset_id), current_user)
 
-        normalized_paths: list[str] = []
-        for raw in raw_paths:
-            if raw.startswith(LIBRARY_FILE_PREFIX):
-                # 文档库标识没有本地路径可校验，原样保留。
-                normalized_paths.append(raw.strip())
-                continue
-            try:
-                normalized_paths.append(
-                    _validate_local_file_path(raw, DOC_MASKING_ALLOWED_EXTENSIONS)
-                )
-            except HTTPException:
-                logger.warning("Skipping invalid path in mappings batch: %s", raw)
-        if not normalized_paths:
-            return {"mappings": {}}, 200
-
-        # 区分 filemanager:// 标识 和 本地路径：标识不走 func.lower()，
-        # 本地路径（Windows）走 lower 保持大小写不敏感。
-        lib_paths = [p for p in normalized_paths if p.startswith(LIBRARY_FILE_PREFIX)]
-        local_paths = [p for p in normalized_paths if not p.startswith(LIBRARY_FILE_PREFIX)]
-        where_clauses = []
-        if lib_paths:
-            where_clauses.append(DocMaskingTaskFile.file_path.in_(lib_paths))
-        if local_paths:
-            where_clauses.append(func.lower(DocMaskingTaskFile.file_path).in_([p.lower() for p in local_paths]))
-        if not where_clauses:
-            return {"mappings": {}}, 200
-
-        rows = db.session.execute(
-            select(
-                DocMaskingTaskFile.file_path.label("file_path"),
-                DocMaskingTaskFile.id.label("task_file_id"),
-                DocMaskingTaskFile.task_id.label("task_id"),
-                DocMaskingTaskFile.output_path.label("output_path"),
-                DocMaskingTaskFile.output_file_name.label("output_file_name"),
-                DocMaskingTaskFile.file_size.label("file_size"),
-                DocMaskingTaskFile.masked_at.label("masked_at"),
-                DocMaskingTaskFile.text_entities_count.label("text_entities_count"),
-                DocMaskingTaskFile.image_entities_count.label("image_entities_count"),
-                DocMaskingTaskFile.raner_model_key.label("raner_model_key"),
-                DocMaskingTaskFile.image_engine.label("image_engine"),
-                DocMaskingTaskFile.audio_model.label("audio_model"),
-                DocMaskingTaskFile.face_model.label("face_model"),
-                DocMaskingTask.name.label("task_name"),
-                DocMaskingTask.mode.label("mode"),
-            )
-            .join(DocMaskingTask, DocMaskingTask.id == DocMaskingTaskFile.task_id)
-            .where(
-                DocMaskingTaskFile.tenant_id == current_tenant_id,
-                DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
-                DocMaskingTaskFile.output_path.is_not(None),
-                db.or_(*where_clauses),
-            )
-            # Oldest first: the file list renders versions chronologically
-            # and marks the final entry as the latest version.
-            .order_by(DocMaskingTaskFile.masked_at.asc().nullslast(), DocMaskingTaskFile.id.asc())
-        ).all()
-
-        def _norm_key(p: str) -> str:
-            """Filemanager:// identifiers are stable & case-sensitive;
-            local absolute paths stay Windows-case-folded."""
-            if p.startswith(LIBRARY_FILE_PREFIX):
-                return p
-            return p.lower() if os.name == "nt" else p
-
-        mappings: dict[str, list[dict]] = {}
-        for row in rows:
-            key = _norm_key(row.file_path)
-            mappings.setdefault(key, []).append(
-                {
-                    "task_file_id": row.task_file_id,
-                    "task_id": row.task_id,
-                    "task_name": row.task_name,
-                    "mode": row.mode,
-                    "raner_model_key": row.raner_model_key,
-                    "image_engine": row.image_engine,
-                    "audio_model": row.audio_model,
-                    "face_model": row.face_model,
-                    "output_path": row.output_path,
-                    "output_file_name": row.output_file_name,
-                    "file_size": row.file_size,
-                    "masked_at": row.masked_at.isoformat() if row.masked_at else None,
-                    "text_entities_count": row.text_entities_count,
-                    "image_entities_count": row.image_entities_count,
-                }
-            )
-
-        return {"mappings": mappings}, 200
+        payload = request.get_json(silent=True) or {}
+        raw = payload.get("file_paths") or []
+        if not isinstance(raw, list):
+            return {"error": "file_paths must be a list"}, 400
+        raw_paths = [p for p in raw if isinstance(p, str)][:1000]
+        return {"mappings": _build_masking_mappings(raw_paths, current_tenant_id)}, 200
 
 
 def _entity_list(value: Any) -> list[dict]:

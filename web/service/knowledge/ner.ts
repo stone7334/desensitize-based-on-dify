@@ -178,6 +178,26 @@ export function savePiIDetectionMode(data: SavePIIDetectionModeRequest): Promise
   return post<SavePIIDetectionModeResponse>('/inner/raner/code-dictionary', { body: data })
 }
 
+// Ollama plugin request read timeout (seconds). The value is hard-coded in
+// the installed Ollama plugin; saving patches the plugin files on the server.
+export type OllamaTimeoutConfig = {
+  timeout: number
+  default: number
+  min: number
+  max: number
+  plugin_available: boolean
+}
+
+export function fetchOllamaTimeout(): Promise<OllamaTimeoutConfig> {
+  return withReadableError(get<OllamaTimeoutConfig>('/inner/raner/ollama-timeout'))
+}
+
+export function saveOllamaTimeout(timeout: number): Promise<{ timeout: number }> {
+  return withReadableError(post<{ timeout: number }>('/inner/raner/ollama-timeout', {
+    body: { timeout },
+  }))
+}
+
 // ---------------------------------------------------------------------------
 // Local RaNER model directories
 //

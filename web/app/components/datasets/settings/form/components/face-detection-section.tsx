@@ -307,8 +307,11 @@ const FaceDetectionSection = () => {
                   <div className="flex items-center gap-2">
                     <Input
                       value={modelDir}
-                      readOnly
                       title={modelDir}
+                      onChange={(e) => {
+                        setModelDir(e.target.value)
+                        setModelDirExists(true)
+                      }}
                       className="grow font-mono text-xs"
                     />
                     {!modelDirExists && (
