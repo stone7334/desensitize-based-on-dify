@@ -668,12 +668,6 @@ def _mark_task_failed_globally(task_id: str, error: Exception):
             )
             or 0
         )
-        earliest_started = db.session.scalar(
-            select(func.min(DetectionTaskFile.started_at)).where(
-                DetectionTaskFile.task_id == task_id,
-                DetectionTaskFile.started_at.isnot(None),
-            )
-        )
         update_vals = {
             "status": TaskStatus.FAILED,
             "completed_files": completed_count,
@@ -687,8 +681,6 @@ def _mark_task_failed_globally(task_id: str, error: Exception):
             "completed_at": now,
             "current_file_indexing_status": None,
         }
-        if earliest_started:
-            update_vals["started_at"] = earliest_started
         db.session.execute(
             DetectionTask.__table__.update()
             .where(
@@ -884,10 +876,11 @@ def _run_detection_task_impl(self, task_id: str):
         )
 
         # Aggregate totals from whatever files already finished (covers
-        # the resume-after-interrupt case).  started_at / completed_at
-        # are derived from the files so they remain accurate across
-        # stop/resume cycles.  processing_started_at is preserved so
-        # tok/s averages skip queuing time consistently.
+        # the resume-after-interrupt case).  completed_at is derived from
+        # the files; started_at is cleared here and re-stamped by the first
+        # file that enters DETECTING in this run, so a re-run never inherits
+        # the previous run's start time.  processing_started_at is preserved
+        # so tok/s averages skip queuing time consistently.
         completed_count = (
             db.session.scalar(
                 select(func.count(DetectionTaskFile.id)).where(
@@ -930,12 +923,6 @@ def _run_detection_task_impl(self, task_id: str):
             )
             or 0.0
         )
-        earliest_started = db.session.scalar(
-            select(func.min(DetectionTaskFile.started_at)).where(
-                DetectionTaskFile.task_id == task_id,
-                DetectionTaskFile.started_at.isnot(None),
-            )
-        )
         latest_completed = db.session.scalar(
             select(func.max(DetectionTaskFile.completed_at)).where(
                 DetectionTaskFile.task_id == task_id,
@@ -945,6 +932,9 @@ def _run_detection_task_impl(self, task_id: str):
 
         task_update = {
             "status": TaskStatus.RUNNING,
+            # Cleared until the first file enters DETECTING in this run (see
+            # Stage 2 below), which re-stamps it with this run's start time.
+            "started_at": None,
             "current_file_index": 0,
             "current_file_name": None,
             "current_chunk_index": 0,
@@ -962,8 +952,6 @@ def _run_detection_task_impl(self, task_id: str):
             "live_llm_latency": token_llm_latency_sum,
             "last_snapshot_at": None,
         }
-        if earliest_started is not None:
-            task_update["started_at"] = earliest_started
         # Only clear completed_at if no files are done yet; otherwise keep
         # the latest finished-at so the UI doesn't drop historical timing.
         if latest_completed is not None:
@@ -1294,6 +1282,9 @@ def _run_detection_task_impl(self, task_id: str):
                     current_file_indexing_status=None,
                     current_file_completed_segments=completed_segments,
                     current_file_total_segments=total_segments,
+                    # First file entering DETECTING in this run stamps the
+                    # task's start time (re-runs clear it at claim).
+                    started_at=func.coalesce(DetectionTask.__table__.c.started_at, detection_started_at),
                 )
             )
             db.session.commit()
@@ -1348,12 +1339,6 @@ def _run_detection_task_impl(self, task_id: str):
                     )
                     or 0.0
                 )
-                earliest_started = db.session.scalar(
-                    select(func.min(DetectionTaskFile.started_at)).where(
-                        DetectionTaskFile.task_id == task_id,
-                        DetectionTaskFile.started_at.isnot(None),
-                    )
-                )
                 total_failed += 1
                 db.session.execute(
                     DetectionTaskFile.__table__.update()
@@ -1378,8 +1363,6 @@ def _run_detection_task_impl(self, task_id: str):
                     "completed_at": aborted_at,
                     "current_file_indexing_status": None,
                 }
-                if earliest_started:
-                    task_abort_update["started_at"] = earliest_started
                 db.session.execute(
                     DetectionTask.__table__.update().where(DetectionTask.id == task_id).values(**task_abort_update)
                 )
@@ -1496,14 +1479,6 @@ def _run_detection_task_impl(self, task_id: str):
                 or 0.0
             )
 
-            # Update task started_at from earliest file started_at
-            earliest_started = db.session.scalar(
-                select(func.min(DetectionTaskFile.started_at)).where(
-                    DetectionTaskFile.task_id == task_id,
-                    DetectionTaskFile.started_at.isnot(None),
-                )
-            )
-
             # Update task completed_at to latest file completed_at
             latest_completed = db.session.scalar(
                 select(func.max(DetectionTaskFile.completed_at)).where(
@@ -1524,8 +1499,6 @@ def _run_detection_task_impl(self, task_id: str):
                 "live_completion_tokens": total_file_completion,
                 "live_llm_latency": total_file_llm_latency,
             }
-            if earliest_started:
-                update_values["started_at"] = earliest_started
             if latest_completed:
                 update_values["completed_at"] = latest_completed
 
@@ -1564,13 +1537,6 @@ def _run_detection_task_impl(self, task_id: str):
             or 0.0
         )
 
-        earliest_started = db.session.scalar(
-            select(func.min(DetectionTaskFile.started_at)).where(
-                DetectionTaskFile.task_id == task_id,
-                DetectionTaskFile.started_at.isnot(None),
-            )
-        )
-
         latest_completed = (
             db.session.scalar(
                 select(func.max(DetectionTaskFile.completed_at)).where(
@@ -1596,8 +1562,6 @@ def _run_detection_task_impl(self, task_id: str):
             "live_completion_tokens": total_file_completion,
             "live_llm_latency": total_file_llm_latency,
         }
-        if earliest_started:
-            update_data["started_at"] = earliest_started
 
         db.session.execute(DetectionTask.__table__.update().where(DetectionTask.id == task_id).values(**update_data))
         db.session.commit()

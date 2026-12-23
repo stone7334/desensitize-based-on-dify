@@ -112,6 +112,7 @@ export type ICurrentWorkspace = Omit<IWorkspace, 'current'> & {
   trial_end_reason?: string
   custom_role_id?: string | null
   accessible_menus?: string[]
+  accessible_buttons?: string[]
   custom_config?: {
     remove_webapp_brand?: boolean
     replace_webapp_logo?: string

@@ -59,6 +59,10 @@ from internal.image_mask.burn_in import char_mask_rects, load_mask_char_rules, p
 from internal.masking_common import (
     MaskingDetectionError,
     MaskingInterruptedError,
+    ProgressCallback,
+    ProgressCallbackInput,
+    ProgressUnitDetail,
+    adapt_progress_cb,
     load_batch_max_chars,
     load_batch_split,
     load_pdf_blackbox_enabled,
@@ -440,7 +444,7 @@ def mask_pdf_file(
     tenant_id: str,
     mode: str,
     scope_ctx=None,
-    progress_cb: Callable[[int, int], None] | None = None,
+    progress_cb: ProgressCallbackInput | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
     file_ext: str | None = None,
 ) -> tuple[PdfMaskedOutput, dict]:
@@ -512,8 +516,9 @@ def mask_pdf_file(
         mask_chars = None if pdf_blackbox else load_text_mask_chars()
 
     done = 0
-    if progress_cb:
-        progress_cb(done, total_units)
+    report_progress = adapt_progress_cb(progress_cb)
+    if report_progress is not None:
+        report_progress(done, total_units, None)
 
     for page_index, page in enumerate(pages):
         if should_stop_cb and should_stop_cb():
@@ -527,14 +532,14 @@ def mask_pdf_file(
                 pdf, page, page_index, tenant_id, mode, scope_ctx,
                 text_entity_details, image_engine, image_entity_details,
                 char_rules, batch_split, batch_max_chars, pdf_blackbox,
-                mask_chars, progress_cb, done, total_units, face_mask_enabled,
+                mask_chars, report_progress, done, total_units, face_mask_enabled,
             )
             images_masked += embedded_masked
         else:
             done, images_masked = _mask_image_page(
                 pdf, page, page_index, tenant_id, mode,
                 image_engine, image_entity_details, images_masked,
-                char_rules, progress_cb, done, total_units, face_mask_enabled,
+                char_rules, report_progress, done, total_units, face_mask_enabled,
             )
 
     stats = {
@@ -557,7 +562,7 @@ def _mask_text_page(
     batch_max_chars: int,
     pdf_blackbox: bool,
     mask_chars: tuple[str, str] | None,
-    progress_cb: Callable[[int, int], None] | None,
+    progress_cb: ProgressCallback | None,
     done: int,
     total_units: int,
     face_mask_enabled: bool,
@@ -673,7 +678,14 @@ def _mask_text_page(
     # text batch in docx_mask).
     done += 1
     if progress_cb:
-        progress_cb(done, total_units)
+        detail: ProgressUnitDetail = {
+            "unit_kind": "page",
+            "chars": len(page_text),
+            "unit_start": page_index + 1,
+            "unit_end": page_index + 1,
+            "unit_count": 1,
+        }
+        progress_cb(done, total_units, detail)
 
     # Mask any image objects embedded in this text page (e.g. a scanned ID
     # card pasted into a text-based PDF). Each image object is decoded and
@@ -690,7 +702,7 @@ def _mask_image_page(
     pdf, page, page_index: int, tenant_id: str, mode: str,
     engine, entity_details: list[dict], images_masked: int,
     char_rules: dict[str, str | None] | None,
-    progress_cb: Callable[[int, int], None] | None,
+    progress_cb: ProgressCallback | None,
     done: int,
     total_units: int,
     face_mask_enabled: bool,
@@ -818,7 +830,13 @@ def _mask_image_page(
 
     done += 1
     if progress_cb:
-        progress_cb(done, total_units)
+        page_detail: ProgressUnitDetail = {
+            "unit_kind": "page",
+            "unit_start": page_index + 1,
+            "unit_end": page_index + 1,
+            "unit_count": 1,
+        }
+        progress_cb(done, total_units, page_detail)
     return done, images_masked
 
 
@@ -826,7 +844,7 @@ def _mask_embedded_images(
     pdf, page, page_index: int, tenant_id: str, mode: str,
     engine, entity_details: list[dict],
     char_rules: dict[str, str | None] | None,
-    progress_cb: Callable[[int, int], None] | None,
+    progress_cb: ProgressCallback | None,
     done: int,
     total_units: int,
     face_mask_enabled: bool,
@@ -857,7 +875,7 @@ def _mask_embedded_images(
             bitmap = image_object.get_bitmap(render=True)
         if bitmap is None:
             if progress_cb:
-                progress_cb(done, total_units)
+                progress_cb(done, total_units, {"unit_kind": "image"})
             continue
 
         pixel_image = bitmap.to_pil()
@@ -971,7 +989,7 @@ def _mask_embedded_images(
             entity_details.append(detail)
 
         if progress_cb:
-            progress_cb(done, total_units)
+            progress_cb(done, total_units, {"unit_kind": "image"})
 
     return done, images_masked
 

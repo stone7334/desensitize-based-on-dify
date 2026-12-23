@@ -98,7 +98,7 @@ const OneMoreStep = () => {
         interface_language: state.interface_language,
         timezone: state.timezone,
       })
-      router.push('/apps')
+      router.push('/datasets')
     }
     catch (error: unknown) {
       if (hasStatus(error) && error.status === 400)

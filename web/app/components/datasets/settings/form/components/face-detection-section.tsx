@@ -10,6 +10,7 @@ import { Switch } from '@langgenius/dify-ui/switch'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import {
   browseDirectories,
   fetchCodeDictionary,
@@ -37,6 +38,7 @@ type DirectoryPickerState = {
 
 const FaceDetectionSection = () => {
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
 
   const [faceMaskEnabled, setFaceMaskEnabled] = useState(false)
   const [minConfidence, setMinConfidence] = useState(DEFAULT_MIN_CONFIDENCE)
@@ -275,7 +277,15 @@ const FaceDetectionSection = () => {
         </div>
 
         <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
-          <Button variant="primary" size="small" onClick={handleSave} loading={saving}>
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('face.save_settings', e))
+                handleSave()
+            }}
+            loading={saving}
+          >
             {saving ? '保存中...' : '保存'}
           </Button>
         </div>
@@ -338,7 +348,15 @@ const FaceDetectionSection = () => {
         </div>
 
         <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
-          <Button variant="primary" size="small" onClick={handleSaveModel} loading={savingModel}>
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('face.save_model', e))
+                handleSaveModel()
+            }}
+            loading={savingModel}
+          >
             {savingModel ? '保存中...' : '保存'}
           </Button>
         </div>

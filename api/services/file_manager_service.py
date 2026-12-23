@@ -43,13 +43,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from extensions.ext_database import db
 from models.code_dictionary import CodeDictionary
 from models.dataset import Document
-from models.doc_masking_task import DocMaskingTaskFile, DocMaskingTaskFileStatus
+from models.doc_masking_task import DocMaskingTask, DocMaskingTaskFile, DocMaskingTaskFileStatus
 from models.model import UploadFile
 from models.user_upload import UserUploadFile, UserUploadFolder
 
@@ -85,6 +85,12 @@ SYSTEM_FOLDER_NAMES: dict[str, str] = {
 # download/preview routes can resolve the underlying storage object.
 DATASET_DOC_ID_PREFIX = "ds-"   # 02 速检文档（系统库）→ documents + upload_files
 MASKED_FILE_ID_PREFIX = "msk-"  # 03 脱敏后文档（系统库）→ doc_masking_task_files
+
+# 文档库文件标识：``filemanager://<file_id>/<original_name>``。脱敏任务文件
+# 用这个字符串路径关联源文件（没有外键级联），删除源文件时按此前缀反查。
+# 与 delete_audit_service / doc_masking_tasks 中的同名常量保持一致（service
+# 层不 import controller）。
+LIBRARY_FILE_PREFIX = "filemanager://"
 
 # ``source`` markers serialized on file rows.  The frontend hides the
 # selection checkbox and delete action for anything other than 'user'
@@ -435,6 +441,42 @@ class LibraryFileRow:
     created_at: datetime | None
     updated_at: datetime | None
     source: str
+
+
+def _recount_masking_tasks(task_ids: set[str]) -> None:
+    """Recompute the three per-task counters after masked rows were deleted.
+
+    Mirrors ``doc_masking_tasks._recount_task_files`` (same口径: total = all
+    rows, completed = MASKED, failed = FAILED).  Task rows themselves are
+    kept: a task emptied by the deletion just shows 0 files in the task list.
+    Caller owns the transaction/commit.
+    """
+    if not task_ids:
+        return
+
+    def count_by_task(status: str | None = None) -> dict[str, int]:
+        stmt = (
+            select(DocMaskingTaskFile.task_id, func.count(DocMaskingTaskFile.id))
+            .where(DocMaskingTaskFile.task_id.in_(task_ids))
+            .group_by(DocMaskingTaskFile.task_id)
+        )
+        if status is not None:
+            stmt = stmt.where(DocMaskingTaskFile.status == status)
+        return {task_id: int(cnt) for task_id, cnt in db.session.execute(stmt).all()}
+
+    total_by_task = count_by_task()
+    completed_by_task = count_by_task(DocMaskingTaskFileStatus.MASKED)
+    failed_by_task = count_by_task(DocMaskingTaskFileStatus.FAILED)
+    for task_id in task_ids:
+        db.session.execute(
+            DocMaskingTask.__table__.update()
+            .where(DocMaskingTask.id == task_id)
+            .values(
+                total_files=total_by_task.get(task_id, 0),
+                completed_files=completed_by_task.get(task_id, 0),
+                failed_files=failed_by_task.get(task_id, 0),
+            )
+        )
 
 
 class FileManagerService:
@@ -1128,16 +1170,22 @@ class FileManagerService:
         dataset_id: str,
         owner_id: str,
         file_ids: list[str],
-    ) -> tuple[int, list[str]]:
-        """Delete the given files owned by the user.
+    ) -> tuple[int, list[str], list[str]]:
+        """Delete the given files owned by the user and their masked versions.
 
-        Returns ``(deleted_count, deleted_storage_keys)`` so the caller can
-        remove the corresponding storage objects after the DB commit.
-        Files not owned by the user are silently skipped — the response
-        count reflects only rows actually deleted.
+        脱敏副本（``datasets_doc_masking_task_files``）通过
+        ``filemanager://<file_id>/<name>`` 字符串路径关联源文件、没有外键级联，
+        所以这里按前缀把源文件的全部脱敏版本行一并删掉（前缀匹配也覆盖改名
+        前的历史版本），并重算受影响任务的计数列。行删掉后产物本体还在
+        storage（或历史本地磁盘路径）里，由调用方在 commit 之后清理。
+
+        Returns ``(deleted_count, deleted_storage_keys, masked_output_paths)``
+        so the caller can remove the corresponding storage objects/artifacts
+        after the DB commit.  Files not owned by the user are silently skipped
+        — the response count reflects only rows actually deleted.
         """
         if not file_ids:
-            return 0, []
+            return 0, [], []
         rows = db.session.scalars(
             select(UserUploadFile).where(
                 UserUploadFile.id.in_(file_ids),
@@ -1147,10 +1195,29 @@ class FileManagerService:
             )
         ).all()
         storage_keys = [row.storage_key for row in rows]
+        masked_output_paths: list[str] = []
+        if rows:
+            masked_rows = db.session.scalars(
+                select(DocMaskingTaskFile).where(
+                    DocMaskingTaskFile.tenant_id == tenant_id,
+                    DocMaskingTaskFile.dataset_id == dataset_id,
+                    or_(
+                        *[
+                            DocMaskingTaskFile.file_path.like(f"{LIBRARY_FILE_PREFIX}{row.id}/%")
+                            for row in rows
+                        ]
+                    ),
+                )
+            ).all()
+            masked_output_paths = [r.output_path for r in masked_rows if r.output_path]
+            affected_task_ids = {r.task_id for r in masked_rows}
+            for masked_row in masked_rows:
+                db.session.delete(masked_row)
+            _recount_masking_tasks(affected_task_ids)
         for row in rows:
             db.session.delete(row)
         db.session.commit()
-        return len(rows), storage_keys
+        return len(rows), storage_keys, masked_output_paths
 
     # ------------------------------------------------------------------
     # Same-name conflicts (same folder, same owner)

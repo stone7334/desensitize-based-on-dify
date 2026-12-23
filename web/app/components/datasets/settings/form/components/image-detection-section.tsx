@@ -12,6 +12,7 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SkeletonRectangle } from '@/app/components/base/skeleton'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import { ACCOUNT_SETTING_TAB } from '@/app/components/header/account-setting/constants'
 import { useModalContext } from '@/context/modal-context'
 import {
@@ -80,6 +81,7 @@ const cardBase = 'rounded-xl border-[0.5px] border-divider-deep bg-components-pa
 
 const ImageDetectionSection = () => {
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
   const { setShowAccountSettingModal } = useModalContext()
 
   // ---- Local form state (all edits are local-only until Save is clicked) ----
@@ -554,7 +556,15 @@ const ImageDetectionSection = () => {
 
         {/* Card 1 bottom: Save */}
         <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
-          <Button variant="primary" size="small" onClick={handleSaveSettings} loading={savingSettings}>
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('image.save_settings', e))
+                handleSaveSettings()
+            }}
+            loading={savingSettings}
+          >
             {savingSettings ? '保存中...' : '保存'}
           </Button>
         </div>
@@ -742,7 +752,15 @@ const ImageDetectionSection = () => {
 
         {/* Card 1b bottom: Save */}
         <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
-          <Button variant="primary" size="small" onClick={handleSaveImageEngine} loading={savingImageEngine}>
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('image.save_engine', e))
+                handleSaveImageEngine()
+            }}
+            loading={savingImageEngine}
+          >
             {savingImageEngine ? '保存中...' : '保存'}
           </Button>
         </div>
@@ -841,10 +859,25 @@ const ImageDetectionSection = () => {
 
         {/* Card 2 bottom: 恢复默认 + Save */}
         <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
-          <Button variant="secondary" size="small" onClick={handleResetDefault}>
+          <Button
+            variant="secondary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('image.reset_vl_prompt', e))
+                handleResetDefault()
+            }}
+          >
             恢复默认
           </Button>
-          <Button variant="primary" size="small" onClick={handleSavePrompt} loading={savingPrompt}>
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('image.save_vl_prompt', e))
+                handleSavePrompt()
+            }}
+            loading={savingPrompt}
+          >
             {savingPrompt ? '保存中...' : '保存'}
           </Button>
         </div>
@@ -920,7 +953,15 @@ const ImageDetectionSection = () => {
 
         {/* Card 3 bottom: Save */}
         <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
-          <Button variant="primary" size="small" onClick={handleSaveOcrBatch} loading={savingOcrBatch}>
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('image.save_ocr_batch', e))
+                handleSaveOcrBatch()
+            }}
+            loading={savingOcrBatch}
+          >
             {savingOcrBatch ? '保存中...' : '保存'}
           </Button>
         </div>

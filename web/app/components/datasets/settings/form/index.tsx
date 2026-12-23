@@ -2,6 +2,7 @@
 import { Button } from '@langgenius/dify-ui/button'
 import { useTranslation } from 'react-i18next'
 import Divider from '@/app/components/base/divider'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import BasicInfoSection from './components/basic-info-section'
 import ExternalKnowledgeSection from './components/external-knowledge-section'
 import IndexingSection from './components/indexing-section'
@@ -9,6 +10,7 @@ import { useFormState } from './hooks/use-form-state'
 
 const Form = () => {
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
   const {
     // Context values
     currentDataset,
@@ -127,7 +129,10 @@ const Form = () => {
             variant="primary"
             loading={loading}
             disabled={loading}
-            onClick={handleSave}
+            onClick={(e) => {
+              if (guardButton('base_params.save', e))
+                handleSave()
+            }}
           >
             {t('form.save', { ns: 'datasetSettings' })}
           </Button>

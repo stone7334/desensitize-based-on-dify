@@ -550,6 +550,7 @@
   "form.xlsxSegment.rowLimit.title": "Row render limit",
   "form.xlsxSegment.save.btn": "Save",
   "form.xlsxSegment.save.desc": "Parameters are stored as independent code_dictionary rows; only changed fields are written back.",
+  "form.xlsxSegment.save.saving": "Saving...",
   "form.xlsxSegment.save.title": "Save all changes",
   "form.xlsxSegment.saveError": "Failed to save Excel segmentation strategy",
   "form.xlsxSegment.saveNoChange": "Nothing changed — save skipped",

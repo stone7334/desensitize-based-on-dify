@@ -938,12 +938,19 @@ class DetectionTaskRunApi(Resource):
                     ]
                 ),
             )
-            .values(status=TaskFileStatus.PENDING)
+            .values(
+                status=TaskFileStatus.PENDING,
+                # A re-run starts timing from scratch: clear stale timestamps
+                # left by the previous failed run.
+                started_at=None,
+                completed_at=None,
+            )
         )
 
-        # Re-aggregate task-level counters from existing files so UI
-        # totals (completed_files, total_tokens, started_at) remain
-        # consistent across stop/resume cycles.
+        # Re-aggregate task-level counters from existing files so UI totals
+        # (completed_files, total_tokens) remain consistent across stop/resume
+        # cycles.  started_at is deliberately NOT carried over: it is cleared
+        # above and re-stamped from this run's files by the worker.
         completed_count = (
             db.session.scalar(
                 select(func.count(DetectionTaskFile.id)).where(
@@ -986,13 +993,6 @@ class DetectionTaskRunApi(Resource):
             )
             or 0.0
         )
-        earliest_started = db.session.scalar(
-            select(func.min(DetectionTaskFile.started_at)).where(
-                DetectionTaskFile.task_id == task_id_str,
-                DetectionTaskFile.started_at.isnot(None),
-            )
-        )
-
         # Restart goes through the serial execution gate: the task is
         # re-queued as PENDING and the worker claims it (PENDING → RUNNING)
         # only when no other detection task of this tenant is executing, so
@@ -1020,9 +1020,15 @@ class DetectionTaskRunApi(Resource):
             # finished task; otherwise leave it null because it will be
             # re-derived at the end of the worker.
             "completed_at": None,
+            # A re-run never inherits the previous run's start time:
+            # started_at is re-stamped from this run's files by the worker.
+            "started_at": None,
         }
-        if earliest_started is not None:
-            task_update["started_at"] = earliest_started
+        if getattr(task, "kind", TaskKind.BATCH) == TaskKind.OFFLINE_BATCH:
+            # Offline tasks derive timing from processing_started_at (see
+            # tasks/offline_detection_task.py); clear the stale claim boundary
+            # so a re-run that crashes before claim cannot pick old files.
+            task_update["processing_started_at"] = None
 
         task.status = TaskStatus.PENDING
         db.session.execute(

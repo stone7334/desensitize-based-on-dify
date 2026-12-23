@@ -9,6 +9,7 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { useParams } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import { fetchAllowedExtensions, fetchLimits, updateAllowedExtensions, updateLimits } from '@/service/knowledge/file-manager'
 
 const rowClass = 'flex gap-x-1'
@@ -109,6 +110,7 @@ const FIELDS: LimitField[] = [
 const UploadStorageSection = () => {
   // eslint-disable-next-line unused-imports/no-unused-vars -- 保留翻译函数以备后续文案国际化
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
   const params = useParams()
   const datasetId = String(params?.datasetId ?? '')
 
@@ -327,7 +329,10 @@ const UploadStorageSection = () => {
           <Button
             variant="primary"
             size="small"
-            onClick={handleSave}
+            onClick={(e) => {
+              if (guardButton('storage.save', e))
+                handleSave()
+            }}
             loading={saving}
             disabled={loading}
           >

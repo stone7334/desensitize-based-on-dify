@@ -17,7 +17,7 @@ const Home = async ({ searchParams }: HomePageProps) => {
     urlSearchParams.set(key, value)
   })
   const queryString = urlSearchParams.toString()
-  redirect(queryString ? `/apps?${queryString}` : '/apps')
+  redirect(queryString ? `/datasets?${queryString}` : '/datasets')
 }
 
 export default Home

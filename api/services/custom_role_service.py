@@ -43,6 +43,7 @@ MenuKey = Literal[
     "tools",
     "plugins",
     "members",
+    "settings",
     "cross_dataset_view",
 ]
 
@@ -51,6 +52,57 @@ MenuKey = Literal[
 # datasets of the tenant. Excluded from every built-in menu set, so built-in
 # roles keep the dataset-scoped behaviour and only custom roles opt in.
 CROSS_DATASET_MENU_KEY = "cross_dataset_view"
+
+# Settings-page button registry (dataset settings tabs). ``group`` mirrors the
+# tab grouping shown in the role edit modal; labels live on the frontend.
+BUTTON_REGISTRY: list[dict[str, str]] = [
+    {"key": "base_params.save", "group": "base_params"},
+    {"key": "mp.select_all", "group": "mp_scope"},
+    {"key": "mp.clear_all", "group": "mp_scope"},
+    {"key": "mp.expand_all", "group": "mp_scope"},
+    {"key": "mp.collapse_all", "group": "mp_scope"},
+    {"key": "mp.preview_prompt", "group": "mp_scope"},
+    {"key": "mp.load_snapshot", "group": "mp_scope"},
+    {"key": "mp.save_snapshot", "group": "mp_scope"},
+    {"key": "mp.delete_snapshot", "group": "mp_scope"},
+    {"key": "mp.save_apply", "group": "mp_scope"},
+    {"key": "mp.add_type", "group": "mp_scope"},
+    {"key": "mp.edit_type", "group": "mp_scope"},
+    {"key": "mp.delete_type", "group": "mp_scope"},
+    {"key": "mp.edit_level", "group": "mp_scope"},
+    {"key": "mp.edit_static_tip", "group": "mp_scope"},
+    {"key": "mp.save_static_section", "group": "mp_scope"},
+    {"key": "text.save_detection_model", "group": "text_detection"},
+    {"key": "text.save_ollama_timeout", "group": "text_detection"},
+    {"key": "text.add_regex_rule", "group": "text_detection"},
+    {"key": "text.save_regex_rule", "group": "text_detection"},
+    {"key": "text.edit_regex_rule", "group": "text_detection"},
+    {"key": "text.delete_regex_rule", "group": "text_detection"},
+    {"key": "text.save_mask_style", "group": "text_detection"},
+    {"key": "image.save_settings", "group": "image_detection"},
+    {"key": "image.save_engine", "group": "image_detection"},
+    {"key": "image.reset_vl_prompt", "group": "image_detection"},
+    {"key": "image.save_vl_prompt", "group": "image_detection"},
+    {"key": "image.save_ocr_batch", "group": "image_detection"},
+    {"key": "xlsx.save_row_limit", "group": "xlsx_segment"},
+    {"key": "xlsx.save_row_level", "group": "xlsx_segment"},
+    {"key": "xlsx.save_cell_fallback", "group": "xlsx_segment"},
+    {"key": "xlsx.save_output", "group": "xlsx_segment"},
+    {"key": "wordpdf.save", "group": "wordpdf_segment"},
+    {"key": "face.save_settings", "group": "face_detection"},
+    {"key": "face.save_model", "group": "face_detection"},
+    {"key": "audio.save_asr", "group": "audio_detection"},
+    {"key": "audio.save_model", "group": "audio_detection"},
+    {"key": "audio.save_strategy", "group": "audio_detection"},
+    {"key": "audio.save_sound", "group": "audio_detection"},
+    {"key": "video.save_basic", "group": "video_detection"},
+    {"key": "video.save_dedup", "group": "video_detection"},
+    {"key": "video.save_refine", "group": "video_detection"},
+    {"key": "video.save_mask", "group": "video_detection"},
+    {"key": "video.save_ocr_batch", "group": "video_detection"},
+    {"key": "storage.save", "group": "storage"},
+]
+BUTTON_KEYS: frozenset[str] = frozenset(item["key"] for item in BUTTON_REGISTRY)
 
 MENU_MIN_ROLE: dict[str, TenantAccountRole] = {
     # explore/apps/tools/plugins are visible to plain normal members in the
@@ -68,6 +120,7 @@ MENU_MIN_ROLE: dict[str, TenantAccountRole] = {
     "tools": TenantAccountRole.NORMAL,
     "plugins": TenantAccountRole.NORMAL,
     "members": TenantAccountRole.ADMIN,
+    "settings": TenantAccountRole.NORMAL,
     "cross_dataset_view": TenantAccountRole.NORMAL,
 }
 
@@ -82,6 +135,7 @@ _DATASET_OPERATOR_MENUS = [
     "offline_detection",
     "file_masking",
     "plugins",
+    "settings",
 ]
 
 _ROLE_ORDER = [
@@ -97,6 +151,11 @@ class CustomRoleService:
     def get_menu_registry() -> list[dict[str, str]]:
         """Registry payload for the console UI (menu key + minimum tier)."""
         return [{"key": key, "min_role": role.value} for key, role in MENU_MIN_ROLE.items()]
+
+    @staticmethod
+    def get_button_registry() -> list[dict[str, str]]:
+        """Registry payload for the role UI (settings button key + tab group)."""
+        return [dict(item) for item in BUTTON_REGISTRY]
 
     @staticmethod
     def get_builtin_menus(role: TenantAccountRole) -> list[str]:
@@ -155,8 +214,23 @@ class CustomRoleService:
         return cleaned
 
     @staticmethod
-    def create_custom_role(tenant_id: str, name: str, menus: list[str], description: str | None = None) -> CustomRole:
+    def _validate_buttons(buttons: list[str]) -> list[str]:
+        cleaned = list(dict.fromkeys(button for button in buttons if isinstance(button, str)))
+        unknown = [button for button in cleaned if button not in BUTTON_KEYS]
+        if unknown:
+            raise ValueError(f"Unknown button keys: {', '.join(unknown)}")
+        return cleaned
+
+    @staticmethod
+    def create_custom_role(
+        tenant_id: str,
+        name: str,
+        menus: list[str],
+        description: str | None = None,
+        buttons: list[str] | None = None,
+    ) -> CustomRole:
         menus = CustomRoleService._validate_menus(menus)
+        cleaned_buttons = CustomRoleService._validate_buttons(buttons or [])
         name = (name or "").strip()
         if not name:
             raise ValueError("Role name is required.")
@@ -172,6 +246,7 @@ class CustomRoleService:
 
             role = CustomRole(tenant_id=tenant_id, name=name, description=description)
             role.menus = menus
+            role.buttons = cleaned_buttons
             session.add(role)
             session.commit()
             return role
@@ -183,6 +258,7 @@ class CustomRoleService:
         name: str | None = None,
         menus: list[str] | None = None,
         description: str | None = None,
+        buttons: list[str] | None = None,
     ) -> CustomRole:
         with Session(db.engine, expire_on_commit=False) as session:
             role = session.scalar(
@@ -209,6 +285,9 @@ class CustomRoleService:
 
             if description is not None:
                 role.description = description
+
+            if buttons is not None:
+                role.buttons = CustomRoleService._validate_buttons(buttons)
 
             if menus is not None:
                 role.menus = CustomRoleService._validate_menus(menus)
@@ -307,3 +386,39 @@ class CustomRoleService:
         so their lookups stay dataset-scoped.
         """
         return CROSS_DATASET_MENU_KEY in CustomRoleService.get_accessible_menus(tenant_id, role, custom_role_id)
+
+    @staticmethod
+    def get_accessible_buttons(tenant_id: str, role: TenantAccountRole, custom_role_id: str | None) -> list[str]:
+        """Effective settings-page button list for the current workspace identity.
+
+        Built-in roles (no custom role) keep full access to preserve existing
+        behaviour; custom roles are restricted to the buttons checked on them.
+        """
+        if custom_role_id:
+            role_row = CustomRoleService.get_custom_role(tenant_id, custom_role_id)
+            if role_row is not None:
+                return list(role_row.buttons)
+        return sorted(BUTTON_KEYS)
+
+    @staticmethod
+    def can_use_button(tenant_id: str, role: TenantAccountRole, custom_role_id: str | None, button_key: str) -> bool:
+        return button_key in CustomRoleService.get_accessible_buttons(tenant_id, role, custom_role_id)
+
+    @staticmethod
+    def can_account_use_button(tenant_id: str, account_id: str, button_key: str) -> bool:
+        """Resolve the member's tenant join and check one settings button key."""
+        join = db.session.scalar(
+            select(TenantAccountJoin)
+            .where(
+                TenantAccountJoin.tenant_id == tenant_id,
+                TenantAccountJoin.account_id == account_id,
+            )
+            .limit(1)
+        )
+        if join is None:
+            return False
+        try:
+            role = TenantAccountRole(join.role)
+        except ValueError:
+            return False
+        return CustomRoleService.can_use_button(tenant_id, role, join.custom_role_id, button_key)

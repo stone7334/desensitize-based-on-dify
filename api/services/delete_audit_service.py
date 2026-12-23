@@ -8,8 +8,9 @@ response, and the audit row survives any later rollback.
 Typical usage from a controller::
 
     snapshots = DeleteAuditService.snapshot_files(...)
-    deleted, storage_keys = FileManagerService.delete_files(...)
+    deleted, storage_keys, masked_output_paths = FileManagerService.delete_files(...)
     storage_results = {key: True/False after storage.delete(key)}
+    # masked_output_paths 是随源文件级联删除的脱敏产物，commit 后一并清理
     DeleteAuditService.record_file_deletions(
         ..., snapshots=snapshots, storage_results=storage_results, ...)
 """
@@ -108,7 +109,7 @@ class DeleteAuditService:
         ]
 
     # ------------------------------------------------------------------
-    # Related leftover (nothing cascades — count what remains)
+    # Related leftover (masked rows cascade; the rest stay — count what remains)
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -117,7 +118,10 @@ class DeleteAuditService:
 
         Task-file tables reference library files via the
         ``filemanager://<file_id>/<name>`` prefix; upload sessions share
-        the same ``storage_key``.  Only non-zero counts are returned.
+        the same ``storage_key``.  Masked rows are already deleted by
+        ``delete_files``, so they only show up here if a cascade failed;
+        detection task files still never cascade.  Only non-zero counts are
+        returned.
         """
         leftover: dict[str, int] = {}
         file_id = snapshot.get("file_id")

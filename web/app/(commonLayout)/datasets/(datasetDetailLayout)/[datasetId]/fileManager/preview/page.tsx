@@ -16,7 +16,7 @@ type IProps = {
   params: Promise<{ datasetId: string }>
 }
 
-const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'bmp', 'webp']
+const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'bmp', 'webp', 'tif', 'tiff']
 const AUDIO_EXTS = ['wav', 'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus']
 const VIDEO_EXTS = ['mp4', 'mov', 'm4v', 'webm']
 
@@ -26,8 +26,9 @@ const VIDEO_EXTS = ['mp4', 'mov', 'm4v', 'webm']
  * detectionOnly mode, fed bytes through their optional ``dataLoader`` prop.
  *
  * 两条取数通道：
- * - fileId 通道（原路径）：docx / xlsx / csv / pdf / txt / html，
- *   走 file-manager 的 preview 接口直出（csv 复用 xlsx 的 Univer 表格视图）。
+ * - fileId 通道（原路径）：doc / docx / xlsx / csv / pdf / txt / html，
+ *   走 file-manager 的 preview 接口直出（csv 复用 xlsx 的 Univer 表格视图；
+ *   doc 由后端转成 docx 字节后复用 docx 预览渲染）。
  * - path 通道（走 doc-masking 的 local-file-download，后端可做格式转换）：
  *   pptx → 后端 LibreOffice 转 PDF，前端复用 PdfFileCompare 渲染。
  *   path 用 `filemanager://<fileId>/<name>` 标识指向文档库存储对象——
@@ -177,7 +178,7 @@ const FileManagerPreviewPage = (props: IProps) => {
       />
     )
   }
-  if (extension === 'docx') {
+  if (extension === 'docx' || extension === 'doc') {
     return (
       <MaskingFileCompare
         key={fileId}

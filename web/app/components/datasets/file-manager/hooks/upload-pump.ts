@@ -54,6 +54,9 @@ let abortController: AbortController | null = null
 let submitting = false
 let allowedExts: Set<string> | null = null
 let allowedExtsDatasetId: string | null = null
+// Current run progress (module-level so it survives page switches).
+let runTotal = 0
+let runDone = 0
 const listeners = new Set<() => void>()
 
 // ---------------------------------------------------------------------------
@@ -82,6 +85,42 @@ export function isPumping(): boolean {
 
 export function activeUploadCount(): number {
   return Array.from(pool.values()).filter(e => !e.paused).length
+}
+
+export type UploadProgress = {
+  /** 1-based index of the file currently being uploaded. */
+  current: number
+  total: number
+  fileName: string
+}
+
+let progressSnapshot: UploadProgress | null = null
+
+/**
+ * Progress snapshot for the header indicator (useSyncExternalStore source).
+ * Module-level so switching back to the page restores the in-flight state;
+ * the snapshot is cached so repeated reads stay referentially stable.
+ */
+export function getUploadProgress(): UploadProgress | null {
+  if (!pumping || runTotal <= 0) {
+    progressSnapshot = null
+    return null
+  }
+  const sessionId = currentSessionId ?? nextQueuedSessionId()
+  const next: UploadProgress = {
+    current: Math.min(runDone + 1, runTotal),
+    total: runTotal,
+    fileName: sessionId ? pool.get(sessionId)?.file.name ?? '' : '',
+  }
+  if (
+    !progressSnapshot
+    || progressSnapshot.current !== next.current
+    || progressSnapshot.total !== next.total
+    || progressSnapshot.fileName !== next.fileName
+  ) {
+    progressSnapshot = next
+  }
+  return progressSnapshot
 }
 
 async function sha256(file: File): Promise<string> {
@@ -162,6 +201,10 @@ async function kick() {
   if (pumping)
     return
   pumping = true
+  if (runTotal === 0) {
+    runDone = 0
+    runTotal = Array.from(pool.values()).filter(e => !e.paused).length
+  }
   notify()
   try {
     while (true) {
@@ -172,8 +215,10 @@ async function kick() {
       if (!entry)
         break
       currentSessionId = sessionId
+      notify()
       try {
         await uploadOne(sessionId, entry)
+        runDone += 1
       }
       catch (e: unknown) {
         const msg = (e as Error)?.message || '上传失败'
@@ -182,10 +227,14 @@ async function kick() {
           // pool entry (resume from history then requires re-picking the
           // file, matching the existing hash-verified resume flow).
           pool.delete(sessionId)
+          runDone += 1
           failUpload(entry.datasetId, sessionId, msg).catch(() => {})
         }
-        // 'aborted' entries stay in the pool with paused=true — the user
-        // paused/canceled from 上传历史 and can resume later.
+        else {
+          // 'aborted' entries stay in the pool with paused=true — the user
+          // paused/canceled from 上传历史 and can resume later.
+          runTotal = Math.max(runDone, runTotal - 1)
+        }
       }
       finally {
         currentSessionId = null
@@ -196,6 +245,8 @@ async function kick() {
   finally {
     pumping = false
     currentSessionId = null
+    runTotal = 0
+    runDone = 0
     notify()
     updateBeforeunload()
   }
@@ -281,9 +332,12 @@ export function pausePumpedSession(sessionId: string): void {
   const entry = pool.get(sessionId)
   if (!entry)
     return
+  const wasActive = !entry.paused
   entry.paused = true
   if (currentSessionId === sessionId)
     abortController?.abort()
+  else if (wasActive)
+    runTotal = Math.max(runDone, runTotal - 1)
   notify()
 }
 
@@ -315,6 +369,8 @@ export async function resumePumpedSession(
     paused: false,
     conflictPolicy: existing?.conflictPolicy ?? 'rename',
   })
+  if (pumping)
+    runTotal += 1
   updateBeforeunload()
   notify()
   setTimeout(() => {
@@ -324,9 +380,12 @@ export async function resumePumpedSession(
 
 /** Cancel — drop the pool entry entirely; the caller talks to the backend. */
 export function cancelPumpedSession(sessionId: string): void {
+  const entry = pool.get(sessionId)
   pool.delete(sessionId)
   if (currentSessionId === sessionId)
     abortController?.abort()
+  else if (entry && !entry.paused)
+    runTotal = Math.max(runDone, runTotal - 1)
   updateBeforeunload()
   notify()
 }
@@ -541,6 +600,13 @@ export async function submitUploadFiles(
     cleanupOrphans(datasetId)
     updateBeforeunload()
     if (result.queued > 0) {
+      if (pumping) {
+        runTotal += result.queued
+      }
+      else {
+        runTotal = result.queued
+        runDone = 0
+      }
       notify()
       setTimeout(() => {
         kick().catch(() => {})

@@ -28,8 +28,10 @@ import hashlib
 import logging
 import mimetypes
 import os
+import pathlib
 import posixpath
 import re
+import tempfile
 from datetime import datetime
 from typing import Literal
 from urllib.parse import quote, unquote
@@ -41,9 +43,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from werkzeug.exceptions import Forbidden, NotFound
 
+from controllers.common.errors import DocConversionFailedError
 from controllers.common.schema import register_schema_model
 from controllers.console import console_ns
-from controllers.console.raner.doc_masking_tasks import LIBRARY_FILE_PREFIX
+from controllers.console.raner.doc_masking_tasks import (
+    LIBRARY_FILE_PREFIX,
+    _convert_tiff_to_png_bytes,
+    _delete_masked_artifact,
+)
 from controllers.console.wraps import account_initialization_required, setup_required
 from extensions.ext_database import db
 from extensions.ext_storage import storage
@@ -52,6 +59,7 @@ from models.dataset import Document
 from models.doc_masking_task import DocMaskingTaskFile, DocMaskingTaskFileStatus
 from models.model import UploadFile
 from models.user_upload import UserUploadFile, UserUploadFolder, UserUploadSession
+from services.custom_role_service import CustomRoleService
 from services.dataset_service import DatasetService
 from services.delete_audit_service import DeleteAuditService
 from services.file_manager_service import (
@@ -217,6 +225,19 @@ def _delete_storage_objects(storage_keys: list[str]) -> dict[str, bool]:
         except Exception:
             results[key] = False
             logger.exception("failed to delete storage object %s", key)
+    return results
+
+
+def _delete_masked_artifacts(output_paths: list[str]) -> dict[str, bool]:
+    """Best-effort cleanup of cascaded masked artifacts; ``{path: success}``.
+
+    Artifacts are storage keys (文档库模式) or legacy local disk paths; both
+    shapes are handled by ``_delete_masked_artifact``.  Failures only log and
+    never roll back the committed DB deletion.
+    """
+    results: dict[str, bool] = {}
+    for path in output_paths:
+        results[path] = _delete_masked_artifact(path)
     return results
 
 
@@ -1259,6 +1280,34 @@ class FileManagerFilePreviewApi(Resource):
             file_id=file_id,
         )
 
+        # Legacy .doc：和 doc-masking local-file-download 的 .doc 分支一致，
+        # 用 LibreOffice 即时转成 .docx 字节再返回，前端复用 docx-preview 渲染。
+        # 转换仅用于预览，存储里的原文件不改动。
+        if ext == "doc":
+            from core.rag.extractor.doc_converter import DocConversionError, convert_doc_to_docx
+
+            try:
+                with tempfile.TemporaryDirectory(prefix="dify_preview_doc_") as tmp_dir:
+                    input_path = os.path.join(tmp_dir, "input.doc")
+                    pathlib.Path(input_path).write_bytes(data)
+                    docx_path = convert_doc_to_docx(input_path, output_dir=tmp_dir)
+                    data = pathlib.Path(docx_path).read_bytes()
+            except DocConversionError as doc_conversion_error:
+                raise DocConversionFailedError(str(doc_conversion_error))
+            ext = "docx"
+
+        # .tif/.tiff：Chrome/Edge/Firefox 的 <img> 不支持 TIFF，复用 doc-masking
+        # 预览的同一转换即时转成 PNG 字节返回（仅预览，存储原文件不变）。
+        if ext in ("tif", "tiff"):
+            try:
+                with tempfile.TemporaryDirectory(prefix="dify_preview_tif_") as tmp_dir:
+                    input_path = os.path.join(tmp_dir, f"input.{ext}")
+                    pathlib.Path(input_path).write_bytes(data)
+                    data = _convert_tiff_to_png_bytes(input_path)
+            except Exception as tiff_error:
+                raise DocConversionFailedError(str(tiff_error)) from tiff_error
+            ext = "png"
+
         # HTML bytes: detect sibling .files folder and rewrite refs.
         if ext in ("html", "htm"):
             # Only real UserUploadFile rows (plain UUID, no ds-/msk- prefix)
@@ -1426,7 +1475,7 @@ class FileManagerFileApi(Resource):
             owner_id=current_user.id,
             file_ids=[str(file_id)],
         )
-        deleted, storage_keys = FileManagerService.delete_files(
+        deleted, storage_keys, masked_output_paths = FileManagerService.delete_files(
             tenant_id=current_tenant_id,
             dataset_id=dataset_id_str,
             owner_id=current_user.id,
@@ -1435,6 +1484,7 @@ class FileManagerFileApi(Resource):
         if deleted == 0:
             raise NotFound("File not found.")
         storage_results = _delete_storage_objects(storage_keys)
+        _delete_masked_artifacts(masked_output_paths)
         _record_delete_audit(
             current_user,
             current_tenant_id,
@@ -1465,13 +1515,14 @@ class FileManagerFileBatchDeleteApi(Resource):
             owner_id=current_user.id,
             file_ids=payload.file_ids,
         )
-        deleted, storage_keys = FileManagerService.delete_files(
+        deleted, storage_keys, masked_output_paths = FileManagerService.delete_files(
             tenant_id=current_tenant_id,
             dataset_id=dataset_id_str,
             owner_id=current_user.id,
             file_ids=payload.file_ids,
         )
         storage_results = _delete_storage_objects(storage_keys)
+        _delete_masked_artifacts(masked_output_paths)
         _record_delete_audit(
             current_user,
             current_tenant_id,
@@ -1588,7 +1639,9 @@ class FileManagerLimitsApi(Resource):
     @login_required
     @account_initialization_required
     def put(self, dataset_id: UUID):
-        current_user, _ = current_account_with_tenant()
+        current_user, current_tenant_id = current_account_with_tenant()
+        if not CustomRoleService.can_account_use_button(current_tenant_id, current_user.id, "storage.save"):
+            raise Forbidden("当前角色无权限")
         _get_dataset_or_404(dataset_id, current_user)
         payload = UpdateLimitsRequest.model_validate(request.get_json(force=True) or {})
         updates = {k: v for k, v in payload.model_dump().items() if v is not None}
@@ -1621,7 +1674,9 @@ class FileManagerAllowedExtensionsApi(Resource):
     @login_required
     @account_initialization_required
     def put(self, dataset_id: UUID):
-        current_user, _ = current_account_with_tenant()
+        current_user, current_tenant_id = current_account_with_tenant()
+        if not CustomRoleService.can_account_use_button(current_tenant_id, current_user.id, "storage.save"):
+            raise Forbidden("当前角色无权限")
         _get_dataset_or_404(dataset_id, current_user)
         payload = UpdateAllowedExtensionsRequest.model_validate(request.get_json(force=True) or {})
         allowed = update_allowed_extensions(payload.allowed)

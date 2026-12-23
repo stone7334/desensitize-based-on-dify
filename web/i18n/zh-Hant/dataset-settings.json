@@ -190,6 +190,7 @@
   "form.xlsxSegment.rowLimit.title": "行數渲染上限",
   "form.xlsxSegment.save.btn": "儲存",
   "form.xlsxSegment.save.desc": "參數按 code_type 一行值存儲在 code_dictionary，已改的欄位會一次批次寫回。",
+  "form.xlsxSegment.save.saving": "儲存中…",
   "form.xlsxSegment.save.title": "儲存所有改動",
   "form.xlsxSegment.saveError": "儲存 Excel 分段策略失敗",
   "form.xlsxSegment.saveNoChange": "參數未發生變化，無需儲存",

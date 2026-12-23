@@ -84,7 +84,7 @@ const RolesPage = () => {
                           )}
                         />
                         <TooltipContent>
-                          {role.menus.map(menu => t(MENU_LABEL_KEY[menu as keyof typeof MENU_LABEL_KEY] ?? menu, { ns: 'common' })).join(' / ')}
+                          {role.menus.map(menu => `${t(MENU_LABEL_KEY[menu as keyof typeof MENU_LABEL_KEY] ?? menu, { ns: 'common' })} (${menu})`).join(' / ')}
                         </TooltipContent>
                       </Tooltip>
                     </div>

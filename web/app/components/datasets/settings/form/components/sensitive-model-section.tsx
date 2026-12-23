@@ -8,6 +8,7 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SkeletonRectangle } from '@/app/components/base/skeleton'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import { ACCOUNT_SETTING_TAB } from '@/app/components/header/account-setting/constants'
 import { useModalContext } from '@/context/modal-context'
 import {
@@ -46,6 +47,7 @@ type DirectoryPickerState = {
 
 const SensitiveModelSection = () => {
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
   const { setShowAccountSettingModal } = useModalContext()
   const [ranerModels, setRanerModels] = useState<RanerModelItem[]>([])
   const [ranerSelected, setRanerSelected] = useState('01')
@@ -160,6 +162,8 @@ const SensitiveModelSection = () => {
   }, [])
 
   const handleSaveOllamaTimeout = useCallback(async () => {
+    if (!guardButton('text.save_ollama_timeout'))
+      return
     const value = Number(ollamaTimeout)
     if (!Number.isInteger(value) || value < ollamaTimeoutMin || value > ollamaTimeoutMax) {
       toast.error(t('form.ollamaTimeout.invalid', {
@@ -181,7 +185,7 @@ const SensitiveModelSection = () => {
     finally {
       setOllamaTimeoutSaving(false)
     }
-  }, [ollamaTimeout, ollamaTimeoutMin, ollamaTimeoutMax, t])
+  }, [guardButton, ollamaTimeout, ollamaTimeoutMin, ollamaTimeoutMax, t])
 
   // Legacy saved values ("2"/"3") map onto the equivalent Ollama model so the
   // correct radio is preselected without rewriting the stored value. The
@@ -211,6 +215,8 @@ const SensitiveModelSection = () => {
 
   // One save writes both the detection mode and the three RaNER slot paths.
   const handleSavePiiMode = useCallback(async () => {
+    if (!guardButton('text.save_detection_model'))
+      return
     const ranerActive = piiDetectionMode === '1'
     const selectedRanerModel = ranerModels.find(item => item.key === ranerSelected)
     if (ranerActive && !selectedRanerModel?.path) {
@@ -243,7 +249,7 @@ const SensitiveModelSection = () => {
     finally {
       setPiiSaving(false)
     }
-  }, [piiDetectionMode, ranerModels, ranerSelected, t])
+  }, [guardButton, piiDetectionMode, ranerModels, ranerSelected, t])
 
   const loadDirectories = useCallback((targetKey: string, path: string) => {
     setDirPicker({
@@ -492,43 +498,47 @@ const SensitiveModelSection = () => {
         {t('form.ollamaTimeout.title', { ns: 'datasetSettings' })}
       </div>
       <div className="mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
-        <div className="flex items-start justify-between gap-x-4">
-          <div className="min-w-0 grow">
-            <div className="system-sm-regular text-text-secondary">
+        <div className={rowClass}>
+          <div className="flex w-[180px] shrink-0 flex-col">
+            <div className="pt-1 body-xs-regular text-text-tertiary">
               {t('form.ollamaTimeout.description', {
                 ns: 'datasetSettings',
                 min: ollamaTimeoutMin,
                 max: ollamaTimeoutMax,
               })}
             </div>
+            <div className="mt-2">
+              <button
+                type="button"
+                onClick={handleSaveOllamaTimeout}
+                disabled={ollamaTimeoutLoading || ollamaTimeoutSaving}
+                className="rounded-md bg-primary-600 px-3 py-1 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+              >
+                {ollamaTimeoutSaving
+                  ? t('form.ollamaTimeout.saving', { ns: 'datasetSettings' })
+                  : t('form.ollamaTimeout.save', { ns: 'datasetSettings' })}
+              </button>
+            </div>
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-x-2">
+              <Input
+                type="number"
+                min={ollamaTimeoutMin}
+                max={ollamaTimeoutMax}
+                step={1}
+                value={ollamaTimeout}
+                disabled={ollamaTimeoutLoading || ollamaTimeoutSaving}
+                onChange={e => setOllamaTimeout(e.target.value)}
+                className="w-[120px]"
+              />
+              <span className="text-xs text-text-tertiary">
+                {t('form.ollamaTimeout.unit', { ns: 'datasetSettings' })}
+              </span>
+            </div>
             <div className="mt-1 text-xs text-text-tertiary">
               {t('form.ollamaTimeout.restartHint', { ns: 'datasetSettings' })}
             </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-x-2">
-            <Input
-              type="number"
-              min={ollamaTimeoutMin}
-              max={ollamaTimeoutMax}
-              step={1}
-              value={ollamaTimeout}
-              disabled={ollamaTimeoutLoading || ollamaTimeoutSaving}
-              onChange={e => setOllamaTimeout(e.target.value)}
-              className="w-[120px]"
-            />
-            <span className="text-xs text-text-tertiary">
-              {t('form.ollamaTimeout.unit', { ns: 'datasetSettings' })}
-            </span>
-            <button
-              type="button"
-              onClick={handleSaveOllamaTimeout}
-              disabled={ollamaTimeoutLoading || ollamaTimeoutSaving}
-              className="rounded-md bg-primary-600 px-3 py-1 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
-            >
-              {ollamaTimeoutSaving
-                ? t('form.ollamaTimeout.saving', { ns: 'datasetSettings' })
-                : t('form.ollamaTimeout.save', { ns: 'datasetSettings' })}
-            </button>
           </div>
         </div>
       </div>

@@ -1,6 +1,63 @@
 """Shared exceptions and helpers for document masking modules (xlsx / docx / pdf)."""
 
+import inspect
 import unicodedata
+from collections.abc import Callable
+from typing import NotRequired, TypedDict, cast
+
+
+class ProgressUnitDetail(TypedDict):
+    """One processing unit's metadata reported with a progress tick.
+
+    The paragraph-stage callback receives one detail per completed unit
+    (batch / page / row / image / embedded part). ``unit_kind`` drives the
+    locator shown in the 历史进度 dialog: ``paragraph`` (docx/pptx),
+    ``line`` (txt), ``node`` (html), ``row`` (csv/xlsx), ``page`` (pdf),
+    ``image`` or ``embedded``. Range fields are 1-based for display and
+    omitted when the unit has no textual locator (e.g. an image).
+    """
+
+    unit_kind: str
+    chars: NotRequired[int]
+    unit_start: NotRequired[int]
+    unit_end: NotRequired[int]
+    unit_count: NotRequired[int]
+    sheet_name: NotRequired[str]
+
+
+ProgressCallback = Callable[[int, int, ProgressUnitDetail | None], None]
+ProgressCallbackInput = ProgressCallback | Callable[[int, int], None]
+
+
+def adapt_progress_cb(
+    progress_cb: ProgressCallbackInput | None,
+) -> ProgressCallback | None:
+    """Return a ``(processed, total, detail)`` callback for any caller.
+
+    Maskers always report the optional per-unit detail; legacy 2-argument
+    callbacks (detection task, unit tests) simply ignore it. The accepted
+    arity is inspected once per file so the per-unit hot path has no
+    try/except or signature overhead.
+    """
+    if progress_cb is None:
+        return None
+    try:
+        parameters = list(inspect.signature(progress_cb).parameters.values())
+    except (TypeError, ValueError):
+        return lambda processed, total, detail=None: progress_cb(processed, total)
+    positional = [
+        p for p in parameters
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in parameters)
+    if has_varargs or len(positional) >= 3:
+        return cast(ProgressCallback, progress_cb)
+
+    def _legacy_cb(processed: int, total: int, detail: ProgressUnitDetail | None = None) -> None:
+        progress_cb(processed, total)
+
+    return _legacy_cb
+
 
 # code_dictionary ``code_type`` values for the text-mask replacement
 # characters (settings UI: 文本检测模型设置 → 文本类脱敏后样式).

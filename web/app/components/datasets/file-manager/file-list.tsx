@@ -19,6 +19,7 @@ import { memo, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import FileTypeIcon from '@/app/components/base/file-uploader/file-type-icon'
 import { FileAppearanceTypeEnum } from '@/app/components/base/file-uploader/types'
+import { deleteDocMaskingTaskFile } from '@/service/knowledge/doc-masking-tasks'
 import { batchDeleteFiles, buildDownloadUrl, deleteFile } from '@/service/knowledge/file-manager'
 import { formatTime } from '@/utils/time'
 
@@ -84,13 +85,16 @@ function formatFileSize(bytes: number): string {
 //   plain text (txt/csv) / iframe (html) / <img> (raster) /
 //   <audio>/<video> (browser-native media)
 //
-// 走 doc-masking 的 local-file-download 通道做服务端转换（新增）：
-//   pptx → 后端 LibreOffice 转 PDF，前端复用 PdfFileCompare 渲染
+// 走服务端转换（新增）：
+//   doc → 后端 LibreOffice 转 docx，前端复用 docx 预览渲染；
+//   pptx → 后端 LibreOffice 转 PDF，前端复用 PdfFileCompare 渲染；
+//   tif/tiff → 后端转 PNG，前端复用图片预览渲染。
 //
 // 仍然不可预览的格式：
-//   doc/xls（需另一种转换、暂未接入 filemanager 路径）、
-//   tif/tiff/amr、mkv/avi/flv/wmv/mpg/mpeg/ts（浏览器原生不支持）。
+//   xls（需另一种转换、暂未接入 filemanager 路径）、
+//   amr、mkv/avi/flv/wmv/mpg/mpeg/ts（浏览器原生不支持）。
 const PREVIEWABLE_EXTS = new Set([
+  'doc',
   'docx',
   'xlsx',
   'pdf',
@@ -104,6 +108,8 @@ const PREVIEWABLE_EXTS = new Set([
   'png',
   'bmp',
   'webp',
+  'tif',
+  'tiff',
   'wav',
   'mp3',
   'flac',
@@ -119,15 +125,18 @@ const PREVIEWABLE_EXTS = new Set([
 
 type DeleteTarget
   = | { kind: 'single', file: UserUploadFile }
+    | { kind: 'masked', file: UserUploadFile }
     | { kind: 'batch' }
     | null
 
 /**
- * 02/03 系统库的虚拟行（source 'dataset' / 'masked'）：只读展示，不可勾选、
- * 不可删除（删除请到文件来源处操作：文档速检页 / 脱敏任务）。预览与下载
- * 由后端按 id 前缀（ds-/msk-）解析原始存储对象。
+ * 02/03 系统库的虚拟行（source 'dataset' / 'masked'）：不可勾选（不参与批量
+ * 删除）。02 速检文档只读；03 脱敏后文档支持单行删除（走 doc-masking 的
+ * 脱敏副本删除接口，连同产物一起清理）。预览与下载由后端按 id 前缀
+ * （ds-/msk-）解析原始存储对象。
  */
 const isSystemRow = (file: UserUploadFile): boolean => !!file.source && file.source !== 'user'
+const isMaskedRow = (file: UserUploadFile): boolean => file.source === 'masked'
 
 // eslint-disable-next-line unused-imports/no-unused-vars -- 预留的排序字段类型，暂未使用
 type SortField = 'original_name' | 'size_bytes' | 'created_at' | null
@@ -218,6 +227,16 @@ const FileList: FC<FileListProps> = memo(({
         await deleteFile(datasetId, deleteTarget.file.id)
         toast.success(t('fileManager.fileDeleted', { ns: 'datasetDocuments' }))
       }
+      else if (deleteTarget.kind === 'masked') {
+        // 03 脱敏后文档的虚拟行 id 形如 msk-<task_file_id>，删除走脱敏副本接口：
+        // 任务文件行（含实体明细/用量）与产物本体一起清理。
+        const taskFileId = deleteTarget.file.id.replace(/^msk-/, '')
+        const res = await deleteDocMaskingTaskFile(datasetId, taskFileId)
+        if (res.artifact_deleted)
+          toast.success(t('docMasking.deleteVersionSuccess', { ns: 'datasetDocuments' }))
+        else
+          toast.warning(t('docMasking.deleteVersionArtifactFailed', { ns: 'datasetDocuments' }))
+      }
       else {
         await batchDeleteFiles(datasetId, selectedIds)
         toast.success(t('fileManager.filesDeleted', { ns: 'datasetDocuments', count: selectedIds.length }))
@@ -226,7 +245,10 @@ const FileList: FC<FileListProps> = memo(({
       onRefresh()
     }
     catch (e: unknown) {
-      toast.error((e as Error)?.message || t('fileManager.fileDeleteFailed', { ns: 'datasetDocuments' }))
+      const fallback = deleteTarget.kind === 'masked'
+        ? t('docMasking.deleteVersionFailed', { ns: 'datasetDocuments' })
+        : t('fileManager.fileDeleteFailed', { ns: 'datasetDocuments' })
+      toast.error((e as Error)?.message || fallback)
     }
     finally {
       setDeleting(false)
@@ -240,9 +262,14 @@ const FileList: FC<FileListProps> = memo(({
 
   const deleteDialogTitle = deleteTarget?.kind === 'single'
     ? t('fileManager.confirmDeleteFile', { ns: 'datasetDocuments', name: deleteTarget.file.original_name })
-    : deleteTarget?.kind === 'batch'
-      ? t('fileManager.confirmBatchDelete', { ns: 'datasetDocuments', count: selectedIds.length })
-      : ''
+    : deleteTarget?.kind === 'masked'
+      ? t('docMasking.deleteVersionConfirmDesc', { ns: 'datasetDocuments', name: deleteTarget.file.original_name })
+      : deleteTarget?.kind === 'batch'
+        ? t('fileManager.confirmBatchDelete', { ns: 'datasetDocuments', count: selectedIds.length })
+        : ''
+  const deleteDialogHeading = deleteTarget?.kind === 'masked'
+    ? t('docMasking.deleteVersion', { ns: 'datasetDocuments' })
+    : t('fileManager.delete', { ns: 'datasetDocuments' })
 
   return (
     <div className="flex h-full flex-col">
@@ -405,14 +432,14 @@ const FileList: FC<FileListProps> = memo(({
                       >
                         <span className="i-ri-download-line size-4" />
                       </a>
-                      {isSystemRow(file)
+                      {isSystemRow(file) && !isMaskedRow(file)
                         ? null
                         : (
                             <button
                               type="button"
                               className="flex size-7 items-center justify-center rounded-md text-text-tertiary hover:bg-state-base-hover hover:text-text-destructive"
                               title={t('fileManager.delete', { ns: 'datasetDocuments' })}
-                              onClick={() => setDeleteTarget({ kind: 'single', file })}
+                              onClick={() => setDeleteTarget(isMaskedRow(file) ? { kind: 'masked', file } : { kind: 'single', file })}
                             >
                               <span className="i-ri-delete-bin-line size-4" />
                             </button>
@@ -449,7 +476,7 @@ const FileList: FC<FileListProps> = memo(({
         <AlertDialogContent>
           <div className="flex flex-col gap-2 px-6 pt-6 pb-4">
             <AlertDialogTitle className="w-full truncate title-2xl-semi-bold text-text-primary">
-              {t('fileManager.delete', { ns: 'datasetDocuments' })}
+              {deleteDialogHeading}
             </AlertDialogTitle>
             <AlertDialogDescription className="w-full system-md-regular wrap-break-word whitespace-pre-wrap text-text-tertiary">
               {deleteDialogTitle}

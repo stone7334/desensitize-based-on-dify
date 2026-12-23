@@ -27,12 +27,14 @@ class CustomRolePayload(BaseModel):
     name: str = Field(..., max_length=64)
     description: str | None = Field(default=None, max_length=255)
     menus: list[str] = Field(default_factory=list)
+    buttons: list[str] = Field(default_factory=list)
 
 
 class CustomRoleUpdatePayload(BaseModel):
     name: str | None = Field(default=None, max_length=64)
     description: str | None = Field(default=None, max_length=255)
     menus: list[str] | None = None
+    buttons: list[str] | None = None
 
 
 class CustomRoleItem(BaseModel):
@@ -40,12 +42,14 @@ class CustomRoleItem(BaseModel):
     name: str
     description: str | None = None
     menus: list[str]
+    buttons: list[str] = Field(default_factory=list)
     created_at: int | None = None
 
 
 class CustomRoleListResponse(BaseModel):
     data: list[CustomRoleItem]
     menu_registry: list[dict]
+    button_registry: list[dict]
 
 
 class SimpleResultResponse(BaseModel):
@@ -57,6 +61,7 @@ class CustomRoleCreatedResponse(BaseModel):
     name: str
     description: str | None = None
     menus: list[str]
+    buttons: list[str] = Field(default_factory=list)
     created_at: int | None = None
 
 
@@ -70,6 +75,7 @@ def _serialize_role(role: CustomRole) -> dict[str, Any]:
         "name": role.name,
         "description": role.description,
         "menus": role.menus,
+        "buttons": role.buttons,
         "created_at": int(role.created_at.timestamp()) if role.created_at else None,
     }
 
@@ -86,6 +92,7 @@ class CustomRoleListApi(Resource):
         return {
             "data": [_serialize_role(role) for role in roles],
             "menu_registry": CustomRoleService.get_menu_registry(),
+            "button_registry": CustomRoleService.get_button_registry(),
         }, 200
 
     @console_ns.expect(console_ns.models[CustomRolePayload.__name__])
@@ -105,6 +112,7 @@ class CustomRoleListApi(Resource):
                 name=args.name,
                 menus=args.menus,
                 description=args.description,
+                buttons=args.buttons,
             )
         except ValueError as e:
             return {"code": "invalid-params", "message": str(e)}, 400
@@ -132,6 +140,7 @@ class CustomRoleApi(Resource):
                 name=args.name,
                 menus=args.menus,
                 description=args.description,
+                buttons=args.buttons,
             )
         except ValueError as e:
             return {"code": "invalid-params", "message": str(e)}, 400

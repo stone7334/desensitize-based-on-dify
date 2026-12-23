@@ -3,6 +3,7 @@
 import type { ICurrentWorkspace, LangGeniusVersionResponse, UserProfileResponse } from '@/models/common'
 import { noop } from 'es-toolkit/function'
 import { createContext, useContext, useContextSelector } from 'use-context-selector'
+import { ALL_SETTINGS_BUTTON_KEYS } from '@/constants/settings-button-permissions'
 
 export type AppContextValue = {
   userProfile: UserProfileResponse
@@ -13,6 +14,7 @@ export type AppContextValue = {
   isCurrentWorkspaceEditor: boolean
   isCurrentWorkspaceDatasetOperator: boolean
   accessibleMenus: string[]
+  accessibleButtons: string[]
   mutateCurrentWorkspace: VoidFunction
   langGeniusVersionInfo: LangGeniusVersionResponse
   useSelector: typeof useSelector
@@ -65,6 +67,7 @@ export const CONSOLE_MENU_KEYS = [
   'tools',
   'plugins',
   'members',
+  'settings',
 ] as const
 
 /**
@@ -78,7 +81,7 @@ export const getBuiltinMenusByRole = (role: ICurrentWorkspace['role']): string[]
   if (role === 'editor')
     return CONSOLE_MENU_KEYS.filter(key => key !== 'members')
   if (role === 'dataset_operator')
-    return ['dataset_dashboard', 'datasets', 'document_manage', 'upload_detection', 'local_doc_detection', 'file_masking', 'plugins']
+    return ['dataset_dashboard', 'datasets', 'document_manage', 'upload_detection', 'local_doc_detection', 'file_masking', 'plugins', 'settings']
   // normal
   return CONSOLE_MENU_KEYS.filter(key => !['datasets', 'members'].includes(key))
 }
@@ -91,6 +94,7 @@ export const AppContext = createContext<AppContextValue>({
   isCurrentWorkspaceEditor: false,
   isCurrentWorkspaceDatasetOperator: false,
   accessibleMenus: [],
+  accessibleButtons: ALL_SETTINGS_BUTTON_KEYS,
   mutateUserProfile: noop,
   mutateCurrentWorkspace: noop,
   langGeniusVersionInfo: initialLangGeniusVersionInfo,

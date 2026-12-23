@@ -12,6 +12,7 @@ export const MENU_LABEL_KEY = {
   tools: 'menus.tools',
   plugins: 'menus.plugins',
   members: 'settings.members',
+  settings: 'userProfile.settings',
   // Pseudo-menu capability (no nav entry): cross-dataset masked-file viewing.
   cross_dataset_view: 'customRole.menuCrossDatasetView',
 } as const

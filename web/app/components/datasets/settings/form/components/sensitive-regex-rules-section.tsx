@@ -16,6 +16,7 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Spinner from '@/app/components/base/spinner'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import {
   createSensitiveRegexRule,
   deleteSensitiveRegexRule,
@@ -38,6 +39,7 @@ const defaultNewRule: CreateSensitiveRegexRuleRequest = {
 
 const SensitiveRegexRulesSection = () => {
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
   const [rules, setRules] = useState<EditableRule[]>([])
   const [loading, setLoading] = useState(true)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -64,6 +66,8 @@ const SensitiveRegexRulesSection = () => {
   }, [loadRules])
 
   const handleStartEdit = (id: string) => {
+    if (!guardButton('text.edit_regex_rule'))
+      return
     setEditingId(id)
   }
 
@@ -73,6 +77,8 @@ const SensitiveRegexRulesSection = () => {
   }
 
   const handleSave = async (rule: EditableRule) => {
+    if (!guardButton('text.save_regex_rule'))
+      return
     if (!rule.name || !rule.entity_type || !rule.pattern) {
       toast.error(t('form.sensitiveRegexRules.requiredFields', { ns: 'datasetSettings' }))
       return
@@ -116,6 +122,8 @@ const SensitiveRegexRulesSection = () => {
   }
 
   const handleDelete = async (id: string) => {
+    if (!guardButton('text.delete_regex_rule'))
+      return
     setDeletingId(id)
     try {
       await deleteSensitiveRegexRule(id)
@@ -132,6 +140,8 @@ const SensitiveRegexRulesSection = () => {
   }
 
   const handleAddRule = () => {
+    if (!guardButton('text.add_regex_rule'))
+      return
     const newId = `new-${Date.now()}`
     const newRule: EditableRule = {
       id: newId,

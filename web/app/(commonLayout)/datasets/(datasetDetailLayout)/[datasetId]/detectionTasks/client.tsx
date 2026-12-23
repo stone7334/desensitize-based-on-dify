@@ -109,8 +109,115 @@ const DETECTION_AUDIO_STAGE_ORDER = ['decode', 'vad', 'asr', 'detect']
 const DETECTION_VIDEO_STAGE_ORDER = ['v_decode', 'v_vad', 'v_asr', 'v_adetect', 'v_frame', 'v_ocr', 'v_detect']
 const MASKING_ONLY_STAGES = new Set(['mask', 'v_mask', 'v_paint', 'v_remux'])
 
+type ProgressHistoryDetail = NonNullable<NonNullable<DetectionTaskFile['progress_history']>[number]['details']>[number]
+
+const PROGRESS_DETAIL_UNIT_LABEL_KEYS: Record<string, string> = {
+  paragraph: 'docMasking.historyUnitParagraph',
+  line: 'docMasking.historyUnitLine',
+  node: 'docMasking.historyUnitNode',
+  row: 'docMasking.historyUnitRow',
+}
+
+const PROGRESS_DETAIL_UNIT_WORD_KEYS: Record<string, string> = {
+  paragraph: 'docMasking.historyUnitParagraphWord',
+  line: 'docMasking.historyUnitLineWord',
+  node: 'docMasking.historyUnitNodeWord',
+  row: 'docMasking.historyUnitRowWord',
+}
+
+const PROGRESS_DETAIL_STATUS_KEYS: Record<string, string> = {
+  completed: 'docMasking.statusCompleted',
+  failed: 'docMasking.historyStatusFailed',
+  interrupted: 'docMasking.historyStatusInterrupted',
+}
+
+// 段落脱敏阶段的处理单元定位：批次包含哪些段落/行/页，图片与内嵌文档没有文本定位
+const formatProgressDetailLocator = (t: TFunction, d: ProgressHistoryDetail): string => {
+  const sheetPrefix = d.sheet_name
+    ? t('docMasking.historySheetPrefix', { ns: 'datasetDocuments', sheet: d.sheet_name })
+    : ''
+  if (d.unit_kind === 'image')
+    return t('docMasking.historyImageUnit', { ns: 'datasetDocuments' })
+  if (d.unit_kind === 'embedded')
+    return t('docMasking.historyEmbeddedUnit', { ns: 'datasetDocuments' })
+  if (d.unit_kind === 'page' && d.unit_start != null)
+    return `${sheetPrefix}${t('docMasking.historyPage', { ns: 'datasetDocuments', page: d.unit_start })}`
+  const labelKey = PROGRESS_DETAIL_UNIT_LABEL_KEYS[d.unit_kind]
+  const wordKey = PROGRESS_DETAIL_UNIT_WORD_KEYS[d.unit_kind]
+  if (!labelKey || !wordKey || d.unit_start == null)
+    return ''
+  const label = t(labelKey, { ns: 'datasetDocuments' })
+  const unit = t(wordKey, { ns: 'datasetDocuments' })
+  const count = d.unit_count ?? 1
+  const locator = d.unit_end != null && d.unit_end !== d.unit_start
+    ? t('docMasking.historyLocatorRange', {
+        ns: 'datasetDocuments',
+        label,
+        start: d.unit_start,
+        end: d.unit_end,
+        count,
+        unit,
+      })
+    : t('docMasking.historyLocatorSingle', {
+        ns: 'datasetDocuments',
+        label,
+        start: d.unit_start,
+        count,
+        unit,
+      })
+  return `${sheetPrefix}${locator}`
+}
+
+// 批次明细行：批次号｜定位｜送检字符｜已用上下文/模型设置参数上限｜耗时｜状态
+const formatProgressDetailLines = (
+  t: TFunction,
+  details: ProgressHistoryDetail[] | null | undefined,
+): string[] => {
+  if (!details?.length)
+    return []
+  const separator = t('docMasking.historyDetailSeparator', { ns: 'datasetDocuments' })
+  return details.map((d) => {
+    const parts: string[] = [
+      t('docMasking.historyBatchIndex', { ns: 'datasetDocuments', index: d.index }),
+    ]
+    const locator = formatProgressDetailLocator(t, d)
+    if (locator)
+      parts.push(locator)
+    parts.push(d.chars != null
+      ? t('docMasking.historyChars', { ns: 'datasetDocuments', chars: d.chars.toLocaleString() })
+      : t('docMasking.historyCharsUnknown', { ns: 'datasetDocuments' }))
+
+    const totalTokens = d.total_tokens != null && d.total_tokens > 0 ? d.total_tokens : null
+    const usedText = totalTokens != null ? totalTokens.toLocaleString() : '-'
+    const contextSize = d.context_size ?? null
+    if (contextSize != null) {
+      let contextText = t('docMasking.historyContext', {
+        ns: 'datasetDocuments',
+        used: usedText,
+        limit: contextSize.toLocaleString(),
+      })
+      if (totalTokens != null && totalTokens >= contextSize - 64)
+        contextText += t('docMasking.historyContextTruncated', { ns: 'datasetDocuments' })
+      parts.push(contextText)
+    }
+    else {
+      parts.push(t('docMasking.historyContextNoLimit', { ns: 'datasetDocuments', used: usedText }))
+    }
+
+    parts.push(d.latency != null
+      ? t('docMasking.historyLatency', { ns: 'datasetDocuments', seconds: d.latency.toFixed(1) })
+      : t('docMasking.historyLatencyUnknown', { ns: 'datasetDocuments' }))
+
+    const statusKey = PROGRESS_DETAIL_STATUS_KEYS[d.status]
+    if (statusKey)
+      parts.push(t(statusKey, { ns: 'datasetDocuments' }))
+    return parts.join(separator)
+  })
+}
+
 // 把文件的 progress_history 渲染成只读弹窗里的多行纯文本：
 // 已完成 → "音轨解码: 共 120 段, 已完成"；失败/中断 → "音轨转写: 60/120 段, 失败"
+// 段落脱敏阶段在主行下方追加每个批次的明细行（送检字符、已用上下文、耗时）。
 // ``includeMaskingStages``：脱敏任务展示全部阶段；检测任务（kind=1/2/3）
 // 过滤 masking-only 阶段（音轨脱敏/涂遮/混流），与详情页阶段条口径一致。
 const formatProgressHistoryLines = (
@@ -119,17 +226,20 @@ const formatProgressHistoryLines = (
   includeMaskingStages = true,
 ): string => entries
   .filter(e => includeMaskingStages || !MASKING_ONLY_STAGES.has(e.stage))
-  .map((e) => {
+  .flatMap((e) => {
     const labelKey = e.stage === 'paragraph'
       ? 'docMasking.progressParagraph'
       : MASKING_STAGE_LABEL_KEYS[e.stage]
     // defaultValue 兼作未知 stage 的兜底文本（同时让动态 key 满足 i18next 严格类型）
     const label = labelKey ? t(labelKey, { ns: 'datasetDocuments', defaultValue: e.stage }) : e.stage
     const unit = t(FRAME_UNIT_STAGES.has(e.stage) ? 'docMasking.unitFrame' : 'docMasking.unitSegment', { ns: 'datasetDocuments' })
-    if (e.status === 'completed')
-      return t('docMasking.historyCompleted', { ns: 'datasetDocuments', label, total: e.total, unit })
+    if (e.status === 'completed') {
+      const completedLine = t('docMasking.historyCompleted', { ns: 'datasetDocuments', label, total: e.total, unit })
+      return e.stage === 'paragraph' ? [completedLine, ...formatProgressDetailLines(t, e.details)] : [completedLine]
+    }
     const status = t(e.status === 'interrupted' ? 'docMasking.historyStatusInterrupted' : 'docMasking.historyStatusFailed', { ns: 'datasetDocuments' })
-    return t('docMasking.historyPartial', { ns: 'datasetDocuments', label, processed: e.processed, total: e.total, unit, status })
+    const line = t('docMasking.historyPartial', { ns: 'datasetDocuments', label, processed: e.processed, total: e.total, unit, status })
+    return e.stage === 'paragraph' ? [line, ...formatProgressDetailLines(t, e.details)] : [line]
   })
   .join('\n')
 
@@ -2509,25 +2619,31 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
             )}
       </div>
 
-      {/* 历史进度只读弹窗（脱敏任务文件）：标题 + 多行纯文本 + 关闭 */}
+      {/* 历史进度只读弹窗（脱敏任务文件）：仅允许点右上角 x 关闭，窗口可由右下角手动缩放 */}
       <Dialog
         open={progressHistoryFile !== null}
-        onOpenChange={(open) => {
-          if (!open)
-            setProgressHistoryFile(null)
+        disablePointerDismissal
+        onOpenChange={(open, eventDetails) => {
+          if (open)
+            return
+          if (eventDetails.reason !== 'close-press') {
+            eventDetails.cancel()
+            return
+          }
+          setProgressHistoryFile(null)
         }}
       >
-        <DialogContent>
+        <DialogContent className="flex h-[min(560px,80dvh)] max-h-[80dvh] min-h-[min(280px,80dvh)] w-[min(920px,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] min-w-[min(480px,calc(100vw-2rem))] resize flex-col">
           <DialogTitle className="text-base font-semibold text-text-primary">
             {t('detectionTasks.progressHistory.title', { ns: 'dataset' })}
           </DialogTitle>
           <DialogCloseButton onClick={() => setProgressHistoryFile(null)} />
           {progressHistoryFile && (
             <>
-              <div className="mt-1 truncate text-xs text-text-tertiary" title={progressHistoryFile.file_name}>
+              <div className="mt-1 shrink-0 truncate text-xs text-text-tertiary" title={progressHistoryFile.file_name}>
                 {progressHistoryFile.file_name}
               </div>
-              <pre className="mt-3 max-h-[50dvh] overflow-y-auto rounded-md bg-background-section-burn p-3 font-mono text-xs leading-5 whitespace-pre-wrap text-text-secondary">
+              <pre className="mt-3 min-h-0 flex-1 overflow-auto rounded-md bg-background-section-burn p-3 font-mono text-xs leading-5 whitespace-pre-wrap text-text-secondary">
                 {formatProgressHistoryLines(
                   t,
                   progressHistoryFile.progress_history ?? [],

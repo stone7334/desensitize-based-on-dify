@@ -7,6 +7,7 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SkeletonRectangle } from '@/app/components/base/skeleton'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import {
   fetchTextMaskStyleSettings,
   formatCodePointLabel,
@@ -31,6 +32,7 @@ function isSingleChar(ch: string): boolean {
 
 const TextMaskStyleSection = () => {
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [values, setValues] = useState<TextMaskStyleSettings>(TEXT_MASK_STYLE_DEFAULTS)
@@ -168,7 +170,16 @@ const TextMaskStyleSection = () => {
 
         {/* Card bottom: Save (aligned with the image-detection card footer) */}
         <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
-          <Button variant="primary" size="small" onClick={save} loading={saving} disabled={!loaded}>
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('text.save_mask_style', e))
+                save()
+            }}
+            loading={saving}
+            disabled={!loaded}
+          >
             {saving
               ? t('form.textMaskStyle.save.saving', { ns: 'datasetSettings' })
               : t('form.textMaskStyle.save.btn', { ns: 'datasetSettings' })}

@@ -1,5 +1,6 @@
 'use client'
 
+import { Button } from '@langgenius/dify-ui/button'
 import { Input } from '@langgenius/dify-ui/input'
 import { Radio } from '@langgenius/dify-ui/radio'
 import { RadioGroup } from '@langgenius/dify-ui/radio-group'
@@ -7,6 +8,7 @@ import { Switch } from '@langgenius/dify-ui/switch'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import {
   fetchCodeDictionary,
   savePiIDetectionMode,
@@ -14,7 +16,7 @@ import {
 
 const rowClass = 'flex gap-x-1'
 const labelClass = 'flex w-[200px] shrink-0 flex-col justify-start system-sm-regular text-text-secondary'
-const cardClass = 'mt-2 space-y-4 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs'
+const cardClass = 'mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur px-4 pt-4 pb-1.5 shadow-xs'
 const sectionTitleClass = '-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary'
 
 // code_dictionary keys consumed by internal/video_mask/masker.py.
@@ -100,6 +102,7 @@ const parseNumber = (raw: string | null | undefined, fallback: number, min: numb
  */
 const VideoDetectionSection = () => {
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
 
   const [frameDetectEnabled, setFrameDetectEnabled] = useState(true)
   const [frameInterval, setFrameInterval] = useState<number>(DEFAULT_FRAME_INTERVAL)
@@ -139,7 +142,11 @@ const VideoDetectionSection = () => {
     ocrBatchMaxChars: number
     ocrParaSplit: boolean
   } | null>(null)
-  const [saving, setSaving] = useState(false)
+  const [savingBasic, setSavingBasic] = useState(false)
+  const [savingDedup, setSavingDedup] = useState(false)
+  const [savingRefine, setSavingRefine] = useState(false)
+  const [savingMask, setSavingMask] = useState(false)
+  const [savingOcrBatch, setSavingOcrBatch] = useState(false)
 
   useEffect(() => {
     Promise.all([
@@ -241,11 +248,33 @@ const VideoDetectionSection = () => {
     })
   }, [])
 
-  const handleSave = useCallback(async () => {
-    if (saving || savedRef.current === null)
+  const saveCardTasks = useCallback(async (
+    tasks: Promise<void>[],
+    setSaving: (value: boolean) => void,
+  ) => {
+    if (tasks.length === 0) {
+      toast.success(t('form.videoDetection.saveSuccess', { ns: 'datasetSettings' }))
+      return
+    }
+    setSaving(true)
+    try {
+      await Promise.all(tasks)
+      toast.success(t('form.videoDetection.saveSuccess', { ns: 'datasetSettings' }))
+    }
+    catch {
+      toast.error(t('form.videoDetection.saveError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setSaving(false)
+    }
+  }, [t])
+
+  // ---- Save card A: basic sampling ----
+  const handleSaveBasic = useCallback(() => {
+    const saved = savedRef.current
+    if (saved === null || savingBasic)
       return
 
-    const saved = savedRef.current
     const tasks: Promise<void>[] = []
 
     if (frameDetectEnabled !== saved.enabled) {
@@ -292,6 +321,28 @@ const VideoDetectionSection = () => {
       )
     }
 
+    if (frameRoundup !== saved.frameRoundup) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_FRAME_ROUNDUP_CODE_TYPE,
+          code_name: frameRoundup ? 'true' : 'false',
+        }).then(() => {
+          saved.frameRoundup = frameRoundup
+        }),
+      )
+    }
+
+    void saveCardTasks(tasks, setSavingBasic)
+  }, [frameDetectEnabled, frameInterval, frameMaxWidth, frameRoundup, maxKeyframes, savingBasic, saveCardTasks])
+
+  // ---- Save card B: dedup rules ----
+  const handleSaveDedup = useCallback(() => {
+    const saved = savedRef.current
+    if (saved === null || savingDedup)
+      return
+
+    const tasks: Promise<void>[] = []
+
     if (dedupMode !== saved.dedupMode) {
       tasks.push(
         savePiIDetectionMode({
@@ -325,27 +376,16 @@ const VideoDetectionSection = () => {
       )
     }
 
-    if (frameMask !== saved.frameMask) {
-      tasks.push(
-        savePiIDetectionMode({
-          code_type: VIDEO_FRAME_MASK_CODE_TYPE,
-          code_name: frameMask ? 'true' : 'false',
-        }).then(() => {
-          saved.frameMask = frameMask
-        }),
-      )
-    }
+    void saveCardTasks(tasks, setSavingDedup)
+  }, [dedupMode, dedupPixdiff, dedupThreshold, savingDedup, saveCardTasks])
 
-    if (maskPad !== saved.maskPad) {
-      tasks.push(
-        savePiIDetectionMode({
-          code_type: VIDEO_MASK_PAD_CODE_TYPE,
-          code_name: String(maskPad),
-        }).then(() => {
-          saved.maskPad = maskPad
-        }),
-      )
-    }
+  // ---- Save card C: transition boundary refinement ----
+  const handleSaveRefine = useCallback(() => {
+    const saved = savedRef.current
+    if (saved === null || savingRefine)
+      return
+
+    const tasks: Promise<void>[] = []
 
     if (refineEnabled !== saved.refineEnabled) {
       tasks.push(
@@ -391,16 +431,16 @@ const VideoDetectionSection = () => {
       )
     }
 
-    if (frameRoundup !== saved.frameRoundup) {
-      tasks.push(
-        savePiIDetectionMode({
-          code_type: VIDEO_FRAME_ROUNDUP_CODE_TYPE,
-          code_name: frameRoundup ? 'true' : 'false',
-        }).then(() => {
-          saved.frameRoundup = frameRoundup
-        }),
-      )
-    }
+    void saveCardTasks(tasks, setSavingRefine)
+  }, [refineDiff, refineEnabled, refineFps, refineWidth, savingRefine, saveCardTasks])
+
+  // ---- Save card D: OCR + masking ----
+  const handleSaveMask = useCallback(() => {
+    const saved = savedRef.current
+    if (saved === null || savingMask)
+      return
+
+    const tasks: Promise<void>[] = []
 
     if (minRowRatio !== saved.minRowRatio) {
       tasks.push(
@@ -412,6 +452,39 @@ const VideoDetectionSection = () => {
         }),
       )
     }
+
+    if (frameMask !== saved.frameMask) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_FRAME_MASK_CODE_TYPE,
+          code_name: frameMask ? 'true' : 'false',
+        }).then(() => {
+          saved.frameMask = frameMask
+        }),
+      )
+    }
+
+    if (maskPad !== saved.maskPad) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: VIDEO_MASK_PAD_CODE_TYPE,
+          code_name: String(maskPad),
+        }).then(() => {
+          saved.maskPad = maskPad
+        }),
+      )
+    }
+
+    void saveCardTasks(tasks, setSavingMask)
+  }, [frameMask, maskPad, minRowRatio, savingMask, saveCardTasks])
+
+  // ---- Save card E: OCR text batching ----
+  const handleSaveOcrBatch = useCallback(() => {
+    const saved = savedRef.current
+    if (saved === null || savingOcrBatch)
+      return
+
+    const tasks: Promise<void>[] = []
 
     if (ocrBatchSplit !== saved.ocrBatchSplit) {
       tasks.push(
@@ -446,23 +519,8 @@ const VideoDetectionSection = () => {
       )
     }
 
-    if (tasks.length === 0) {
-      toast.success(t('form.videoDetection.saveSuccess', { ns: 'datasetSettings' }))
-      return
-    }
-
-    setSaving(true)
-    try {
-      await Promise.all(tasks)
-      toast.success(t('form.videoDetection.saveSuccess', { ns: 'datasetSettings' }))
-    }
-    catch {
-      toast.error(t('form.videoDetection.saveError', { ns: 'datasetSettings' }))
-    }
-    finally {
-      setSaving(false)
-    }
-  }, [saving, frameDetectEnabled, frameInterval, maxKeyframes, frameMaxWidth, dedupMode, dedupThreshold, dedupPixdiff, frameMask, maskPad, refineEnabled, refineFps, refineWidth, refineDiff, frameRoundup, minRowRatio, ocrBatchSplit, ocrBatchMaxChars, ocrParaSplit, t])
+    void saveCardTasks(tasks, setSavingOcrBatch)
+  }, [ocrBatchMaxChars, ocrBatchSplit, ocrParaSplit, savingOcrBatch, saveCardTasks])
 
   return (
     <div className="space-y-4">
@@ -478,7 +536,7 @@ const VideoDetectionSection = () => {
             {t('form.videoDetection.modelFfmpegDesc', { ns: 'datasetSettings' })}
           </div>
         </div>
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.modelDetectLabel', { ns: 'datasetSettings' })}</div>
           <div className="flex grow items-center system-sm-regular text-text-primary">
             {t('form.videoDetection.modelDetectDesc', { ns: 'datasetSettings' })}
@@ -502,7 +560,7 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.intervalLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -523,7 +581,7 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.maxKeyframesLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -544,7 +602,7 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.maxWidthLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -568,7 +626,7 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.roundupLabel', { ns: 'datasetSettings' })}</div>
           <div className="flex grow items-center gap-2">
             <Switch
@@ -580,6 +638,22 @@ const VideoDetectionSection = () => {
               {t('form.videoDetection.roundupDesc', { ns: 'datasetSettings' })}
             </span>
           </div>
+        </div>
+
+        {/* Card A bottom: Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('video.save_basic', e))
+                handleSaveBasic()
+            }}
+            loading={savingBasic}
+            disabled={savedRef.current === null}
+          >
+            {savingBasic ? t('form.videoDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.videoDetection.saveBtn', { ns: 'datasetSettings' })}
+          </Button>
         </div>
       </div>
 
@@ -621,7 +695,7 @@ const VideoDetectionSection = () => {
 
         {dedupMode === 'phash' && (
           <>
-            <div className={rowClass}>
+            <div className={`${rowClass} mt-4`}>
               <div className={labelClass}>{t('form.videoDetection.dedupThresholdLabel', { ns: 'datasetSettings' })}</div>
               <div className="grow">
                 <div className="flex items-center gap-2">
@@ -642,7 +716,7 @@ const VideoDetectionSection = () => {
               </div>
             </div>
 
-            <div className={rowClass}>
+            <div className={`${rowClass} mt-4`}>
               <div className={labelClass}>{t('form.videoDetection.dedupPixdiffLabel', { ns: 'datasetSettings' })}</div>
               <div className="grow">
                 <div className="flex items-center gap-2">
@@ -664,6 +738,22 @@ const VideoDetectionSection = () => {
             </div>
           </>
         )}
+
+        {/* Card B bottom: Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('video.save_dedup', e))
+                handleSaveDedup()
+            }}
+            loading={savingDedup}
+            disabled={savedRef.current === null}
+          >
+            {savingDedup ? t('form.videoDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.videoDetection.saveBtn', { ns: 'datasetSettings' })}
+          </Button>
+        </div>
       </div>
 
       {/* C. 切换边界细化 */}
@@ -686,7 +776,7 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.refineFpsLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -707,7 +797,7 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.refineWidthLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -728,7 +818,7 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.refineDiffLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -747,6 +837,22 @@ const VideoDetectionSection = () => {
               </span>
             </div>
           </div>
+        </div>
+
+        {/* Card C bottom: Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('video.save_refine', e))
+                handleSaveRefine()
+            }}
+            loading={savingRefine}
+            disabled={savedRef.current === null}
+          >
+            {savingRefine ? t('form.videoDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.videoDetection.saveBtn', { ns: 'datasetSettings' })}
+          </Button>
         </div>
       </div>
 
@@ -777,7 +883,7 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.frameMaskLabel', { ns: 'datasetSettings' })}</div>
           <div className="flex grow items-center gap-2">
             <Switch
@@ -791,7 +897,7 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.maskPadLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -810,6 +916,22 @@ const VideoDetectionSection = () => {
               </span>
             </div>
           </div>
+        </div>
+
+        {/* Card D bottom: Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('video.save_mask', e))
+                handleSaveMask()
+            }}
+            loading={savingMask}
+            disabled={savedRef.current === null}
+          >
+            {savingMask ? t('form.videoDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.videoDetection.saveBtn', { ns: 'datasetSettings' })}
+          </Button>
         </div>
       </div>
 
@@ -833,7 +955,7 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.ocrBatch.batchMaxCharsLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -854,7 +976,7 @@ const VideoDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.videoDetection.ocrBatch.paraSplitLabel', { ns: 'datasetSettings' })}</div>
           <div className="flex grow items-center gap-2">
             <Switch
@@ -867,21 +989,22 @@ const VideoDetectionSection = () => {
             </span>
           </div>
         </div>
-      </div>
 
-      {/* 保存按钮 */}
-      <div className="flex items-center gap-3 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
-        <div className="grow text-xs text-text-tertiary">
-          {t('form.videoDetection.saveDesc', { ns: 'datasetSettings' })}
+        {/* Card E bottom: Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('video.save_ocr_batch', e))
+                handleSaveOcrBatch()
+            }}
+            loading={savingOcrBatch}
+            disabled={savedRef.current === null}
+          >
+            {savingOcrBatch ? t('form.videoDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.videoDetection.saveBtn', { ns: 'datasetSettings' })}
+          </Button>
         </div>
-        <button
-          type="button"
-          onClick={handleSave}
-          disabled={saving || savedRef.current === null}
-          className="rounded-md bg-primary-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
-        >
-          {saving ? t('form.videoDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.videoDetection.saveBtn', { ns: 'datasetSettings' })}
-        </button>
       </div>
     </div>
   )

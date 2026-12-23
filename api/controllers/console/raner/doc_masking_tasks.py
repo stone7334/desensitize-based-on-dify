@@ -772,6 +772,11 @@ class DocMaskingTaskRunApi(Resource):
                 total_tokens=0,
                 completion_tokens=None,
                 llm_latency=None,
+                # A re-run starts timing from scratch: stale start/finish
+                # timestamps from the previous failed run must not leak into
+                # this run's elapsed time.
+                started_at=None,
+                completed_at=None,
             )
         )
 
@@ -816,19 +821,11 @@ class DocMaskingTaskRunApi(Resource):
             elif first_ext in VIDEO_EXTS:
                 stage_seed = "v_decode"
 
-        # Task-level started_at comes from the files (first file's actual
-        # start), never from the queue time: a task waiting behind an
-        # executing one must not count the wait as execution time. File rows
-        # keep their original started_at across re-runs, so a resume keeps
-        # the first-ever start; a fresh task stays NULL until the worker
-        # derives the real value once files finish.
-        earliest_started = db.session.scalar(
-            select(func.min(DocMaskingTaskFile.started_at)).where(
-                DocMaskingTaskFile.task_id == task_id_str,
-                DocMaskingTaskFile.started_at.isnot(None),
-            )
-        )
-
+        # Task-level started_at is left NULL until the worker derives this
+        # run's first actual file start (never queue time, never a previous
+        # run's timestamp); processing_started_at is cleared here as well so
+        # the queued/running UI cannot fall back to the old run's time.
+        #
         # Unified busy check across the three task families sharing the
         # ``dataset`` Celery queue (文档速检 / 文档敏感信息检测 / 文档敏感信息
         # 脱敏): if any of them is executing, this dispatch waits behind it
@@ -880,7 +877,8 @@ class DocMaskingTaskRunApi(Resource):
                 current_stage=stage_seed,
                 completed_files=completed_count,
                 failed_files=failed_count,
-                started_at=earliest_started,
+                started_at=None,
+                processing_started_at=None,
                 completed_at=None,
             )
         )

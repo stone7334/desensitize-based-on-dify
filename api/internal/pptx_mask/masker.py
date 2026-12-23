@@ -97,6 +97,9 @@ from internal.masking_common import (
     MaskingDetectionError,
     MaskingInterruptedError,
     ModelUnavailableError,
+    ProgressCallbackInput,
+    ProgressUnitDetail,
+    adapt_progress_cb,
     build_mask_text,
     find_soft_cut_offset,
     load_batch_max_chars,
@@ -1155,7 +1158,7 @@ def mask_presentation(
     mode: str,
     tenant_id: str,
     scope_ctx,
-    progress_cb: Callable[[int, int], None] | None = None,
+    progress_cb: ProgressCallbackInput | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
     batch_split: bool = True,
     batch_max_chars: int = 4100,
@@ -1285,8 +1288,9 @@ def mask_presentation(
     ]
 
     total_units = len(units) + len(image_order) + len(embedded_parts)
-    if progress_cb is not None:
-        progress_cb(0, total_units)
+    report_progress = adapt_progress_cb(progress_cb)
+    if report_progress is not None:
+        report_progress(0, total_units, None)
 
     text_details: list[dict] = []
     image_details: list[dict] = []
@@ -1310,8 +1314,20 @@ def mask_presentation(
             text_details,
         )
         done += 1
-        if progress_cb is not None:
-            progress_cb(done, total_units)
+        if report_progress is not None:
+            batch_items = unit[1]
+            para_ordinals = sorted({item[1] + 1 for item in batch_items})
+            batch_chars = sum(len(item[3]) for item in batch_items)
+            if len(batch_items) > 1:
+                batch_chars += len(_BATCH_SEPARATOR) * (len(batch_items) - 1)
+            detail: ProgressUnitDetail = {
+                "unit_kind": "paragraph",
+                "chars": batch_chars,
+                "unit_start": para_ordinals[0],
+                "unit_end": para_ordinals[-1],
+                "unit_count": len(para_ordinals),
+            }
+            report_progress(done, total_units, detail)
 
     # Opaque XML parts mutated by paragraph targets → serialise back.
     for group in ("diagram", "chart", "comment"):
@@ -1359,8 +1375,8 @@ def mask_presentation(
         # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）
         _apply_face_mask(entry["part"], face_mask_enabled)
         done += 1
-        if progress_cb is not None:
-            progress_cb(done, total_units)
+        if report_progress is not None:
+            report_progress(done, total_units, {"unit_kind": "image"})
 
     # 3) Embedded xlsx/docx documents (recursive masking)
     for kind, part in embedded_parts:
@@ -1373,8 +1389,8 @@ def mask_presentation(
             logger.exception("Embedded %s masking failed for %s", kind, str(part.partname))
             raise MaskingDetectionError(f"内嵌{kind}文档脱敏失败（{part.partname}）：{e}") from e
         done += 1
-        if progress_cb is not None:
-            progress_cb(done, total_units)
+        if report_progress is not None:
+            report_progress(done, total_units, {"unit_kind": "embedded"})
 
     return text_details, image_details, images_masked
 
@@ -1401,7 +1417,7 @@ def mask_pptx_file(
     tenant_id: str,
     mode: str,
     scope_ctx=None,
-    progress_cb: Callable[[int, int], None] | None = None,
+    progress_cb: ProgressCallbackInput | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
     file_ext: str | None = None,
 ) -> tuple[Presentation, dict]:

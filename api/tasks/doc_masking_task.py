@@ -30,7 +30,7 @@ import shutil
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from celery import shared_task
 from celery.exceptions import Retry
@@ -40,7 +40,7 @@ from sqlalchemy import func, select
 from core.rag.extractor.doc_converter import convert_docx_to_doc, convert_xlsx_to_xls
 from extensions.ext_database import db
 from extensions.ext_storage import storage
-from internal.masking_common import MaskingInterruptedError
+from internal.masking_common import MaskingInterruptedError, ProgressUnitDetail
 from internal.memprivacy.mode_utils import is_llm_mode
 from internal.raner_local.raner_model_config import current_raner_model_key_for_mode
 from internal.txt_mask.text_encoding import encode_text
@@ -276,6 +276,34 @@ def _save_masked_obj_to_disk(masked_obj, source_name_lower: str, output_path: st
         masked_obj.save(output_path)
 
 
+class _UnitUsage(TypedDict):
+    """Aggregated usage of the model calls made by one processing unit."""
+
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    context_size: int | None
+    latency: float | None
+
+
+class _ProgressDetailEntry(TypedDict):
+    """One processing unit's detail inside the paragraph stage trail."""
+
+    index: int
+    status: str  # "completed" | "failed" | "interrupted"
+    unit_kind: str
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    context_size: int | None
+    latency: float | None
+    chars: NotRequired[int]
+    unit_start: NotRequired[int]
+    unit_end: NotRequired[int]
+    unit_count: NotRequired[int]
+    sheet_name: NotRequired[str]
+
+
 class _ProgressHistoryEntry(TypedDict):
     """One stage of a file's ``progress_history`` trail (see the model)."""
 
@@ -283,21 +311,32 @@ class _ProgressHistoryEntry(TypedDict):
     processed: int
     total: int
     status: str  # "completed" | "failed" | "interrupted"
+    details: NotRequired[list[_ProgressDetailEntry]]
 
 
 def _mark_task_failed_globally(task_id: str, exc: Exception) -> None:
     """Last-resort failure marker so the UI never sticks on RUNNING/QUEUED."""
     logger.exception("Doc masking task %s failed globally: %s", task_id, exc)
     try:
-        # Derive started_at from the files (first file's actual start) so a
-        # task that failed after queueing doesn't report the queue time as
-        # its start (mirrors the abort path in tasks/detection_task.py).
-        earliest_started = db.session.scalar(
-            select(func.min(DocMaskingTaskFile.started_at)).where(
-                DocMaskingTaskFile.task_id == task_id,
-                DocMaskingTaskFile.started_at.isnot(None),
-            )
+        # Derive started_at from the files started in THIS run (first file's
+        # actual start, bounded by the claim-time processing_started_at) so a
+        # task that failed after queueing doesn't report queue time, and a
+        # re-run never inherits the previous run's start timestamp.  When the
+        # task was never claimed (processing_started_at is NULL) started_at
+        # is left untouched.
+        failing_task = db.session.scalar(
+            select(DocMaskingTask).where(DocMaskingTask.id == task_id).limit(1)
         )
+        run_started_boundary = failing_task.processing_started_at if failing_task else None
+        earliest_started = None
+        if run_started_boundary is not None:
+            earliest_started = db.session.scalar(
+                select(func.min(DocMaskingTaskFile.started_at)).where(
+                    DocMaskingTaskFile.task_id == task_id,
+                    DocMaskingTaskFile.started_at.isnot(None),
+                    DocMaskingTaskFile.started_at >= run_started_boundary,
+                )
+            )
         fail_update: dict = {"status": DocMaskingTaskStatus.FAILED, "completed_at": beijing_now()}
         if earliest_started is not None:
             fail_update["started_at"] = earliest_started
@@ -373,6 +412,10 @@ def _run_doc_masking_task_impl(self, task_id: str):
                 total_tokens=0,
                 completion_tokens=None,
                 llm_latency=None,
+                # A re-run starts timing from scratch: clear stale timestamps
+                # left by the previous failed run.
+                started_at=None,
+                completed_at=None,
             )
         )
 
@@ -394,15 +437,6 @@ def _run_doc_masking_task_impl(self, task_id: str):
             )
             or 0
         )
-        # File rows keep their original started_at across re-runs, so this
-        # preserves the first-ever execution start; NULL when nothing has
-        # started yet (queue wait must not count as execution time).
-        earliest_started = db.session.scalar(
-            select(func.min(DocMaskingTaskFile.started_at)).where(
-                DocMaskingTaskFile.task_id == task_id,
-                DocMaskingTaskFile.started_at.isnot(None),
-            )
-        )
 
         task_update = {
             "status": DocMaskingTaskStatus.RUNNING,
@@ -422,8 +456,11 @@ def _run_doc_masking_task_impl(self, task_id: str):
             # it as soon as the pipeline actually starts running.
             "completed_files": completed_count,
             "failed_files": failed_count,
+            # processing_started_at marks this run's claim boundary: task
+            # started_at stays NULL until the run finishes and is then derived
+            # only from files started at/after this boundary (see finalise).
             "processing_started_at": beijing_now(),
-            "started_at": earliest_started,
+            "started_at": None,
         }
         db.session.execute(DocMaskingTask.__table__.update().where(DocMaskingTask.id == task_id).values(**task_update))
         db.session.commit()
@@ -634,7 +671,9 @@ def _run_doc_masking_task_impl(self, task_id: str):
             .values(
                 status=DocMaskingTaskFileStatus.MASKING,
                 error_message=None,
-                started_at=task_file.started_at or beijing_now(),
+                # Always stamp this run's actual start: re-runs must not keep
+                # the previous run's started_at (that inflated the duration).
+                started_at=beijing_now(),
             )
         )
         # Pre-seed the first stage per file type so the frontend renders the
@@ -665,6 +704,15 @@ def _run_doc_masking_task_impl(self, task_id: str):
         # error is swallowed: progress reporting must never fail masking.
         last_paragraph_pct = -1
 
+        # Detection-call usage of THIS file (reset every iteration so a
+        # failure before the mask call never inherits the previous file's
+        # totals). Filled by ``collect_detection_usage`` below; the paragraph
+        # callback slices it per processing unit to record tokens in 历史进度.
+        detection_usage: list[dict] = []
+        # Slot holding the current sink list so the progress closures below
+        # can read it through a default-bound reference (ruff B023): the sink
+        # itself is re-bound later by ``collect_detection_usage``.
+        usage_slot: list[list[dict]] = [detection_usage]
         # Per-stage trail for this file's ``progress_history`` column. Both
         # callbacks below record their last (processed, total) per stage —
         # stage_cb under its real stage name, the generic paragraph callback
@@ -673,34 +721,138 @@ def _run_doc_masking_task_impl(self, task_id: str):
         # failure/interruption hit. The closures bind it via a default arg
         # (ruff B023): it is re-assigned on every file-loop iteration.
         progress_log: dict[str, tuple[int, int]] = {}
+        # Per-batch details of the ``paragraph`` stage: filled incrementally
+        # by report_paragraph_progress and persisted once in the file's
+        # terminal update (never on the throttled live progress commits).
+        paragraph_details: list[_ProgressDetailEntry] = []
+        usage_cursor = 0
+
+        def _consume_unit_usage(slot: list[list[dict]] = usage_slot) -> _UnitUsage:
+            """Aggregate usage entries appended since the previous unit tick."""
+            nonlocal usage_cursor
+            sink = slot[0]
+            new_entries = sink[usage_cursor:]
+            usage_cursor = len(sink)
+            prompt_tokens = sum(int(entry.get("prompt_tokens", 0) or 0) for entry in new_entries)
+            completion_tokens = sum(int(entry.get("completion_tokens", 0) or 0) for entry in new_entries)
+            total_tokens = sum(int(entry.get("total_tokens", 0) or 0) for entry in new_entries)
+            context_size: int | None = None
+            latency = 0.0
+            for entry in new_entries:
+                raw_context = entry.get("context_size")
+                try:
+                    parsed_context = int(raw_context) if raw_context not in (None, "") else None
+                except (TypeError, ValueError):
+                    parsed_context = None
+                if parsed_context is not None:
+                    context_size = parsed_context
+                latency += float(entry.get("latency", 0) or 0)
+            return {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": total_tokens,
+                "context_size": context_size,
+                "latency": latency or None,
+            }
 
         def build_progress_history(
-            terminal: str | None, log: dict[str, tuple[int, int]] = progress_log
+            terminal: str | None,
+            log: dict[str, tuple[int, int]] = progress_log,
+            details: list[_ProgressDetailEntry] = paragraph_details,
         ) -> list[_ProgressHistoryEntry] | None:
             """Serialise ``progress_log`` for the file's terminal update.
 
             ``terminal=None`` → every stage completed (file masked OK, or
             ``mask_file`` returned but a later save/DB step failed — no
             stage is at fault then). ``"failed"`` / ``"interrupted"`` → the
-            last-reported stage carries that marker. ``None`` when nothing
-            was ever reported (e.g. the masker raised before its first
-            progress callback).
+            last-reported stage carries that marker, and the paragraph stage
+            gets a synthetic detail row for the unit that was interrupted
+            before its completion tick. ``None`` when nothing was ever
+            reported (e.g. the masker raised before its first progress
+            callback).
             """
             if not log:
                 return None
-            entries: list[_ProgressHistoryEntry] = [
-                {"stage": stage, "processed": processed, "total": total, "status": "completed"}
-                for stage, (processed, total) in log.items()
-            ]
+            entries: list[_ProgressHistoryEntry] = []
+            for stage, (processed, total) in log.items():
+                entry: _ProgressHistoryEntry = {
+                    "stage": stage,
+                    "processed": processed,
+                    "total": total,
+                    "status": "completed",
+                }
+                if stage == "paragraph":
+                    stage_details = list(details)
+                    if terminal in ("failed", "interrupted") and processed < total:
+                        leftover = _consume_unit_usage()
+                        fallback_context = next(
+                            (
+                                item.get("context_size")
+                                for item in reversed(stage_details)
+                                if item.get("context_size") is not None
+                            ),
+                            None,
+                        )
+                        synthetic: _ProgressDetailEntry = {
+                            "index": processed + 1,
+                            "status": terminal,
+                            "unit_kind": "unknown",
+                            "prompt_tokens": leftover["prompt_tokens"],
+                            "completion_tokens": leftover["completion_tokens"],
+                            "total_tokens": leftover["total_tokens"],
+                            "context_size": (
+                                leftover["context_size"]
+                                if leftover["context_size"] is not None
+                                else fallback_context
+                            ),
+                            "latency": leftover["latency"],
+                        }
+                        stage_details.append(synthetic)
+                    if stage_details:
+                        entry["details"] = stage_details
+                entries.append(entry)
             if terminal is not None:
                 entries[-1]["status"] = terminal
             return entries
 
         def report_paragraph_progress(
-            processed: int, total: int, log: dict[str, tuple[int, int]] = progress_log
+            processed: int,
+            total: int,
+            detail: ProgressUnitDetail | None = None,
+            log: dict[str, tuple[int, int]] = progress_log,
+            details: list[_ProgressDetailEntry] = paragraph_details,
+            slot: list[list[dict]] = usage_slot,
         ) -> None:
-            nonlocal last_paragraph_pct
+            nonlocal last_paragraph_pct, usage_cursor
             log["paragraph"] = (processed, total)
+            if processed == 0:
+                details.clear()
+                usage_cursor = len(slot[0])
+            elif detail is not None:
+                usage = _consume_unit_usage()
+                record: _ProgressDetailEntry = {
+                    "index": processed,
+                    "status": "completed",
+                    "unit_kind": detail["unit_kind"],
+                    "prompt_tokens": usage["prompt_tokens"],
+                    "completion_tokens": usage["completion_tokens"],
+                    "total_tokens": usage["total_tokens"],
+                    "context_size": usage["context_size"],
+                    "latency": usage["latency"],
+                }
+                if "chars" in detail:
+                    record["chars"] = detail["chars"]
+                if "unit_start" in detail:
+                    record["unit_start"] = detail["unit_start"]
+                if "unit_end" in detail:
+                    record["unit_end"] = detail["unit_end"]
+                if "unit_count" in detail:
+                    record["unit_count"] = detail["unit_count"]
+                if "sheet_name" in detail:
+                    record["sheet_name"] = detail["sheet_name"]
+                details.append(record)
+            else:
+                _consume_unit_usage()
             try:
                 db.session.execute(
                     DocMaskingTask.__table__.update()
@@ -784,10 +936,6 @@ def _run_doc_masking_task_impl(self, task_id: str):
         # means every stage finished and the save/DB step after the masker
         # is at fault, so no stage gets the "failed" marker.
         mask_returned = False
-        # Detection-call usage of THIS file (reset every iteration so a
-        # failure before the mask call never inherits the previous file's
-        # totals). Filled by ``collect_detection_usage`` below.
-        detection_usage: list[dict] = []
         # 本文件实际调用图像检测所用的引擎值（每次迭代重置，避免失败在
         # mask 调用之前时沿用上一个文件的值）。由 ``collect_image_engine_usage``
         # 填充；未调用图像检测（txt/csv/audio 等）保持为空。
@@ -831,6 +979,7 @@ def _run_doc_masking_task_impl(self, task_id: str):
                     collect_face_model_usage() as collected_face_models,
                     collect_detection_usage() as detection_usage,
                 ):
+                    usage_slot[0] = detection_usage
                     image_engines = collected_image_engines
                     audio_models = collected_audio_models
                     face_models = collected_face_models
@@ -1055,15 +1204,20 @@ def _run_doc_masking_task_impl(self, task_id: str):
         if final_failed == 0
         else DocMaskingTaskStatus.FAILED
     )
-    # Task-level timing is derived from the files — first file's start and
-    # last file's finish — so queue wait time never inflates the task's
-    # displayed duration (mirrors tasks/detection_task.py).
-    earliest_started = db.session.scalar(
-        select(func.min(DocMaskingTaskFile.started_at)).where(
-            DocMaskingTaskFile.task_id == task_id,
-            DocMaskingTaskFile.started_at.isnot(None),
+    # Task-level timing is derived from THIS run's files — first file's start
+    # at/after the claim boundary (processing_started_at) and last file's
+    # finish — so neither queue wait time nor a previous run's timestamps
+    # inflate the task's displayed duration.
+    run_started_boundary = fresh_task.processing_started_at if fresh_task else None
+    earliest_started = None
+    if run_started_boundary is not None:
+        earliest_started = db.session.scalar(
+            select(func.min(DocMaskingTaskFile.started_at)).where(
+                DocMaskingTaskFile.task_id == task_id,
+                DocMaskingTaskFile.started_at.isnot(None),
+                DocMaskingTaskFile.started_at >= run_started_boundary,
+            )
         )
-    )
     latest_completed = db.session.scalar(
         select(func.max(DocMaskingTaskFile.completed_at)).where(
             DocMaskingTaskFile.task_id == task_id,

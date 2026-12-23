@@ -23,6 +23,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Infotip } from '@/app/components/base/infotip'
 import { Markdown } from '@/app/components/base/markdown'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import {
   createMemprivacyCustomType,
   deleteMemprivacyScopeSnapshot,
@@ -147,6 +148,7 @@ const blankTypeForm = (level: string): TypeFormState => ({
 
 const MemprivacyScopeSection = () => {
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
   const [types, setTypes] = useState<EditableScopeType[]>([])
   const [levels, setLevels] = useState<MpPromptLevel[]>([])
   const [staticSections, setStaticSections] = useState<Partial<MpStaticSections>>({})
@@ -396,6 +398,8 @@ const MemprivacyScopeSection = () => {
     || (tipDraft[key] ?? '') !== (staticTips[key] ?? '')
 
   const openTipEditor = (key: keyof MpStaticSections) => {
+    if (!guardButton('mp.edit_static_tip'))
+      return
     // 进入提示编辑弹框时，直接用已保存值初始化（避免取到上一段的残留草稿）
     setTipDraft(prev => ({ ...prev, [key]: staticTips[key] ?? '' }))
     setTipEditingKey(key)
@@ -453,6 +457,8 @@ const MemprivacyScopeSection = () => {
 
   // ---- 类型新增/编辑弹窗 ----
   const openAddType = (level: string) => {
+    if (!guardButton('mp.add_type'))
+      return
     setTypeForm(blankTypeForm(level))
   }
 
@@ -477,6 +483,8 @@ const MemprivacyScopeSection = () => {
 
   const openEditType = (row: MpScopeType) => {
     if (row.ui_disabled)
+      return
+    if (!guardButton('mp.edit_type'))
       return
     setTypeForm(toTypeForm(row))
   }
@@ -602,6 +610,8 @@ const MemprivacyScopeSection = () => {
 
   // ---- 级别英文文案弹窗 ----
   const openLevelEdit = (level: MpPromptLevel) => {
+    if (!guardButton('mp.edit_level'))
+      return
     setLevelForm({ ...level })
   }
 
@@ -754,31 +764,69 @@ const MemprivacyScopeSection = () => {
               {t('form.mpScope.selectedCount', { ns: 'datasetSettings', count: checkedCount, total })}
             </span>
             <div className="flex items-center gap-2">
-              <Button variant="ghost-accent" size="small" onClick={selectAll}>
+              <Button
+                variant="ghost-accent"
+                size="small"
+                onClick={(e) => {
+                  if (guardButton('mp.select_all', e))
+                    selectAll()
+                }}
+              >
                 {t('form.mpScope.selectAll', { ns: 'datasetSettings' })}
               </Button>
-              <Button variant="ghost-accent" size="small" onClick={clearAll}>
+              <Button
+                variant="ghost-accent"
+                size="small"
+                onClick={(e) => {
+                  if (guardButton('mp.clear_all', e))
+                    clearAll()
+                }}
+              >
                 {t('form.mpScope.clearAll', { ns: 'datasetSettings' })}
               </Button>
             </div>
             <span className="h-3 w-px bg-divider-subtle" />
             <div className="flex items-center gap-2">
-              <Button variant="ghost-accent" size="small" onClick={expandAllGroups}>
+              <Button
+                variant="ghost-accent"
+                size="small"
+                onClick={(e) => {
+                  if (guardButton('mp.expand_all', e))
+                    expandAllGroups()
+                }}
+              >
                 {t('form.mpScope.expandAll', { ns: 'datasetSettings' })}
               </Button>
-              <Button variant="ghost-accent" size="small" onClick={collapseAllGroups}>
+              <Button
+                variant="ghost-accent"
+                size="small"
+                onClick={(e) => {
+                  if (guardButton('mp.collapse_all', e))
+                    collapseAllGroups()
+                }}
+              >
                 {t('form.mpScope.collapseAll', { ns: 'datasetSettings' })}
               </Button>
             </div>
             <span className="h-3 w-px bg-divider-subtle" />
-            <Button variant="primary" size="small" onClick={openPreview}>
+            <Button
+              variant="primary"
+              size="small"
+              onClick={(e) => {
+                if (guardButton('mp.preview_prompt', e))
+                  openPreview()
+              }}
+            >
               {t('form.mpScope.previewPrompt', { ns: 'datasetSettings' })}
             </Button>
             <span className="h-3 w-px bg-divider-subtle" />
             <Button
               variant="primary"
               size="small"
-              onClick={openLoadSnapshot}
+              onClick={(e) => {
+                if (guardButton('mp.load_snapshot', e))
+                  openLoadSnapshot()
+              }}
               disabled={!loaded}
             >
               {t('form.mpScope.load', { ns: 'datasetSettings' })}
@@ -786,7 +834,10 @@ const MemprivacyScopeSection = () => {
             <Button
               variant="primary"
               size="small"
-              onClick={openSaveSnapshot}
+              onClick={(e) => {
+                if (guardButton('mp.save_snapshot', e))
+                  openSaveSnapshot()
+              }}
               disabled={!loaded}
             >
               {t('form.mpScope.snapshotSaveAction', { ns: 'datasetSettings' })}
@@ -794,7 +845,10 @@ const MemprivacyScopeSection = () => {
             <Button
               variant="primary"
               size="small"
-              onClick={handleSave}
+              onClick={(e) => {
+                if (guardButton('mp.save_apply', e))
+                  handleSave()
+              }}
               disabled={!loaded}
               loading={saving}
             >
@@ -1030,6 +1084,8 @@ const MemprivacyScopeSection = () => {
                             className="px-1"
                             disabled={isBeingDeleted}
                             onClick={(e) => {
+                              if (!guardButton('mp.delete_type', e))
+                                return
                               e.stopPropagation()
                               setDeleteConfirmId(item.id)
                             }}
@@ -1299,7 +1355,10 @@ const MemprivacyScopeSection = () => {
                         variant="ghost"
                         size="small"
                         className="px-1"
-                        onClick={() => openTipEditor(key)}
+                        onClick={(e) => {
+                          if (guardButton('mp.edit_static_tip', e))
+                            openTipEditor(key)
+                        }}
                         title={t('form.mpScope.staticEditTip', { ns: 'datasetSettings' })}
                       >
                         <i className="i-ri-edit-line size-3.5" />
@@ -1317,7 +1376,10 @@ const MemprivacyScopeSection = () => {
                         size="small"
                         disabled={!dirty}
                         loading={saving}
-                        onClick={() => setConfirmSaveKey(key)}
+                        onClick={(e) => {
+                          if (guardButton('mp.save_static_section', e))
+                            setConfirmSaveKey(key)
+                        }}
                       >
                         {t('form.mpScope.save', { ns: 'datasetSettings' })}
                       </Button>
@@ -1559,7 +1621,15 @@ const MemprivacyScopeSection = () => {
                 <Button variant="secondary" size="small" onClick={() => setTypeForm(null)}>
                   {t('form.mpScope.cancel', { ns: 'datasetSettings' })}
                 </Button>
-                <Button variant="primary" size="small" loading={formSaving} onClick={handleSaveTypeForm}>
+                <Button
+                  variant="primary"
+                  size="small"
+                  loading={formSaving}
+                  onClick={(e) => {
+                    if (guardButton(typeForm?.isNew ? 'mp.add_type' : 'mp.edit_type', e))
+                      handleSaveTypeForm()
+                  }}
+                >
                   {t('form.mpScope.save', { ns: 'datasetSettings' })}
                 </Button>
               </div>
@@ -1876,7 +1946,15 @@ const MemprivacyScopeSection = () => {
                 <Button variant="secondary" size="small" onClick={() => setLevelForm(null)}>
                   {t('form.mpScope.cancel', { ns: 'datasetSettings' })}
                 </Button>
-                <Button variant="primary" size="small" loading={levelSaving} onClick={handleSaveLevelForm}>
+                <Button
+                  variant="primary"
+                  size="small"
+                  loading={levelSaving}
+                  onClick={(e) => {
+                    if (guardButton('mp.edit_level', e))
+                      handleSaveLevelForm()
+                  }}
+                >
                   {t('form.mpScope.save', { ns: 'datasetSettings' })}
                 </Button>
               </div>
@@ -1949,7 +2027,10 @@ const MemprivacyScopeSection = () => {
             </AlertDialogCancelButton>
             <AlertDialogConfirmButton
               disabled={savingSectionKey !== null}
-              onClick={() => confirmSaveKey && handleSaveSection(confirmSaveKey)}
+              onClick={(e) => {
+                if (guardButton('mp.save_static_section', e) && confirmSaveKey)
+                  handleSaveSection(confirmSaveKey)
+              }}
             >
               {t('operation.sure', { ns: 'common' })}
             </AlertDialogConfirmButton>
@@ -1990,7 +2071,10 @@ const MemprivacyScopeSection = () => {
                   variant="primary"
                   size="small"
                   loading={savingTipKey === tipEditingKey}
-                  onClick={() => handleSaveTip(tipEditingKey)}
+                  onClick={(e) => {
+                    if (guardButton('mp.edit_static_tip', e))
+                      handleSaveTip(tipEditingKey)
+                  }}
                 >
                   {t('form.mpScope.save', { ns: 'datasetSettings' })}
                 </Button>
@@ -2022,7 +2106,10 @@ const MemprivacyScopeSection = () => {
               {t('operation.cancel', { ns: 'common' })}
             </AlertDialogCancelButton>
             <AlertDialogConfirmButton
-              onClick={handleDelete}
+              onClick={(e) => {
+                if (guardButton('mp.delete_type', e))
+                  handleDelete()
+              }}
             >
               {t('operation.sure', { ns: 'common' })}
             </AlertDialogConfirmButton>
@@ -2072,7 +2159,10 @@ const MemprivacyScopeSection = () => {
               variant="primary"
               size="small"
               loading={snapshotSaving}
-              onClick={handleConfirmSaveSnapshot}
+              onClick={(e) => {
+                if (guardButton('mp.save_snapshot', e))
+                  handleConfirmSaveSnapshot()
+              }}
             >
               {t('form.mpScope.snapshotSaveAction', { ns: 'datasetSettings' })}
             </Button>
@@ -2128,6 +2218,8 @@ const MemprivacyScopeSection = () => {
                   variant="ghost-accent"
                   size="small"
                   onClick={(e) => {
+                    if (!guardButton('mp.delete_snapshot', e))
+                      return
                     e.stopPropagation()
                     setSnapshotDeleteTarget(snapshot)
                   }}
@@ -2168,7 +2260,10 @@ const MemprivacyScopeSection = () => {
             </AlertDialogCancelButton>
             <AlertDialogConfirmButton
               disabled={snapshotSaving}
-              onClick={() => overwriteTarget && submitSnapshot(overwriteTarget.name, overwriteTarget.codes)}
+              onClick={(e) => {
+                if (guardButton('mp.save_snapshot', e) && overwriteTarget)
+                  submitSnapshot(overwriteTarget.name, overwriteTarget.codes)
+              }}
             >
               {t('operation.sure', { ns: 'common' })}
             </AlertDialogConfirmButton>
@@ -2199,7 +2294,10 @@ const MemprivacyScopeSection = () => {
             </AlertDialogCancelButton>
             <AlertDialogConfirmButton
               disabled={snapshotDeleting}
-              onClick={handleDeleteSnapshot}
+              onClick={(e) => {
+                if (guardButton('mp.delete_snapshot', e))
+                  handleDeleteSnapshot()
+              }}
             >
               {t('operation.sure', { ns: 'common' })}
             </AlertDialogConfirmButton>

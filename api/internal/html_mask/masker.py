@@ -45,6 +45,9 @@ from internal.image_mask.burn_in import load_mask_char_rules, parse_mask_char_ru
 from internal.image_mask.masker import mask_image_file
 from internal.masking_common import (
     MaskingInterruptedError,
+    ProgressCallbackInput,
+    ProgressUnitDetail,
+    adapt_progress_cb,
     build_mask_text,
     load_batch_max_chars,
     load_batch_split,
@@ -542,7 +545,7 @@ def mask_html_file(
     tenant_id: str,
     mode: str,
     scope_ctx=None,
-    progress_cb: Callable[[int, int], None] | None = None,
+    progress_cb: ProgressCallbackInput | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
     file_ext: str | None = None,
 ) -> tuple[HtmlMaskedOutput, dict]:
@@ -609,8 +612,9 @@ def mask_html_file(
     _flush_batch()
 
     total_units = len(units)
-    if progress_cb is not None:
-        progress_cb(0, total_units)
+    report_progress = adapt_progress_cb(progress_cb)
+    if report_progress is not None:
+        report_progress(0, total_units, None)
 
     char_rules = load_mask_char_rules()
     mask_chars = load_text_mask_chars()
@@ -631,8 +635,19 @@ def mask_html_file(
             text_details,
         )
         done += 1
-        if progress_cb is not None:
-            progress_cb(done, total_units)
+        if report_progress is not None:
+            node_ordinals = sorted({item[0] + 1 for item in batch_items})
+            batch_chars = sum(len(item[2]) for item in batch_items)
+            if len(batch_items) > 1:
+                batch_chars += len(_BATCH_SEPARATOR) * (len(batch_items) - 1)
+            detail: ProgressUnitDetail = {
+                "unit_kind": "node",
+                "chars": batch_chars,
+                "unit_start": node_ordinals[0],
+                "unit_end": node_ordinals[-1],
+                "unit_count": len(node_ordinals),
+            }
+            report_progress(done, total_units, detail)
 
     # 3) Write masked text back into the tree (equal length → offsets stable).
     for node_idx, (element, attr) in enumerate(nodes):

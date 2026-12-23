@@ -7,6 +7,7 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SkeletonRectangle } from '@/app/components/base/skeleton'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import {
   fetchWordPdfSegmentSettings,
   saveWordPdfSegmentSettings,
@@ -23,6 +24,7 @@ const LABEL_CLASS = 'flex w-[200px] shrink-0 flex-col justify-start system-sm-re
 
 const WordPdfSegmentSection = () => {
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [values, setValues] = useState<WordPdfSegmentSettings>(WORDPDF_SEGMENT_DEFAULTS)
@@ -145,7 +147,16 @@ const WordPdfSegmentSection = () => {
 
         {/* Save */}
         <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
-          <Button variant="primary" size="small" onClick={save} loading={saving} disabled={!loaded}>
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('wordpdf.save', e))
+                save()
+            }}
+            loading={saving}
+            disabled={!loaded}
+          >
             {saving ? '保存中...' : '保存'}
           </Button>
         </div>

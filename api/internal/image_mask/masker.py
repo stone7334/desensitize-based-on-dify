@@ -44,7 +44,14 @@ from PIL import Image
 from internal.face_mask.processor import is_face_mask_enabled, process_image_for_faces
 from internal.image_detect import detect_image_entities, get_image_engine
 from internal.image_mask.burn_in import burn_masked_image, get_mask_mode, load_mask_char_rules
-from internal.masking_common import MaskingDetectionError, MaskingInterruptedError, ModelUnavailableError
+from internal.masking_common import (
+    MaskingDetectionError,
+    MaskingInterruptedError,
+    ModelUnavailableError,
+    ProgressCallbackInput,
+    ProgressUnitDetail,
+    adapt_progress_cb,
+)
 from libs.datetime_utils import beijing_now
 
 logger = logging.getLogger(__name__)
@@ -139,7 +146,7 @@ def mask_image_file(
     tenant_id: str,
     mode: str,
     scope_ctx=None,
-    progress_cb: Callable[[int, int], None] | None = None,
+    progress_cb: ProgressCallbackInput | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
     file_ext: str | None = None,
 ) -> tuple[ImageMaskedOutput, dict]:
@@ -199,8 +206,9 @@ def mask_image_file(
     if should_stop_cb and should_stop_cb():
         raise MaskingInterruptedError
 
-    if progress_cb:
-        progress_cb(0, 1)
+    report_progress = adapt_progress_cb(progress_cb)
+    if report_progress is not None:
+        report_progress(0, 1, None)
 
     # Detection engines copy this label into every entity's ``image_url`` (and
     # the entity details below also expose it as ``image_part``), and the task
@@ -260,8 +268,9 @@ def mask_image_file(
         for ent in entities
     ]
 
-    if progress_cb:
-        progress_cb(1, 1)
+    if report_progress is not None:
+        image_detail: ProgressUnitDetail = {"unit_kind": "image"}
+        report_progress(1, 1, image_detail)
 
     stats = {
         "text_entities_count": 0,

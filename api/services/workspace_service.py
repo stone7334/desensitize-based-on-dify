@@ -39,6 +39,11 @@ class WorkspaceService:
             TenantAccountRole(tenant_account_join.role),
             tenant_account_join.custom_role_id,
         )
+        tenant_info["accessible_buttons"] = CustomRoleService.get_accessible_buttons(
+            tenant.id,
+            TenantAccountRole(tenant_account_join.role),
+            tenant_account_join.custom_role_id,
+        )
 
         feature = FeatureService.get_features(tenant.id, exclude_vector_space=True)
         can_replace_logo = feature.can_replace_logo

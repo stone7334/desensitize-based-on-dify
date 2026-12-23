@@ -11,6 +11,7 @@ import { Switch } from '@langgenius/dify-ui/switch'
 import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import {
   browseDirectories,
   fetchCodeDictionary,
@@ -19,7 +20,7 @@ import {
 
 const rowClass = 'flex gap-x-1'
 const labelClass = 'flex w-[200px] shrink-0 flex-col justify-start system-sm-regular text-text-secondary'
-const cardClass = 'mt-2 space-y-4 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs'
+const cardClass = 'mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur px-4 pt-4 pb-1.5 shadow-xs'
 const sectionTitleClass = '-ml-6 flex items-center gap-x-2 system-md-semibold leading-none text-text-secondary'
 
 // code_dictionary keys consumed by internal/audio_mask/masker.py.
@@ -95,6 +96,7 @@ const parseAsrOpts = (raw: string | null | undefined): AsrOpts => {
  */
 const AudioDetectionSection = () => {
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
 
   const [audioEnabled, setAudioEnabled] = useState(false)
   const [opts, setOpts] = useState<AsrOpts>({ ...DEFAULT_OPTS })
@@ -108,7 +110,9 @@ const AudioDetectionSection = () => {
   const [dirPicker, setDirPicker] = useState<DirectoryPickerState | null>(null)
   const [savingModelRoot, setSavingModelRoot] = useState(false)
   const savedRef = useRef<{ enabled: boolean, opts: AsrOpts, maskMode: 'entity' | 'segment', maskSound: 'silence' | 'beep', beepAmplitude: number, entityMaskPadMs: number, beepFadeMs: number, modelRoot: string } | null>(null)
-  const [saving, setSaving] = useState(false)
+  const [savingAsr, setSavingAsr] = useState(false)
+  const [savingStrategy, setSavingStrategy] = useState(false)
+  const [savingSound, setSavingSound] = useState(false)
 
   useEffect(() => {
     Promise.all([
@@ -161,11 +165,33 @@ const AudioDetectionSection = () => {
     })
   }, [])
 
-  const handleSave = useCallback(async () => {
-    if (saving || savedRef.current === null)
+  const saveCardTasks = useCallback(async (
+    tasks: Promise<void>[],
+    setSaving: (value: boolean) => void,
+  ) => {
+    if (tasks.length === 0) {
+      toast.success(t('form.audioDetection.saveSuccess', { ns: 'datasetSettings' }))
+      return
+    }
+    setSaving(true)
+    try {
+      await Promise.all(tasks)
+      toast.success(t('form.audioDetection.saveSuccess', { ns: 'datasetSettings' }))
+    }
+    catch {
+      toast.error(t('form.audioDetection.saveError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setSaving(false)
+    }
+  }, [t])
+
+  // ---- Save card A: ASR transcription + VAD ----
+  const handleSaveAsr = useCallback(() => {
+    const saved = savedRef.current
+    if (saved === null || savingAsr)
       return
 
-    const saved = savedRef.current
     const tasks: Promise<void>[] = []
 
     if (audioEnabled !== saved.enabled) {
@@ -190,6 +216,17 @@ const AudioDetectionSection = () => {
       )
     }
 
+    void saveCardTasks(tasks, setSavingAsr)
+  }, [audioEnabled, opts, savingAsr, saveCardTasks])
+
+  // ---- Save card B: masking strategy ----
+  const handleSaveStrategy = useCallback(() => {
+    const saved = savedRef.current
+    if (saved === null || savingStrategy)
+      return
+
+    const tasks: Promise<void>[] = []
+
     if (maskMode !== saved.maskMode) {
       tasks.push(
         savePiIDetectionMode({
@@ -200,6 +237,28 @@ const AudioDetectionSection = () => {
         }),
       )
     }
+
+    if (entityMaskPadMs !== saved.entityMaskPadMs) {
+      tasks.push(
+        savePiIDetectionMode({
+          code_type: AUDIO_MASK_PAD_CODE_TYPE,
+          code_name: String(entityMaskPadMs),
+        }).then(() => {
+          saved.entityMaskPadMs = entityMaskPadMs
+        }),
+      )
+    }
+
+    void saveCardTasks(tasks, setSavingStrategy)
+  }, [entityMaskPadMs, maskMode, savingStrategy, saveCardTasks])
+
+  // ---- Save card C: replacement sound ----
+  const handleSaveSound = useCallback(() => {
+    const saved = savedRef.current
+    if (saved === null || savingSound)
+      return
+
+    const tasks: Promise<void>[] = []
 
     if (maskSound !== saved.maskSound) {
       tasks.push(
@@ -223,17 +282,6 @@ const AudioDetectionSection = () => {
       )
     }
 
-    if (entityMaskPadMs !== saved.entityMaskPadMs) {
-      tasks.push(
-        savePiIDetectionMode({
-          code_type: AUDIO_MASK_PAD_CODE_TYPE,
-          code_name: String(entityMaskPadMs),
-        }).then(() => {
-          saved.entityMaskPadMs = entityMaskPadMs
-        }),
-      )
-    }
-
     if (beepFadeMs !== saved.beepFadeMs) {
       tasks.push(
         savePiIDetectionMode({
@@ -245,23 +293,8 @@ const AudioDetectionSection = () => {
       )
     }
 
-    if (tasks.length === 0) {
-      toast.success(t('form.audioDetection.saveSuccess', { ns: 'datasetSettings' }))
-      return
-    }
-
-    setSaving(true)
-    try {
-      await Promise.all(tasks)
-      toast.success(t('form.audioDetection.saveSuccess', { ns: 'datasetSettings' }))
-    }
-    catch {
-      toast.error(t('form.audioDetection.saveError', { ns: 'datasetSettings' }))
-    }
-    finally {
-      setSaving(false)
-    }
-  }, [saving, audioEnabled, opts, maskMode, maskSound, beepAmplitude, entityMaskPadMs, beepFadeMs, t])
+    void saveCardTasks(tasks, setSavingSound)
+  }, [beepAmplitude, beepFadeMs, maskSound, savingSound, saveCardTasks])
 
   // ---- Save audio model root ----
   const handleSaveModelRoot = useCallback(async () => {
@@ -353,7 +386,7 @@ const AudioDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.audioDetection.languageLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <RadioGroup
@@ -376,7 +409,7 @@ const AudioDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.audioDetection.itnLabel', { ns: 'datasetSettings' })}</div>
           <div className="flex grow items-center gap-3">
             <Switch
@@ -390,7 +423,7 @@ const AudioDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.audioDetection.deviceLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <RadioGroup
@@ -413,7 +446,7 @@ const AudioDetectionSection = () => {
           </div>
         </div>
 
-        <div className={rowClass}>
+        <div className={`${rowClass} mt-4`}>
           <div className={labelClass}>{t('form.audioDetection.vadLabel', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -435,6 +468,22 @@ const AudioDetectionSection = () => {
               </span>
             </div>
           </div>
+        </div>
+
+        {/* Card A bottom: Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('audio.save_asr', e))
+                handleSaveAsr()
+            }}
+            loading={savingAsr}
+            disabled={savedRef.current === null}
+          >
+            {savingAsr ? t('form.audioDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.audioDetection.saveBtn', { ns: 'datasetSettings' })}
+          </Button>
         </div>
       </div>
 
@@ -492,7 +541,15 @@ const AudioDetectionSection = () => {
 
         {/* A2 bottom: Save */}
         <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
-          <Button variant="primary" size="small" onClick={handleSaveModelRoot} loading={savingModelRoot}>
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('audio.save_model', e))
+                handleSaveModelRoot()
+            }}
+            loading={savingModelRoot}
+          >
             {savingModelRoot ? t('form.audioDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.audioDetection.saveBtn', { ns: 'datasetSettings' })}
           </Button>
         </div>
@@ -535,7 +592,7 @@ const AudioDetectionSection = () => {
         </div>
 
         {maskMode === 'entity' && (
-          <div className={rowClass}>
+          <div className={`${rowClass} mt-4`}>
             <div className={labelClass}>{t('form.audioDetection.padMsLabel', { ns: 'datasetSettings' })}</div>
             <div className="grow">
               <div className="flex items-center gap-2">
@@ -556,6 +613,22 @@ const AudioDetectionSection = () => {
             </div>
           </div>
         )}
+
+        {/* Card B bottom: Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('audio.save_strategy', e))
+                handleSaveStrategy()
+            }}
+            loading={savingStrategy}
+            disabled={savedRef.current === null}
+          >
+            {savingStrategy ? t('form.audioDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.audioDetection.saveBtn', { ns: 'datasetSettings' })}
+          </Button>
+        </div>
       </div>
 
       {/* C. 替换音 */}
@@ -595,7 +668,7 @@ const AudioDetectionSection = () => {
         </div>
 
         {maskSound === 'beep' && (
-          <div className={rowClass}>
+          <div className={`${rowClass} mt-4`}>
             <div className={labelClass}>{t('form.audioDetection.beepAmpLabel', { ns: 'datasetSettings' })}</div>
             <div className="grow">
               <div className="flex items-center gap-3">
@@ -622,7 +695,7 @@ const AudioDetectionSection = () => {
         )}
 
         {maskSound === 'beep' && (
-          <div className={rowClass}>
+          <div className={`${rowClass} mt-4`}>
             <div className={labelClass}>{t('form.audioDetection.fadeMsLabel', { ns: 'datasetSettings' })}</div>
             <div className="grow">
               <div className="flex items-center gap-2">
@@ -643,21 +716,22 @@ const AudioDetectionSection = () => {
             </div>
           </div>
         )}
-      </div>
 
-      {/* 保存 */}
-      <div className="flex items-center gap-3 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
-        <div className="grow text-xs text-text-tertiary">
-          {t('form.audioDetection.saveDesc', { ns: 'datasetSettings' })}
+        {/* Card C bottom: Save */}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('audio.save_sound', e))
+                handleSaveSound()
+            }}
+            loading={savingSound}
+            disabled={savedRef.current === null}
+          >
+            {savingSound ? t('form.audioDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.audioDetection.saveBtn', { ns: 'datasetSettings' })}
+          </Button>
         </div>
-        <button
-          type="button"
-          onClick={handleSave}
-          disabled={saving || savedRef.current === null}
-          className="rounded-md bg-primary-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
-        >
-          {saving ? t('form.audioDetection.saveSaving', { ns: 'datasetSettings' }) : t('form.audioDetection.saveBtn', { ns: 'datasetSettings' })}
-        </button>
       </div>
 
       <Dialog

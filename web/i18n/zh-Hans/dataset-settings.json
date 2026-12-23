@@ -550,6 +550,7 @@
   "form.xlsxSegment.rowLimit.title": "行数渲染上限",
   "form.xlsxSegment.save.btn": "保存",
   "form.xlsxSegment.save.desc": "参数按 code_type 一行值存储在 code_dictionary，已改的字段会一次批量写回。",
+  "form.xlsxSegment.save.saving": "保存中…",
   "form.xlsxSegment.save.title": "保存所有改动",
   "form.xlsxSegment.saveError": "保存 Excel 分段策略失败",
   "form.xlsxSegment.saveNoChange": "参数未发生变化，无需保存",

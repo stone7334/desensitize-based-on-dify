@@ -245,15 +245,25 @@ def _mark_task_failed_globally(task_id: str, exc: Exception) -> None:
     """Last-resort failure marker so the UI never sticks on RUNNING."""
     logger.exception("Offline detection task %s failed globally: %s", task_id, exc)
     try:
-        # Derive started_at from the files (first file's actual start) so a
-        # task that failed after queueing doesn't report the queue time as
-        # its start (mirrors tasks/doc_masking_task.py).
-        earliest_started = db.session.scalar(
-            select(func.min(DetectionTaskFile.started_at)).where(
-                DetectionTaskFile.task_id == task_id,
-                DetectionTaskFile.started_at.isnot(None),
-            )
+        # Derive started_at from the files started in THIS run (first file's
+        # actual start, bounded by the claim-time processing_started_at) so a
+        # task that failed after queueing doesn't report queue time, and a
+        # re-run never inherits the previous run's start timestamp.  When the
+        # task was never claimed (processing_started_at is NULL) started_at
+        # is left untouched.
+        failing_task = db.session.scalar(
+            select(DetectionTask).where(DetectionTask.id == task_id).limit(1)
         )
+        run_started_boundary = failing_task.processing_started_at if failing_task else None
+        earliest_started = None
+        if run_started_boundary is not None:
+            earliest_started = db.session.scalar(
+                select(func.min(DetectionTaskFile.started_at)).where(
+                    DetectionTaskFile.task_id == task_id,
+                    DetectionTaskFile.started_at.isnot(None),
+                    DetectionTaskFile.started_at >= run_started_boundary,
+                )
+            )
         fail_update: dict = {"status": TaskStatus.FAILED, "completed_at": beijing_now()}
         if earliest_started is not None:
             fail_update["started_at"] = earliest_started
@@ -319,6 +329,12 @@ def _try_claim_serial_execution(task_id: str) -> bool:
             # RaNER 模式只记 mode="1"，这里补记实际使用的槽位，任务列表与
             # 仪表盘才能区分 base / large / 简历 三个变体。
             raner_model_key=current_raner_model_key_for_mode(task.mode),
+            # Claim boundary for this run: task started_at is derived only
+            # from files started at/after this moment, so a re-run never
+            # inherits the previous run's start time.  Written here (not only
+            # in the retries==0 block) because a task queued behind the serial
+            # gate claims with retries > 0.
+            processing_started_at=beijing_now(),
         )
     )
     # Commit both the claim and the advisory lock release atomically.
@@ -382,7 +398,13 @@ def _run_offline_detection_task_impl(self, task_id: str):
                     TaskFileStatus.FAILED,
                 ]),
             )
-            .values(status=TaskFileStatus.PENDING)
+            .values(
+                status=TaskFileStatus.PENDING,
+                # A re-run starts timing from scratch: clear stale timestamps
+                # left by the previous failed run.
+                started_at=None,
+                completed_at=None,
+            )
         )
 
         completed_count = (
@@ -415,7 +437,11 @@ def _run_offline_detection_task_impl(self, task_id: str):
             "current_file_total_segments": 0,
             "completed_files": completed_count,
             "failed_files": failed_count,
+            # processing_started_at marks this run's claim boundary: task
+            # started_at stays NULL until the run finishes and is then derived
+            # only from files started at/after this boundary (see finalise).
             "processing_started_at": beijing_now(),
+            "started_at": None,
         }
         db.session.execute(DetectionTask.__table__.update().where(DetectionTask.id == task_id).values(**task_update))
         db.session.commit()
@@ -590,7 +616,9 @@ def _run_offline_detection_task_impl(self, task_id: str):
             .values(
                 status=TaskFileStatus.DETECTING,
                 error_message=None,
-                started_at=task_file.started_at or beijing_now(),
+                # Always stamp this run's actual start: re-runs must not keep
+                # the previous run's started_at (that inflated the duration).
+                started_at=beijing_now(),
             )
         )
         # Pre-seed the running stage per file type so the frontend renders the
@@ -944,17 +972,20 @@ def _run_offline_detection_task_impl(self, task_id: str):
     # Any failed file makes the task FAILED (each failed row carries its
     # message in ``error_message``), mirroring the doc-masking semantics.
     final_status = TaskStatus.COMPLETED if final_failed == 0 else TaskStatus.FAILED
-    # Task-level timing is derived from the files — first file's start and
-    # last file's finish — so queue wait time never inflates the task's
-    # displayed duration (mirrors tasks/doc_masking_task.py).  Without this
-    # the task's ``started_at`` stays NULL and the UI keeps showing
-    # 「尚未开始」even after the task has completed.
-    earliest_started = db.session.scalar(
-        select(func.min(DetectionTaskFile.started_at)).where(
-            DetectionTaskFile.task_id == task_id,
-            DetectionTaskFile.started_at.isnot(None),
+    # Task-level timing is derived from THIS run's files — first file's start
+    # at/after the claim boundary (processing_started_at) and last file's
+    # finish — so neither queue wait time nor a previous run's timestamps
+    # inflate the task's displayed duration.
+    run_started_boundary = fresh_task.processing_started_at if fresh_task else None
+    earliest_started = None
+    if run_started_boundary is not None:
+        earliest_started = db.session.scalar(
+            select(func.min(DetectionTaskFile.started_at)).where(
+                DetectionTaskFile.task_id == task_id,
+                DetectionTaskFile.started_at.isnot(None),
+                DetectionTaskFile.started_at >= run_started_boundary,
+            )
         )
-    )
     latest_completed = db.session.scalar(
         select(func.max(DetectionTaskFile.completed_at)).where(
             DetectionTaskFile.task_id == task_id,

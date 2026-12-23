@@ -9,6 +9,7 @@ export type CustomRoleItem = {
   name: string
   description: string | null
   menus: string[]
+  buttons: string[]
   created_at: number
 }
 
@@ -17,9 +18,15 @@ export type MenuItem = {
   min_role: string
 }
 
+export type ButtonRegistryItem = {
+  key: string
+  group: string
+}
+
 export type CustomRoleListResponse = {
   data: CustomRoleItem[]
   menu_registry: MenuItem[]
+  button_registry: ButtonRegistryItem[]
 }
 
 export type CustomRoleActionResponse = { result: string }
@@ -39,7 +46,7 @@ export const useCreateCustomRole = () => {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: [NAME_SPACE, 'create'],
-    mutationFn: (body: { name: string, description?: string | null, menus: string[] }) => {
+    mutationFn: (body: { name: string, description?: string | null, menus: string[], buttons?: string[] }) => {
       return post<CustomRoleItem>('/workspaces/current/custom-roles', { body })
     },
     onSuccess: () => {
@@ -52,13 +59,14 @@ export const useUpdateCustomRole = () => {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: [NAME_SPACE, 'update'],
-    mutationFn: ({ roleId, body }: { roleId: string, body: { name?: string, description?: string | null, menus?: string[] } }) => {
+    mutationFn: ({ roleId, body }: { roleId: string, body: { name?: string, description?: string | null, menus?: string[], buttons?: string[] } }) => {
       return put<CustomRoleItem>(`/workspaces/current/custom-roles/${roleId}`, { body })
     },
     onSuccess: () => {
       // Members' derived roles may change with the menu set.
       queryClient.invalidateQueries({ queryKey: customRoleQueryKeys.list })
       queryClient.invalidateQueries({ queryKey: ['common', 'members'] })
+      queryClient.invalidateQueries({ queryKey: ['common', 'current-workspace'] })
     },
   })
 }
@@ -73,6 +81,7 @@ export const useDeleteCustomRole = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: customRoleQueryKeys.list })
       queryClient.invalidateQueries({ queryKey: ['common', 'members'] })
+      queryClient.invalidateQueries({ queryKey: ['common', 'current-workspace'] })
     },
   })
 }

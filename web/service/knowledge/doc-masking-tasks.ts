@@ -7,6 +7,29 @@ export type DocMaskingTaskStatus = 'pending' | 'running' | 'completed' | 'failed
 export type DocMaskingTaskFileStatus = 'pending' | 'masking' | 'masked' | 'failed'
 
 /**
+ * One processing unit inside the ``paragraph`` stage trail. ``unit_kind``
+ * is ``paragraph`` / ``line`` / ``node`` / ``row`` / ``page`` / ``image``
+ * / ``embedded`` (``unknown`` for the synthetic row of a failed unit whose
+ * completion tick never fired). Range fields are 1-based; token fields are
+ * the aggregated usage of the model calls made by this unit.
+ */
+export type MaskingProgressDetail = {
+  index: number
+  status: 'completed' | 'failed' | 'interrupted'
+  unit_kind: string
+  chars?: number | null
+  unit_start?: number | null
+  unit_end?: number | null
+  unit_count?: number | null
+  sheet_name?: string | null
+  prompt_tokens?: number | null
+  completion_tokens?: number | null
+  total_tokens?: number | null
+  context_size?: number | null
+  latency?: number | null
+}
+
+/**
  * One stage of a file's persisted progress trail. Written once when the
  * file reaches a terminal state; audio files report decode…mask, video
  * files v_decode…v_remux, every other format a single ``paragraph``
@@ -18,6 +41,7 @@ export type MaskingProgressHistoryEntry = {
   processed: number
   total: number
   status: 'completed' | 'failed' | 'interrupted'
+  details?: MaskingProgressDetail[] | null
 }
 
 export type DocMaskingTaskFile = {

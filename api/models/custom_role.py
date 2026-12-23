@@ -43,6 +43,9 @@ class CustomRole(TypeBase):
     _menus_json: Mapped[str] = mapped_column(
         "menus", sa.Text, nullable=False, server_default=sa.text("'[]'"), default="[]"
     )
+    _buttons_json: Mapped[str] = mapped_column(
+        "buttons", sa.Text, nullable=False, server_default=sa.text("'[]'"), default="[]"
+    )
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime, server_default=sa.func.current_timestamp(), nullable=False, init=False
     )
@@ -66,3 +69,16 @@ class CustomRole(TypeBase):
     @menus.setter
     def menus(self, value: list[str]) -> None:
         self._menus_json = json.dumps(list(dict.fromkeys(value)))
+
+    @property
+    def buttons(self) -> list[str]:
+        """Settings-page button keys granted to this role, decoded from JSON."""
+        try:
+            decoded = json.loads(self._buttons_json)
+        except (TypeError, ValueError):
+            return []
+        return [item for item in decoded if isinstance(item, str)]
+
+    @buttons.setter
+    def buttons(self, value: list[str]) -> None:
+        self._buttons_json = json.dumps(list(dict.fromkeys(value)))

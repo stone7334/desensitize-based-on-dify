@@ -8,6 +8,7 @@ import { setUserId, setUserProperties } from '@/app/components/base/amplitude'
 import { setZendeskConversationFields } from '@/app/components/base/zendesk/utils'
 import MaintenanceNotice from '@/app/components/header/maintenance-notice'
 import { ZENDESK_FIELD_IDS } from '@/config'
+import { ALL_SETTINGS_BUTTON_KEYS } from '@/constants/settings-button-permissions'
 import {
   AppContext,
   getBuiltinMenusByRole,
@@ -70,6 +71,14 @@ export const AppContextProvider: FC<AppContextProviderProps> = ({ children }) =>
     () => (Array.isArray(currentWorkspace.accessible_menus) && currentWorkspace.accessible_menus.length > 0
       ? currentWorkspace.accessible_menus
       : getBuiltinMenusByRole(currentWorkspace.role)),
+    [currentWorkspace],
+  )
+  // Server-driven settings-button permissions (custom roles). An empty array
+  // is a valid custom-role state, so only fall back when the field is absent.
+  const accessibleButtons = useMemo(
+    () => (Array.isArray(currentWorkspace.accessible_buttons)
+      ? currentWorkspace.accessible_buttons
+      : ALL_SETTINGS_BUTTON_KEYS),
     [currentWorkspace],
   )
 
@@ -153,6 +162,7 @@ export const AppContextProvider: FC<AppContextProviderProps> = ({ children }) =>
       isCurrentWorkspaceEditor,
       isCurrentWorkspaceDatasetOperator,
       accessibleMenus,
+      accessibleButtons,
       mutateCurrentWorkspace,
       isLoadingCurrentWorkspace,
       isValidatingCurrentWorkspace,

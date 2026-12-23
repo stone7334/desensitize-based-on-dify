@@ -1,5 +1,6 @@
 'use client'
 import type { XlsxSegmentSettings } from '@/service/knowledge/ner'
+import { Button } from '@langgenius/dify-ui/button'
 import { Input } from '@langgenius/dify-ui/input'
 import { Radio } from '@langgenius/dify-ui/radio'
 import { RadioGroup } from '@langgenius/dify-ui/radio-group'
@@ -8,8 +9,10 @@ import { toast } from '@langgenius/dify-ui/toast'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SkeletonRectangle } from '@/app/components/base/skeleton'
+import { useButtonPermission } from '@/app/components/datasets/settings/use-button-permission'
 import {
   fetchXlsxSegmentSettings,
+  normalizeXlsxRowRenderLimit,
   saveXlsxSegmentSettings,
   XLSX_ROW_RENDER_LIMIT_DEFAULT,
   XLSX_ROW_RENDER_LIMIT_MAX,
@@ -20,12 +23,16 @@ import {
 
 const ROW_CLASS = 'flex gap-x-1'
 const LABEL_CLASS = 'flex w-[200px] shrink-0 flex-col justify-start system-sm-regular text-text-secondary'
-const CARD_CLASS = 'mt-2 space-y-4 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs'
+const CARD_CLASS = 'mt-2 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur px-4 pt-4 pb-1.5 shadow-xs'
 
 const XlsxSegmentSection = () => {
   const { t } = useTranslation()
+  const { guardButton } = useButtonPermission()
   const [loaded, setLoaded] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const [savingRowLimit, setSavingRowLimit] = useState(false)
+  const [savingRowLevel, setSavingRowLevel] = useState(false)
+  const [savingCellFallback, setSavingCellFallback] = useState(false)
+  const [savingOutput, setSavingOutput] = useState(false)
   const [values, setValues] = useState<XlsxSegmentSettings>(XLSX_SEGMENT_DEFAULTS)
   const [rowLimitText, setRowLimitText] = useState(String(XLSX_ROW_RENDER_LIMIT_DEFAULT))
   const originalRef = useRef<XlsxSegmentSettings>(XLSX_SEGMENT_DEFAULTS)
@@ -50,7 +57,32 @@ const XlsxSegmentSection = () => {
     setValues(prev => ({ ...prev, [key]: v }))
   }
 
-  const save = useCallback(async () => {
+  const saveCard = useCallback(async (
+    payload: Partial<XlsxSegmentSettings>,
+    setSaving: (value: boolean) => void,
+    successMessage?: string,
+  ) => {
+    if (!loaded)
+      return
+    setSaving(true)
+    try {
+      const count = await saveXlsxSegmentSettings(payload, originalRef.current)
+      originalRef.current = { ...originalRef.current, ...payload }
+      toast.success(
+        count === 0
+          ? t('form.xlsxSegment.saveNoChange', { ns: 'datasetSettings' })
+          : successMessage ?? t('form.xlsxSegment.saveSuccess', { ns: 'datasetSettings' }),
+      )
+    }
+    catch {
+      toast.error(t('form.xlsxSegment.saveError', { ns: 'datasetSettings' }))
+    }
+    finally {
+      setSaving(false)
+    }
+  }, [loaded, t])
+
+  const handleSaveRowLimit = useCallback(() => {
     if (!loaded)
       return
     const rowLimitParsed = Number.parseInt(rowLimitText, 10)
@@ -66,24 +98,42 @@ const XlsxSegmentSection = () => {
       )
       return
     }
-    setSaving(true)
-    try {
-      const payload: Partial<XlsxSegmentSettings> = { ...values, rowRenderLimit: rowLimitParsed }
-      const count = await saveXlsxSegmentSettings(payload, originalRef.current)
-      originalRef.current = { ...values, rowRenderLimit: rowLimitParsed }
-      toast.success(
-        count === 0
-          ? t('form.xlsxSegment.saveNoChange', { ns: 'datasetSettings' })
-          : t('form.xlsxSegment.saveSuccess', { ns: 'datasetSettings' }),
-      )
-    }
-    catch {
-      toast.error(t('form.xlsxSegment.saveError', { ns: 'datasetSettings' }))
-    }
-    finally {
-      setSaving(false)
-    }
-  }, [loaded, rowLimitText, t, values])
+    const rowLimitNormalized = normalizeXlsxRowRenderLimit(rowLimitParsed)
+    setRowLimitText(String(rowLimitNormalized))
+    void saveCard(
+      { rowRenderLimit: rowLimitNormalized },
+      setSavingRowLimit,
+      t('form.xlsxSegment.rowLimit.saveSuccess', { ns: 'datasetSettings' }),
+    )
+  }, [loaded, rowLimitText, saveCard, t])
+
+  const handleSaveRowLevel = useCallback(() => {
+    void saveCard({
+      headerRows: values.headerRows,
+      multilevelHeader: values.multilevelHeader,
+      colNamePlaceholder: values.colNamePlaceholder,
+      mergedCell: values.mergedCell,
+      delimiter: values.delimiter,
+    }, setSavingRowLevel)
+  }, [saveCard, values])
+
+  const handleSaveCellFallback = useCallback(() => {
+    void saveCard({
+      cellFallbackEnable: values.cellFallbackEnable,
+      textOnly: values.textOnly,
+      skipBlank: values.skipBlank,
+      skipFormulaNumber: values.skipFormulaNumber,
+    }, setSavingCellFallback)
+  }, [saveCard, values])
+
+  const handleSaveOutput = useCallback(() => {
+    void saveCard({
+      maskRuleSource: values.maskRuleSource,
+      formulaCell: values.formulaCell,
+      batchSplit: values.batchSplit,
+      batchMaxChars: values.batchMaxChars,
+    }, setSavingOutput)
+  }, [saveCard, values])
 
   const rowLimitValid = Number.isFinite(Number.parseInt(rowLimitText, 10))
     && Number.parseInt(rowLimitText, 10) >= XLSX_ROW_RENDER_LIMIT_MIN
@@ -137,6 +187,22 @@ const XlsxSegmentSection = () => {
             )}
           </div>
         </div>
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('xlsx.save_row_limit', e))
+                handleSaveRowLimit()
+            }}
+            loading={savingRowLimit}
+            disabled={!loaded}
+          >
+            {savingRowLimit
+              ? t('form.xlsxSegment.save.saving', { ns: 'datasetSettings' })
+              : t('form.xlsxSegment.save.btn', { ns: 'datasetSettings' })}
+          </Button>
+        </div>
       </div>
 
       {/* 1. Row-level parameters */}
@@ -164,7 +230,7 @@ const XlsxSegmentSection = () => {
           </div>
         </div>
 
-        <div className={ROW_CLASS}>
+        <div className={`${ROW_CLASS} mt-4`}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.multilevelHeader.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <RadioGroup
@@ -191,7 +257,7 @@ const XlsxSegmentSection = () => {
           </div>
         </div>
 
-        <div className={ROW_CLASS}>
+        <div className={`${ROW_CLASS} mt-4`}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.colNamePlaceholder.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -203,7 +269,7 @@ const XlsxSegmentSection = () => {
           </div>
         </div>
 
-        <div className={ROW_CLASS}>
+        <div className={`${ROW_CLASS} mt-4`}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.mergedCell.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <RadioGroup
@@ -223,7 +289,7 @@ const XlsxSegmentSection = () => {
           </div>
         </div>
 
-        <div className={ROW_CLASS}>
+        <div className={`${ROW_CLASS} mt-4`}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.delimiter.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -238,6 +304,23 @@ const XlsxSegmentSection = () => {
               </span>
             </div>
           </div>
+        </div>
+
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('xlsx.save_row_level', e))
+                handleSaveRowLevel()
+            }}
+            loading={savingRowLevel}
+            disabled={!loaded}
+          >
+            {savingRowLevel
+              ? t('form.xlsxSegment.save.saving', { ns: 'datasetSettings' })
+              : t('form.xlsxSegment.save.btn', { ns: 'datasetSettings' })}
+          </Button>
         </div>
       </div>
 
@@ -257,7 +340,7 @@ const XlsxSegmentSection = () => {
           </div>
         </div>
 
-        <div className={ROW_CLASS}>
+        <div className={`${ROW_CLASS} mt-4`}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.textOnly.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -269,14 +352,14 @@ const XlsxSegmentSection = () => {
           </div>
         </div>
 
-        <div className={ROW_CLASS}>
+        <div className={`${ROW_CLASS} mt-4`}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.skipBlank.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <Switch checked={values.skipBlank} onCheckedChange={v => merge('skipBlank', v)} />
           </div>
         </div>
 
-        <div className={ROW_CLASS}>
+        <div className={`${ROW_CLASS} mt-4`}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.skipFormula.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -286,6 +369,23 @@ const XlsxSegmentSection = () => {
               </span>
             </div>
           </div>
+        </div>
+
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('xlsx.save_cell_fallback', e))
+                handleSaveCellFallback()
+            }}
+            loading={savingCellFallback}
+            disabled={!loaded}
+          >
+            {savingCellFallback
+              ? t('form.xlsxSegment.save.saving', { ns: 'datasetSettings' })
+              : t('form.xlsxSegment.save.btn', { ns: 'datasetSettings' })}
+          </Button>
         </div>
       </div>
 
@@ -315,7 +415,7 @@ const XlsxSegmentSection = () => {
           </div>
         </div>
 
-        <div className={ROW_CLASS}>
+        <div className={`${ROW_CLASS} mt-4`}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.formulaCell.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <RadioGroup
@@ -339,7 +439,7 @@ const XlsxSegmentSection = () => {
           </div>
         </div>
 
-        <div className={ROW_CLASS}>
+        <div className={`${ROW_CLASS} mt-4`}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.batchSplit.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -351,7 +451,7 @@ const XlsxSegmentSection = () => {
           </div>
         </div>
 
-        <div className={ROW_CLASS}>
+        <div className={`${ROW_CLASS} mt-4`}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.batchMaxChars.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <div className="flex items-center gap-2">
@@ -372,7 +472,7 @@ const XlsxSegmentSection = () => {
           </div>
         </div>
 
-        <div className={ROW_CLASS}>
+        <div className={`${ROW_CLASS} mt-4`}>
           <div className={LABEL_CLASS}>{t('form.xlsxSegment.imageNote.label', { ns: 'datasetSettings' })}</div>
           <div className="grow">
             <p className="text-xs leading-5 text-text-tertiary">
@@ -380,21 +480,23 @@ const XlsxSegmentSection = () => {
             </p>
           </div>
         </div>
-      </div>
 
-      {/* Save bar */}
-      <div className="flex items-center gap-3 rounded-xl border-[0.5px] border-divider-deep bg-components-panel-bg-blur p-4 shadow-xs">
-        <div className="grow text-xs text-text-tertiary">
-          {t('form.xlsxSegment.save.desc', { ns: 'datasetSettings' })}
+        <div className="mt-2 flex items-center gap-2 border-t border-divider-subtle pt-1.5">
+          <Button
+            variant="primary"
+            size="small"
+            onClick={(e) => {
+              if (guardButton('xlsx.save_output', e))
+                handleSaveOutput()
+            }}
+            loading={savingOutput}
+            disabled={!loaded}
+          >
+            {savingOutput
+              ? t('form.xlsxSegment.save.saving', { ns: 'datasetSettings' })
+              : t('form.xlsxSegment.save.btn', { ns: 'datasetSettings' })}
+          </Button>
         </div>
-        <button
-          type="button"
-          onClick={save}
-          disabled={saving || !loaded}
-          className="rounded-md bg-primary-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-300"
-        >
-          {t('form.xlsxSegment.save.btn', { ns: 'datasetSettings' })}
-        </button>
       </div>
     </div>
   )

@@ -52,8 +52,29 @@ export type DetectionTaskFile = {
   // Masking tasks (kind=4) only: per-stage progress trail persisted when
   // the file reached a terminal state; feeds the 历史进度 read-only dialog.
   // Undefined for detection tasks and for files masked before the column
-  // existed.
-  progress_history?: { stage: string, processed: number, total: number, status: string }[] | null
+  // existed. ``details`` is present on the paragraph pseudo-stage of
+  // masking tasks (one entry per processing batch).
+  progress_history?: {
+    stage: string
+    processed: number
+    total: number
+    status: string
+    details?: {
+      index: number
+      status: string
+      unit_kind: string
+      chars?: number | null
+      unit_start?: number | null
+      unit_end?: number | null
+      unit_count?: number | null
+      sheet_name?: string | null
+      prompt_tokens?: number | null
+      completion_tokens?: number | null
+      total_tokens?: number | null
+      context_size?: number | null
+      latency?: number | null
+    }[] | null
+  }[] | null
 }
 
 export type DetectionTask = {

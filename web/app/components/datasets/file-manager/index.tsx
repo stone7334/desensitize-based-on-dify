@@ -7,7 +7,7 @@ import { cn } from '@langgenius/dify-ui/cn'
 import { Input } from '@langgenius/dify-ui/input'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useDebounce } from 'ahooks'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import Loading from '@/app/components/base/loading'
 import Sort from '@/app/components/base/sort'
@@ -22,7 +22,7 @@ import {
 import ConflictDialog from './conflict-dialog'
 import FileList from './file-list'
 import FolderTree from './folder-tree'
-import { onPumpChange, reportSubmitResult, submitUploadFiles } from './hooks/upload-pump'
+import { getUploadProgress, onPumpChange, reportSubmitResult, submitUploadFiles } from './hooks/upload-pump'
 import QuotaBar from './quota-bar'
 import UploadSplitButton from './upload-split-button'
 
@@ -331,6 +331,10 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
     return onPumpChange(handleRefresh)
   }, [handleRefresh])
 
+  // In-flight upload progress — module-level snapshot so switching back to
+  // this page while the pump is running restores the text.
+  const uploadProgress = useSyncExternalStore(onPumpChange, getUploadProgress, () => null)
+
   // Same-name prompt: the pump calls back once per batch, we hold the promise
   // open until the dialog resolves it.
   const [conflictRequest, setConflictRequest] = useState<{
@@ -464,6 +468,23 @@ const FileManager: FC<IFileManagerProps> = ({ datasetId }) => {
           </div>
 
           <div className="flex h-8! items-center justify-center gap-2">
+            {uploadProgress && (
+              <div className="flex max-w-[360px] items-center gap-1 text-xs text-text-accent">
+                <span className="i-ri-loader-4-line size-3.5 shrink-0 animate-spin" />
+                <span className="shrink-0">
+                  {t('fileManager.uploadingProgress', {
+                    ns: 'datasetDocuments',
+                    current: uploadProgress.current,
+                    total: uploadProgress.total,
+                  })}
+                </span>
+                {uploadProgress.fileName && (
+                  <span className="truncate" title={uploadProgress.fileName}>
+                    {uploadProgress.fileName}
+                  </span>
+                )}
+              </div>
+            )}
             <Button
               variant="secondary"
               onClick={() => router.push(`/datasets/${datasetId}/fileManager/uploads`)}

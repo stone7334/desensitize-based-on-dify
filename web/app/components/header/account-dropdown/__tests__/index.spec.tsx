@@ -122,7 +122,7 @@ const baseAppContextValue: AppContextValue = {
   isCurrentWorkspaceOwner: true,
   isCurrentWorkspaceEditor: true,
   isCurrentWorkspaceDatasetOperator: false,
-  accessibleMenus: [],
+  accessibleMenus: ['settings'],
   mutateCurrentWorkspace: vi.fn(),
   langGeniusVersionInfo: {
     current_env: 'testing',

@@ -29,7 +29,7 @@ const nextConfig: NextConfig = {
     return [
       {
         source: '/',
-        destination: '/apps',
+        destination: '/datasets',
         permanent: false,
       },
     ]

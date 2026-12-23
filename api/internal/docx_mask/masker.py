@@ -62,6 +62,9 @@ from internal.masking_common import (
     MaskingDetectionError,
     MaskingInterruptedError,
     ModelUnavailableError,
+    ProgressCallbackInput,
+    ProgressUnitDetail,
+    adapt_progress_cb,
     build_mask_text,
     find_soft_cut_offset,
     load_batch_max_chars,
@@ -626,7 +629,7 @@ def mask_document(
     mode: str,
     tenant_id: str,
     scope_ctx,
-    progress_cb: Callable[[int, int], None] | None = None,
+    progress_cb: ProgressCallbackInput | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
     batch_split: bool = False,
     batch_max_chars: int = 4100,
@@ -722,8 +725,9 @@ def mask_document(
     _flush_batch()
 
     total_units = len(units) + len(orphan_names)
-    if progress_cb is not None:
-        progress_cb(0, total_units)
+    report_progress = adapt_progress_cb(progress_cb)
+    if report_progress is not None:
+        report_progress(0, total_units, None)
 
     engine = _get_image_engine()
     mask_mode = get_mask_mode()
@@ -747,9 +751,21 @@ def mask_document(
     for unit in units:
         _check_stop()
         unit_type = unit[0]
+        unit_detail: ProgressUnitDetail = {"unit_kind": "image"}
 
         if unit_type == "batch":
             batch_items = unit[1]
+            para_ordinals = sorted({item[1] + 1 for item in batch_items})
+            batch_chars = sum(len(item[4]) for item in batch_items)
+            if len(batch_items) > 1:
+                batch_chars += len(_BATCH_SEPARATOR) * (len(batch_items) - 1)
+            unit_detail = {
+                "unit_kind": "paragraph",
+                "chars": batch_chars,
+                "unit_start": para_ordinals[0],
+                "unit_end": para_ordinals[-1],
+                "unit_count": len(para_ordinals),
+            }
             # Terminal detection failures propagate: the task marks this
             # file FAILED with the model error message.
             _process_text_batch(
@@ -768,6 +784,14 @@ def mask_document(
 
             # 文本检测（单段落，向后兼容路径）
             if _paragraph_has_text(para):
+                para_text = _get_paragraph_text(para) or ""
+                unit_detail = {
+                    "unit_kind": "paragraph",
+                    "chars": len(para_text),
+                    "unit_start": paragraph_index + 1,
+                    "unit_end": paragraph_index + 1,
+                    "unit_count": 1,
+                }
                 entities = _mask_paragraph(para, mode, tenant_id, scope_ctx, char_rules, mask_chars)
                 location = {**base_location, "paragraph_index": paragraph_index}
                 for ent in entities:
@@ -795,8 +819,8 @@ def mask_document(
                 _apply_face_mask(parts_by_name[name], face_mask_enabled)
 
         done += 1
-        if progress_cb is not None:
-            progress_cb(done, total_units)
+        if report_progress is not None:
+            report_progress(done, total_units, unit_detail)
 
     # 孤儿图片
     for name in orphan_names:
@@ -818,8 +842,8 @@ def mask_document(
             # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）
             _apply_face_mask(parts_by_name[name], face_mask_enabled)
         done += 1
-        if progress_cb is not None:
-            progress_cb(done, total_units)
+        if report_progress is not None:
+            report_progress(done, total_units, {"unit_kind": "image"})
 
     return text_details, image_details, images_masked
 
@@ -849,7 +873,7 @@ def mask_docx_file(
     tenant_id: str,
     mode: str,
     scope_ctx=None,
-    progress_cb: Callable[[int, int], None] | None = None,
+    progress_cb: ProgressCallbackInput | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
     file_ext: str | None = None,
 ) -> tuple:

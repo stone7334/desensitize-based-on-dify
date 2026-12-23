@@ -52,6 +52,7 @@ from models.dataset import Document, DocumentSegment
 from models.doc_masking_task import DocMaskingTaskFile
 from models.enums import SegmentStatus
 from models.model import UploadFile
+from services.custom_role_service import CustomRoleService
 from services.dataset_service import DatasetService, DocumentService
 from services.entities.knowledge_entities.knowledge_entities import (
     DataSource,
@@ -67,6 +68,80 @@ from services.file_service import FileService
 # ---------------------------------------------------------------------------
 
 logger = logging.getLogger(__name__)
+
+# Settings-page write actions guarded by the role's ``buttons`` permissions.
+# ``code_dictionary`` is shared by many settings cards, so each code_type maps
+# to the specific save button/card that writes it.
+_CODE_TYPE_BUTTON_PERMISSIONS: dict[str, str] = {
+    "piimodeselect": "text.save_detection_model",
+    "textmaskfullchar": "text.save_mask_style",
+    "textmaskhalfchar": "text.save_mask_style",
+    "pdfblackboxfill": "text.save_mask_style",
+    "xlsxrowlimit": "xlsx.save_row_limit",
+    "xlsxsegment": "xlsx.save_row_limit",
+    "xlsxheaderrows": "xlsx.save_row_level",
+    "xlsxmultihead": "xlsx.save_row_level",
+    "xlsxcolph": "xlsx.save_row_level",
+    "xlsxmergedcell": "xlsx.save_row_level",
+    "xlsxdelimiter": "xlsx.save_row_level",
+    "xlsxcellfallback": "xlsx.save_cell_fallback",
+    "xsltonlytext": "xlsx.save_cell_fallback",
+    "xlsxskipblank": "xlsx.save_cell_fallback",
+    "xlsxskipformula": "xlsx.save_cell_fallback",
+    "xlsxmaskrulesrc": "xlsx.save_output",
+    "xlsxformulacell": "xlsx.save_output",
+    "xlsxbatchsplit": "xlsx.save_output",
+    "xlsxmaxchars": "xlsx.save_output",
+    "wpdfbatch": "wordpdf.save",
+    "wpdfmaxchars": "wordpdf.save",
+    "wpdfparasplit": "wordpdf.save",
+    "imgdetect": "image.save_settings",
+    "imgmaskmode": "image.save_settings",
+    "imgdetectengine": "image.save_engine",
+    "ocrpdxroot": "image.save_engine",
+    "qwenvlopts": "image.save_vl_prompt",
+    "imgocrbatch": "image.save_ocr_batch",
+    "imgocrmaxchars": "image.save_ocr_batch",
+    "imgocrparasplit": "image.save_ocr_batch",
+    "imgfacemask": "face.save_settings",
+    "imgfaceconf": "face.save_settings",
+    "imgfacetiledconf": "face.save_settings",
+    "imgfacemodeldir": "face.save_model",
+    "audiodetect": "audio.save_asr",
+    "audioasropts": "audio.save_asr",
+    "audiomaskmode": "audio.save_strategy",
+    "audiomaskpadms": "audio.save_strategy",
+    "audiomasksound": "audio.save_sound",
+    "audiomaskbeepamp": "audio.save_sound",
+    "audiomaskfadems": "audio.save_sound",
+    "audiomodelroot": "audio.save_model",
+    "videoframedetect": "video.save_basic",
+    "videoframeinterval": "video.save_basic",
+    "videomaxkeyframes": "video.save_basic",
+    "videoframemaxwidth": "video.save_basic",
+    "videoframeroundup": "video.save_basic",
+    "videoframededup": "video.save_dedup",
+    "videodedupthreshold": "video.save_dedup",
+    "videodeduppixdiff": "video.save_dedup",
+    "videoframerefine": "video.save_refine",
+    "videorefinefps": "video.save_refine",
+    "videorefinewidth": "video.save_refine",
+    "videorefinediff": "video.save_refine",
+    "videominrowratio": "video.save_mask",
+    "videoframemask": "video.save_mask",
+    "videomaskpad": "video.save_mask",
+    "ocrbatch": "video.save_ocr_batch",
+    "ocrmaxchars": "video.save_ocr_batch",
+    "ocrparasplit": "video.save_ocr_batch",
+}
+
+
+def _require_button_permission(button_key: str) -> None:
+    """Reject settings writes the current member's role has not been granted."""
+    account, tenant_id = current_account_with_tenant()
+    if not CustomRoleService.can_account_use_button(tenant_id, account.id, button_key):
+        raise Forbidden("当前角色无权限")
+
 
 LOCAL_FILE_ALLOWED_EXTENSIONS: set[str] = {"doc", "docx", "pdf", "txt", "xls", "xlsx", "csv", "html", "htm"}
 
@@ -1388,6 +1463,9 @@ class CodeDictionaryApi(Resource):
 
         data = request.json
         code_type = data.get("code_type", "").strip()
+        button_key = _CODE_TYPE_BUTTON_PERMISSIONS.get(code_type)
+        if button_key:
+            _require_button_permission(button_key)
         raw_code_name = data.get("code_name", "")
         stripped_code_name = raw_code_name.strip()
         code_name = stripped_code_name or raw_code_name
@@ -1480,6 +1558,7 @@ class OllamaTimeoutApi(Resource):
         )
         from models.code_dictionary import CodeDictionary
 
+        _require_button_permission("text.save_ollama_timeout")
         data = request.get_json(silent=True) or {}
         raw_timeout = data.get("timeout")
         if isinstance(raw_timeout, bool):
@@ -1578,6 +1657,7 @@ class RanerModelsApi(Resource):
         )
         from models.code_dictionary import CodeDictionary
 
+        _require_button_permission("text.save_detection_model")
         data = request.json or {}
         raw_models = data.get("models") or []
         selected = str(data.get("selected") or "").strip()
@@ -1990,6 +2070,7 @@ class VlPromptApi(Resource):
     @account_initialization_required
     def post(self):
         """Persist the edited prompt back to ``detect.txt`` (immediate effect)."""
+        _require_button_permission("image.save_vl_prompt")
         data = request.json or {}
         content = (data.get("content") or "").strip()
 
@@ -2072,6 +2153,7 @@ class MemprivacyPromptLevelApi(Resource):
     def put(self, level: str):
         from models.memprivacy_prompt_level import MemprivacyPromptLevel
 
+        _require_button_permission("mp.edit_level")
         level = (level or "").strip().upper()
         row = db.session.get(MemprivacyPromptLevel, level)
         if not row:
@@ -2228,6 +2310,7 @@ class MemprivacyScopeApi(Resource):
     @account_initialization_required
     def post(self):
         """Persist checkbox state onto the ``memprivacy_scope_types`` rows."""
+        _require_button_permission("mp.save_apply")
         from internal.memprivacy.memprivacy_infer import load_memprivacy_scope_context
         from models.memprivacy_scope_type import MemprivacyScopeType
 
@@ -2325,6 +2408,7 @@ class MemprivacyScopeSnapshotsApi(Resource):
     @account_initialization_required
     def post(self):
         """Upsert a snapshot by name; the live enabled flags are untouched."""
+        _require_button_permission("mp.save_snapshot")
         from internal.memprivacy.memprivacy_infer import load_memprivacy_scope_context
         from models.memprivacy_scope_snapshot import MemprivacyScopeSnapshot
 
@@ -2380,6 +2464,7 @@ class MemprivacyScopeSnapshotApi(Resource):
     @account_initialization_required
     def delete(self, snapshot_id: str):
         """Delete the snapshot row; the live enabled flags stay as they are."""
+        _require_button_permission("mp.delete_snapshot")
         from models.memprivacy_scope_snapshot import MemprivacyScopeSnapshot
 
         row = db.session.get(MemprivacyScopeSnapshot, snapshot_id)
@@ -2446,6 +2531,10 @@ class MemprivacyStaticSectionApi(Resource):
         tip = data.get("tip")
         if content is None and tip is None:
             return {"error": "At least one of 'content' or 'tip' must be provided"}, 400
+        if content is not None:
+            _require_button_permission("mp.save_static_section")
+        if tip is not None:
+            _require_button_permission("mp.edit_static_tip")
 
         if content is not None:
             content = str(content or "").strip()
@@ -2537,6 +2626,7 @@ class MemprivacyCustomTypesApi(Resource):
     @account_initialization_required
     def post(self):
         """Create a custom type row."""
+        _require_button_permission("mp.add_type")
         from sqlalchemy import func as sa_func
 
         from models.memprivacy_scope_type import MemprivacyScopeType
@@ -2635,6 +2725,7 @@ class MemprivacyCustomTypeApi(Resource):
         """Update a taxonomy row."""
         from models.memprivacy_scope_type import MemprivacyScopeType
 
+        _require_button_permission("mp.edit_type")
         row = db.session.get(MemprivacyScopeType, type_id)
         if not row:
             return {"error": "Type not found"}, 404
@@ -2731,6 +2822,7 @@ class MemprivacyCustomTypeApi(Resource):
         """
         from models.memprivacy_scope_type import MemprivacyScopeType
 
+        _require_button_permission("mp.delete_type")
         row = db.session.get(MemprivacyScopeType, type_id)
         if not row:
             return {"error": "Type not found"}, 404
@@ -2791,6 +2883,7 @@ class SensitiveRegexRulesApi(Resource):
         """Create a new sensitive regex rule."""
         import re
 
+        _require_button_permission("text.save_regex_rule")
         data = request.json
         name = data.get("name", "").strip()
         entity_type = data.get("entity_type", "").strip()
@@ -2854,6 +2947,7 @@ class SensitiveRegexRuleApi(Resource):
 
         from models.sensitive_regex_rule import SensitiveRegexRule
 
+        _require_button_permission("text.save_regex_rule")
         rule = db.session.get(SensitiveRegexRule, rule_id)
         if not rule:
             return {"error": "Rule not found"}, 404
@@ -2892,6 +2986,7 @@ class SensitiveRegexRuleApi(Resource):
         """Delete a sensitive regex rule."""
         from models.sensitive_regex_rule import SensitiveRegexRule
 
+        _require_button_permission("text.delete_regex_rule")
         rule = db.session.get(SensitiveRegexRule, rule_id)
         if not rule:
             return {"error": "Rule not found"}, 404

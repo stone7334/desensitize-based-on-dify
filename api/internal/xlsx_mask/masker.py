@@ -75,6 +75,10 @@ from internal.masking_common import (
     MaskingDetectionError,
     MaskingInterruptedError,
     ModelUnavailableError,
+    ProgressCallback,
+    ProgressCallbackInput,
+    ProgressUnitDetail,
+    adapt_progress_cb,
     build_mask_text,
     load_text_mask_chars,
 )
@@ -813,6 +817,18 @@ def _execute_units_batch(
     return reported
 
 
+def _units_batch_chars(units: list[TextUnit], cell_sep: str) -> int:
+    """Length of the merged detection text built by :func:`_execute_units_batch`."""
+    total = 0
+    prev_row: int | None = None
+    for row0, _col0, _cell, full, _value_offset in units:
+        if prev_row is not None and row0 != prev_row:
+            total += len(cell_sep)
+        total += len(full) + len(cell_sep)
+        prev_row = row0
+    return total
+
+
 class _RowBatcher:
     """Accumulate worksheet rows into char-bounded detection batches.
 
@@ -832,17 +848,19 @@ class _RowBatcher:
     def __init__(
         self,
         sheet_index: int,
+        sheet_name: str,
         settings: XlsxSegmentSettings,
         mode: str,
         tenant_id: str,
         scope_ctx: Any,
         char_rules: dict[str, str | None] | None,
-        progress_cb: Callable[[int, int], None] | None,
+        progress_cb: ProgressCallback | None,
         done: int,
         total_units: int,
         should_stop_cb: Callable[[], bool] | None = None,
     ) -> None:
         self._sheet_index = sheet_index
+        self._sheet_name = sheet_name
         self._settings = settings
         self._mode = mode
         self._tenant_id = tenant_id
@@ -895,12 +913,21 @@ class _RowBatcher:
             self._char_rules,
             self._settings,
         ))
-        self._tick(1)  # One batch = one detection unit (one model call).
+        row_ordinals = sorted({unit[0] + 1 for unit in flat})
+        detail: ProgressUnitDetail = {
+            "unit_kind": "row",
+            "chars": _units_batch_chars(flat, self._cell_sep),
+            "unit_start": row_ordinals[0],
+            "unit_end": row_ordinals[-1],
+            "unit_count": len(row_ordinals),
+            "sheet_name": self._sheet_name,
+        }
+        self._tick(1, detail)  # One batch = one detection unit (one model call).
 
-    def _tick(self, units: int) -> None:
+    def _tick(self, units: int, detail: ProgressUnitDetail | None = None) -> None:
         self.done += units
         if self._progress_cb is not None:
-            self._progress_cb(self.done, self._total_units)
+            self._progress_cb(self.done, self._total_units, detail)
 
 
 def _mask_row_cells(
@@ -935,7 +962,7 @@ def mask_workbook(
     mode: str,
     tenant_id: str,
     scope_ctx,
-    progress_cb: Callable[[int, int], None] | None = None,
+    progress_cb: ProgressCallbackInput | None = None,
     settings: XlsxSegmentSettings | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
 ) -> tuple[list[dict], list[dict], int]:
@@ -1002,8 +1029,9 @@ def mask_workbook(
             ws.title, filtered_rows, settings.batch_split, text_units, info["images"],
         )
 
-    if progress_cb is not None:
-        progress_cb(0, total_units)
+    report_progress = adapt_progress_cb(progress_cb)
+    if report_progress is not None:
+        report_progress(0, total_units, None)
 
     text_details: list[dict] = []
     image_details: list[dict] = []
@@ -1032,9 +1060,9 @@ def mask_workbook(
         batcher: _RowBatcher | None = None
         if settings.batch_split:
             batcher = _RowBatcher(
-                sheet_index, settings,
+                sheet_index, ws.title, settings,
                 mode, tenant_id, scope_ctx, char_rules,
-                progress_cb, done, total_units,
+                report_progress, done, total_units,
                 should_stop_cb,
             )
 
@@ -1058,6 +1086,7 @@ def mask_workbook(
                     _build_row_units(row_index_0based, cells_raw, settings, header_names),
                 )
             else:
+                row_units = _build_row_units(row_index_0based, cells_raw, settings, header_names)
                 entities = _mask_row_cells(
                     sheet_index, row_index_0based, cells_raw,
                     mode, tenant_id, scope_ctx, char_rules, settings,
@@ -1065,8 +1094,16 @@ def mask_workbook(
                 )
                 text_details.extend(entities)
                 done += 1
-                if progress_cb is not None:
-                    progress_cb(done, total_units)
+                if report_progress is not None:
+                    detail: ProgressUnitDetail = {
+                        "unit_kind": "row",
+                        "chars": _units_batch_chars(row_units, settings.delimiter),
+                        "unit_start": row_index_0based + 1,
+                        "unit_end": row_index_0based + 1,
+                        "unit_count": 1,
+                        "sheet_name": ws.title,
+                    }
+                    report_progress(done, total_units, detail)
 
         # Flush the tail batch — batches never span worksheets.
         if batcher is not None:
@@ -1094,8 +1131,8 @@ def mask_workbook(
             # 涂抹黑块后紧跟人脸检测+马赛克（可选，默认关闭）
             _apply_face_mask_xlsx(image, face_mask_enabled)
             done += 1
-            if progress_cb is not None:
-                progress_cb(done, total_units)
+            if report_progress is not None:
+                report_progress(done, total_units, {"unit_kind": "image", "sheet_name": ws.title})
 
     return text_details, image_details, images_masked
 
@@ -1125,7 +1162,7 @@ def mask_xlsx_file(
     tenant_id: str,
     mode: str,
     scope_ctx=None,
-    progress_cb: Callable[[int, int], None] | None = None,
+    progress_cb: ProgressCallbackInput | None = None,
     should_stop_cb: Callable[[], bool] | None = None,
     file_ext: str | None = None,
 ) -> tuple:
