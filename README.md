@@ -1,8 +1,8 @@
 <div align="center">
 
-## Dify 敏感信息检测与脱敏系统
+## 非结构化文件敏感信息检测与脱敏平台
 
-面向文档的敏感信息识别、脱敏、定级与审计平台，基于 Dify 开源项目构建
+面向非结构化文件敏感信息识别、脱敏、定级与审计平台，基于 Dify 开源项目构建。
 
 [![项目声明](https://img.shields.io/badge/%E9%A1%B9%E7%9B%AE%E5%A3%B0%E6%98%8E-2563eb?style=flat-square)](docs/thanks-dify.md)
 [![本地运行](https://img.shields.io/badge/%E6%9C%AC%E5%9C%B0%E8%BF%90%E8%A1%8C-0d9488?style=flat-square)](docs/local-run.md)
