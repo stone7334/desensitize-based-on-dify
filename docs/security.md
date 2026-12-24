@@ -15,4 +15,4 @@
 
 #### 五、安全问题
 
-<small><small><small><small>为了保护您的隐私，请避免在 GitHub 上发布安全问题。</small></small></small></small>
+<sub>为了保护您的隐私，请避免在 GitHub 上发布安全问题。</sub>

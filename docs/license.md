@@ -15,4 +15,4 @@
 
 #### 六、License
 
-<small><small><small><small>本仓库遵循 [Dify Open Source License](../LICENSE) 开源协议，该许可证本质上是 Apache 2.0，但有一些额外的限制。</small></small></small></small>
+<sub>本仓库遵循 [Dify Open Source License](../LICENSE) 开源协议，该许可证本质上是 Apache 2.0，但有一些额外的限制。</sub>

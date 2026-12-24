@@ -15,4 +15,4 @@
 
 #### 七、联系方式
 
-<small><small><small><small>**1. 联系邮箱：** 站内私信 或者 26820786@qq.com</small></small></small></small>
+<sub>**1. 联系方式：** 微信：18916173280 或者 QQ：26820786@qq.com</sub>
