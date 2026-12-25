@@ -36,7 +36,7 @@ from internal.memprivacy.memprivacy_infer import (
     load_memprivacy_scope_context,
     record_failed_segment_usage,
 )
-from internal.memprivacy.mode_utils import is_llm_mode, resolve_text_entities_field
+from internal.memprivacy.mode_utils import TEXT_ENTITY_FIELDS, is_llm_mode, resolve_text_entities_field
 from internal.paddle_ocr.ocr_infer import (
     OcrModelsRootError,
     detect_image_sensitive_entities_via_ocr,
@@ -3336,6 +3336,12 @@ class SensitiveEntitiesSummaryApi(Resource):
         """Return aggregate sensitive entity statistics across all documents
         in a dataset, filtered by the current PII detection mode.
 
+        Each segment contributes the entities of the active mode when present;
+        otherwise the first non-empty text column in ``TEXT_ENTITY_FIELDS``
+        priority order is used. That fallback keeps historical results visible
+        after the admin switches detection engines, while a per-segment choice
+        prevents double counting the same segment across modes.
+
         Returns:
             - ``document_count``: total documents in the dataset
             - ``detected_count``: documents with at least one detected entity
@@ -3356,11 +3362,12 @@ class SensitiveEntitiesSummaryApi(Resource):
 
         mode = get_current_pii_mode()
         target_attr = resolve_text_entities_field(mode)
-        target_column = getattr(DocumentSegment, target_attr)
+        fallback_attrs = tuple(attr for attr in TEXT_ENTITY_FIELDS if attr != target_attr)
 
-        # Get all completed segments with entities for current mode OR image
-        # entities for the currently selected image engine, so image-only hits
-        # are counted the same way the all-entities endpoint lists them.
+        # Get all completed segments holding entities for the active mode, any
+        # fallback text mode, or image entities for the currently selected image
+        # engine, so image-only hits are counted the same way the all-entities
+        # endpoint lists them.
         segments = db.session.scalars(
             select(DocumentSegment).where(
                 DocumentSegment.dataset_id == dataset_id_str,
@@ -3368,7 +3375,7 @@ class SensitiveEntitiesSummaryApi(Resource):
                 DocumentSegment.enabled == True,
                 DocumentSegment.status == SegmentStatus.COMPLETED,
                 or_(
-                    target_column.isnot(None),
+                    *(getattr(DocumentSegment, attr).isnot(None) for attr in TEXT_ENTITY_FIELDS),
                     DocumentSegment.sensitive_entities_image.isnot(None),
                 ),
             )
@@ -3380,9 +3387,17 @@ class SensitiveEntitiesSummaryApi(Resource):
         total_entities = 0
 
         for seg in segments:
-            # text entities for the active PII mode + image entities for the
+            # text entities for the active PII mode, falling back per segment to
+            # the first non-empty column of another mode + image entities for the
             # currently selected image engine (same merge as segment cards)
-            seg_entities = (getattr(seg, target_attr) or []) + _segment_image_entities(seg)
+            seg_text_entities = getattr(seg, target_attr) or []
+            if not seg_text_entities:
+                for attr in fallback_attrs:
+                    candidate = getattr(seg, attr) or []
+                    if candidate:
+                        seg_text_entities = candidate
+                        break
+            seg_entities = seg_text_entities + _segment_image_entities(seg)
             if not seg_entities:
                 continue
             doc_id = seg.document_id

@@ -9,10 +9,11 @@ import {
 } from '@langgenius/dify-ui/dropdown-menu'
 import {
   RiArrowDownSLine,
+  RiFileShield2Line,
   RiFileTextLine,
   RiFileUploadFill,
   RiFileUploadLine,
-  RiShieldKeyholeLine,
+  RiShieldLine,
 } from '@remixicon/react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -34,9 +35,11 @@ const UploadDetectionNav = ({
   const segments = useSelectedLayoutSegments()
   const { data: currentDataset } = useDatasetDetail(datasetId as string)
 
+  // 合并后的「文件检测脱敏」菜单：文档速检、批次检测、批次脱敏三个页面共用高亮。
   const activated = segments[0] === 'datasets'
     && (segments[2] === 'documents'
-      || segments[2] === 'sensitiveDetection')
+      || segments[2] === 'offlineDetection'
+      || segments[2] === 'docMasking')
 
   // Keep in sync with the dataset detail sidebar (layout-main.tsx) so the
   // top nav sub-menus behave exactly like their sidebar counterparts.
@@ -71,7 +74,7 @@ const UploadDetectionNav = ({
             : <RiFileUploadLine className="size-4" />
         }
         <div className="ml-2 max-[1024px]:hidden">
-          {t('menus.uploadDetection', { ns: 'common' })}
+          {t('menus.fileDetectMask', { ns: 'common' })}
         </div>
         <RiArrowDownSLine
           className="ml-1 size-3 shrink-0 opacity-50 group-hover:opacity-100 group-data-popup-open:opacity-100"
@@ -96,14 +99,26 @@ const UploadDetectionNav = ({
           )
         }
         {
-          accessibleMenus.includes('local_doc_detection') && (
+          accessibleMenus.includes('offline_detection') && (
             <DropdownMenuItem
               className="h-9 gap-2 px-3 py-[6px] font-normal text-text-secondary"
               disabled={isButtonDisabledWithPipeline}
-              onClick={() => router.push(`/datasets/${datasetId}/sensitiveDetection`)}
+              onClick={() => router.push(`/datasets/${datasetId}/offlineDetection`)}
             >
-              <RiShieldKeyholeLine className="size-4 shrink-0 text-text-secondary" />
-              {t('datasetMenus.localDocDetection', { ns: 'common' })}
+              <RiShieldLine className="size-4 shrink-0 text-text-secondary" />
+              {t('datasetMenus.offlineDocDetection', { ns: 'common' })}
+            </DropdownMenuItem>
+          )
+        }
+        {
+          accessibleMenus.includes('file_masking') && (
+            <DropdownMenuItem
+              className="h-9 gap-2 px-3 py-[6px] font-normal text-text-secondary"
+              disabled={isButtonDisabledWithPipeline}
+              onClick={() => router.push(`/datasets/${datasetId}/docMasking`)}
+            >
+              <RiFileShield2Line className="size-4 shrink-0 text-text-secondary" />
+              {t('datasetMenus.docMasking', { ns: 'common' })}
             </DropdownMenuItem>
           )
         }

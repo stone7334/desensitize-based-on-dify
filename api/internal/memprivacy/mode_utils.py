@@ -19,7 +19,9 @@ This module adds two more forms:
 
 Only one mode is active at a time, so the mode string doubles as the routing
 key (which provider/model to call) and as the storage selector (which
-``document_segments`` column to read/write).
+``document_segments`` column to read/write). ``TEXT_ENTITY_FIELDS`` lists every
+text-mode column in fallback priority order, so read paths can still show
+historical results after the admin switches engines.
 
 Keep this module dependency-free (no DB, no model-runtime imports) so
 controllers, Celery tasks and inference code can import it without cycles.
@@ -44,6 +46,18 @@ _ENTITY_FIELDS = {
     "2": "sensitive_entities_memprivacy",
     "3": "sensitive_entities_memprivacy_17b",
 }
+
+# Every text-mode column in fallback priority order (RaNER first, then the
+# bundled MemPrivacy models, then the dynamic LLM columns). Read paths that
+# aggregate across a whole dataset use this so switching the active mode does
+# not make previously persisted results disappear.
+TEXT_ENTITY_FIELDS: tuple[str, ...] = (
+    _ENTITY_FIELDS["1"],
+    _ENTITY_FIELDS["2"],
+    _ENTITY_FIELDS["3"],
+    OPENAI_COMPATIBLE_ENTITY_FIELD,
+    OLLAMA_ENTITY_FIELD,
+)
 
 
 def is_openai_compatible_mode(mode: str | None) -> bool:

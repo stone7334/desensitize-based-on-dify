@@ -40,6 +40,9 @@ type CombinedTask = {
 
 type RangeKey = 'all' | '7d' | '30d'
 type TaskTab = 'all' | 'running' | 'failed' | 'completed'
+type TrendDays = 30 | 60 | 90 | 180
+
+const TREND_DAY_OPTIONS: TrendDays[] = [180, 90, 60, 30]
 
 // The task list endpoints hard-cap `limit` at 100 per page
 // (api/controllers/console/raner/detection_tasks.py, doc_masking_tasks.py),
@@ -154,6 +157,7 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
   const { accessibleMenus } = useAppContext()
   const [range, setRange] = useState<RangeKey>('all')
   const [taskTab, setTaskTab] = useState<TaskTab>('all')
+  const [trendDays, setTrendDays] = useState<TrendDays>(90)
 
   const modeDisplayLabel = useDetectionModeLabel()
 
@@ -316,18 +320,18 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
         buckets.set(key, bucket)
       }
     }
-    return Array.from({ length: 7 }, (_, index) => {
-      const day = dayjs().subtract(6 - index, 'day')
+    return Array.from({ length: trendDays }, (_, index) => {
+      const day = dayjs().subtract(trendDays - 1 - index, 'day')
       const bucket = buckets.get(day.format('YYYY-MM-DD')) ?? emptyBucket()
       return { label: day.format('MM-DD'), ...bucket }
     })
-  }, [combinedTasks])
+  }, [combinedTasks, trendDays])
 
   const trendSummary = useMemo(() => {
     const added = trend.reduce((sum, item) => sum + item.detection + item.masking, 0)
     const peak = trend.reduce((max, item) => Math.max(max, item.detection + item.masking), 0)
-    return { added, peak, avg: Math.round((added / 7) * 10) / 10 }
-  }, [trend])
+    return { added, peak, avg: Math.round((added / trendDays) * 10) / 10 }
+  }, [trend, trendDays])
 
   const statusRows = useMemo(() => {
     const total = filteredTasks.length
@@ -460,7 +464,7 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
       xAxis: {
         type: 'category',
         data: trend.map(item => item.label),
-        axisLabel: { fontSize: 11, color: '#9ca3af' },
+        axisLabel: { fontSize: 11, color: '#9ca3af', interval: 'auto', hideOverlap: true },
         axisLine: { lineStyle: { color: '#e5e7eb' } },
         axisTick: { show: false },
       },
@@ -487,7 +491,8 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
           barMaxWidth: 20,
           itemStyle: { color: '#c7d2fe', borderRadius: [4, 4, 0, 0] },
           label: {
-            show: true,
+            // 天数越多柱子越密，30 天以上隐藏柱顶数字，避免标签重叠
+            show: trendDays <= 30,
             position: 'top',
             fontSize: 11,
             color: '#6b7280',
@@ -510,7 +515,7 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
         },
       ],
     }
-  }, [trend, t])
+  }, [trend, trendDays, t])
 
   const loading = detectionLoading || maskingLoading
   const refreshing = detectionFetching || maskingFetching || summaryFetching
@@ -729,8 +734,29 @@ const Dashboard: FC<{ datasetId: string }> = ({ datasetId }) => {
                       <div className="rounded-xl border border-divider-subtle bg-components-panel-bg p-4 shadow-sm xl:col-span-2">
                         <SectionTitle
                           icon={<span className="i-ri-line-chart-line size-4" />}
-                          title={t('dashboard.trend7d', { ns: 'datasetDocuments' })}
-                          action={<span className="system-xs-regular text-text-tertiary">{t('dashboard.trendUnit', { ns: 'datasetDocuments' })}</span>}
+                          title={t('dashboard.trendDays', { ns: 'datasetDocuments', days: trendDays })}
+                          action={(
+                            <div className="flex items-center gap-3">
+                              <div className="flex items-center gap-0.5">
+                                {TREND_DAY_OPTIONS.map(days => (
+                                  <button
+                                    key={days}
+                                    type="button"
+                                    onClick={() => setTrendDays(days)}
+                                    className={cn(
+                                      'rounded-md px-1.5 py-0.5 system-xs-medium transition-colors',
+                                      trendDays === days
+                                        ? 'bg-indigo-100 text-indigo-600'
+                                        : 'text-text-tertiary hover:bg-state-base-hover',
+                                    )}
+                                  >
+                                    {days}
+                                  </button>
+                                ))}
+                              </div>
+                              <span className="system-xs-regular text-text-tertiary">{t('dashboard.trendUnit', { ns: 'datasetDocuments' })}</span>
+                            </div>
+                          )}
                         />
                         <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 system-xs-regular text-text-tertiary">
                           <span>
