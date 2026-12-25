@@ -15,4 +15,8 @@
 
 ## 六、License
 
-本仓库遵循 [Dify Open Source License](../LICENSE) 开源协议，该许可证本质上是 Apache 2.0，但有一些额外的限制。
+本仓库包含两部分代码，适用不同许可证：
+
+- 自研代码：由本项目团队独立开发、非 Dify 上游来源的源代码，适用 [Apache License 2.0](../LICENSE-APACHE)。
+- Dify 代码：来源于 Dify 的原有代码及基于其修改的衍生代码，适用 [Dify Open Source License](../LICENSE)（基于 Apache License 2.0 并附加条件），作者信息见 [AUTHORS](../AUTHORS)。
+

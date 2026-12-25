@@ -8,24 +8,15 @@ Copyright (c) 2025 LangGenius, Inc.
 Dify 原有代码及基于其修改的衍生代码适用根目录 LICENSE 文件
 （Dify Open Source License，基于 Apache License 2.0 并附加条件），
 作者信息见根目录 AUTHORS 文件。
-Dify 许可证中的附加条件（包括多租户使用限制、不得移除或修改前端 LOGO
-及版权信息等）继续有效。
 
-二、专有代码范围（非 Dify 源代码）
-Copyright (c) 2026 stone7334. All rights reserved.
 
-专有代码的具体文件清单以仓库根目录的 proprietary-code-inventory.md 文件为准
-（配套的纯路径清单为同目录 proprietary-files.txt）：列入该清单的文件适用根目录
-LICENSE-PROPRIETARY.txt，属单独授权；未列入该清单的文件不适用该专有许可，
-仍适用其各自原有许可证（Dify 来源的代码适用根目录 LICENSE）。
+二、自研代码
+Copyright (c) 2026 stone7334
 
-本仓库中由 stone7334 团队开发、不属于 Dify 上游及第三方组件的源代码文件，
-均适用根目录 LICENSE-PROPRIETARY.txt，包括：
-- api/internal/ 下由 stone7334 新增的目录及文件；
-- 混在现有目录中、由 stone7334 新增的模型、服务、控制器、任务、迁移、
+本仓库中由 stone7334 团队独立开发、不属于 Dify 上游及第三方组件的源代码文件，
+均适用根目录 LICENSE-APACHE 文件（Apache License 2.0），包括：
+- api/internal/ 下新增的目录及文件；
+- 混在现有目录中新增的模型、服务、控制器、任务、迁移、
   单测及前端页面/组件等文件；
 - 未提交的新增自研文件。
 
-三、第三方组件
-本仓库还包含第三方开源组件（见各依赖包及 node_modules、.venv 等目录），
-其版权与许可信息见对应组件的 LICENSE/NOTICE 文件。
