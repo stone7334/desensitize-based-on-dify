@@ -14,29 +14,18 @@ Dify 许可证中的附加条件（包括多租户使用限制、不得移除或
 二、专有代码范围（非 Dify 源代码）
 Copyright (c) 2026 stone7334. All rights reserved.
 
-本仓库中由 stone7334 独立开发、不属于 Dify 上游及第三方组件的源代码文件，
+专有代码的具体文件清单以仓库根目录的 proprietary-code-inventory.md 文件为准
+（配套的纯路径清单为同目录 proprietary-files.txt）：列入该清单的文件适用根目录
+LICENSE-PROPRIETARY.txt，属单独授权；未列入该清单的文件不适用该专有许可，
+仍适用其各自原有许可证（Dify 来源的代码适用根目录 LICENSE）。
+
+本仓库中由 stone7334 团队开发、不属于 Dify 上游及第三方组件的源代码文件，
 均适用根目录 LICENSE-PROPRIETARY.txt，包括：
 - api/internal/ 下由 stone7334 新增的目录及文件；
 - 混在现有目录中、由 stone7334 新增的模型、服务、控制器、任务、迁移、
   单测及前端页面/组件等文件；
 - 未提交的新增自研文件。
 
-判定规则：
-1. 文件头带有 SPDX-License-Identifier: LicenseRef-Stone7334-Proprietary 的，
-   属于专有代码；
-2. 位于纯自研目录（如 api/internal/memprivacy/ 等）且不存在于 Dify 上游
-   仓库中的文件，属于专有代码；
-3. Dify 原有文件及其修改版本、第三方组件、自动生成产物不适用本许可。
-
-三、专有代码文件标识
-专有代码新增文件建议在文件头部添加如下标识（Python 用 #，TypeScript 用 //）：
-
-  Copyright (c) 2026 stone7334. All rights reserved.
-  SPDX-License-Identifier: LicenseRef-Stone7334-Proprietary
-  本文件不属于 Dify 上游代码，适用根目录 LICENSE-PROPRIETARY.txt。
-
-对 Dify 原有文件的修改不添加上述专有标识，仍适用 Dify 许可证。
-
-四、第三方组件
+三、第三方组件
 本仓库还包含第三方开源组件（见各依赖包及 node_modules、.venv 等目录），
 其版权与许可信息见对应组件的 LICENSE/NOTICE 文件。
