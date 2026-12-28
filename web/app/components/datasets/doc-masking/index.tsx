@@ -1,12 +1,14 @@
 'use client'
 import type { FC } from 'react'
-import type { DocMaskingTask, DocMaskingTaskFile } from '@/service/knowledge/doc-masking-tasks'
+import type { DocMaskingSettings, DocMaskingTask, DocMaskingTaskFile } from '@/service/knowledge/doc-masking-tasks'
 import type { FolderNode } from '@/service/knowledge/file-manager'
 import type { LocalFileInfo } from '@/service/knowledge/sensitive-detection'
 import { Button } from '@langgenius/dify-ui/button'
 import { cn } from '@langgenius/dify-ui/cn'
 import { Dialog, DialogContent, DialogTitle } from '@langgenius/dify-ui/dialog'
 import { Input } from '@langgenius/dify-ui/input'
+import { Radio } from '@langgenius/dify-ui/radio'
+import { RadioGroup } from '@langgenius/dify-ui/radio-group'
 import { Textarea } from '@langgenius/dify-ui/textarea'
 import { toast } from '@langgenius/dify-ui/toast'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -22,6 +24,7 @@ import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
 import { useRouter } from '@/next/navigation'
 import {
   createDocMaskingTask,
+  getDocMaskingGlobalParams,
   getDocMaskingTask,
   getDocMaskingTaskProgress,
   listDocMaskingTasks,
@@ -39,6 +42,7 @@ import { useLocalFilePageState } from '../sensitive-detection/hooks/use-local-fi
 import DocMaskingHeader, { DocMaskingHeaderActions } from './components/doc-masking-header'
 import DocMaskingSidebar from './components/doc-masking-sidebar'
 import MaskingLocalFileList from './components/masking-local-file-list'
+import CustomParamsDrawer from './custom-params'
 
 type IDocMaskingProps = {
   datasetId: string
@@ -86,6 +90,11 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
   const [showCreateTaskDialog, setShowCreateTaskDialog] = useState(false)
   const [newTaskName, setNewTaskName] = useState('')
   const [newTaskDesc, setNewTaskDesc] = useState('')
+  const [createParamsSource, setCreateParamsSource] = useState<'global' | 'custom'>('global')
+  const [showCustomParamsDrawer, setShowCustomParamsDrawer] = useState(false)
+  const [customParamsInitialSettings, setCustomParamsInitialSettings] = useState<DocMaskingSettings | null>(null)
+  const [customParamsLoading, setCustomParamsLoading] = useState(false)
+  const [customParamsSaving, setCustomParamsSaving] = useState(false)
   const [createTaskLoading, {
     setTrue: setCreateTaskLoadingTrue,
     setFalse: setCreateTaskLoadingFalse,
@@ -420,9 +429,64 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     }
     setNewTaskName(`${t('docMasking.defaultTaskName', { ns: 'datasetDocuments' })} ${new Date().toLocaleString()}`)
     setNewTaskDesc('')
+    setCreateParamsSource('global')
+    setShowCustomParamsDrawer(false)
+    setCustomParamsInitialSettings(null)
     setCreateTaskLoadingFalse()
     setShowCreateTaskDialog(true)
   }, [selectedPaths, t, setCreateTaskLoadingFalse])
+
+  const afterTaskCreated = useCallback(async (task: DocMaskingTask) => {
+    setCurrentTask(task)
+    setTaskList((prev) => {
+      const prevArray = Array.isArray(prev) ? prev : []
+      return [task, ...prevArray]
+    })
+    setShowCreateTaskDialog(false)
+    setShowCustomParamsDrawer(false)
+    setNewTaskName('')
+    setNewTaskDesc('')
+    setCreateParamsSource('global')
+    setCustomParamsInitialSettings(null)
+    setShowSidebar(true)
+
+    // Load task files immediately after creation
+    try {
+      const detail = await getDocMaskingTask(datasetId, task.id)
+      if (detail.files) {
+        setTaskFiles(detail.files)
+      }
+    }
+    catch {
+      // Ignore error
+    }
+
+    toast.success(t('docMasking.taskCreated', { ns: 'datasetDocuments' }))
+  }, [datasetId, t])
+
+  const openCustomCreateParamsDrawer = useCallback(async () => {
+    if (!newTaskName.trim()) {
+      toast.error(t('docMasking.taskNameRequired', { ns: 'datasetDocuments' }))
+      return
+    }
+    if (selectedPaths.length === 0) {
+      toast.error(t('docMasking.selectDocuments', { ns: 'datasetDocuments' }))
+      return
+    }
+    setCustomParamsLoading(true)
+    try {
+      const res = await getDocMaskingGlobalParams(datasetId)
+      setCustomParamsInitialSettings(res.settings)
+      setShowCreateTaskDialog(false)
+      setShowCustomParamsDrawer(true)
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || '读取系统当前设置失败')
+    }
+    finally {
+      setCustomParamsLoading(false)
+    }
+  }, [datasetId, newTaskName, selectedPaths, t])
 
   const handleConfirmCreateTask = useCallback(async () => {
     if (!newTaskName.trim()) {
@@ -434,36 +498,21 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
       return
     }
 
+    // 自定义参数：先打开大抽屉调整参数，在抽屉内点击“保存并创建任务”后提交
+    if (createParamsSource === 'custom') {
+      await openCustomCreateParamsDrawer()
+      return
+    }
+
     setCreateTaskLoadingTrue()
     try {
       const task = await createDocMaskingTask(datasetId, {
         name: newTaskName.trim(),
         description: newTaskDesc.trim() || undefined,
         file_paths: selectedPaths,
+        params_source: 'global',
       })
-
-      setCurrentTask(task)
-      setTaskList((prev) => {
-        const prevArray = Array.isArray(prev) ? prev : []
-        return [task, ...prevArray]
-      })
-      setShowCreateTaskDialog(false)
-      setNewTaskName('')
-      setNewTaskDesc('')
-      setShowSidebar(true)
-
-      // Load task files immediately after creation
-      try {
-        const detail = await getDocMaskingTask(datasetId, task.id)
-        if (detail.files) {
-          setTaskFiles(detail.files)
-        }
-      }
-      catch {
-        // Ignore error
-      }
-
-      toast.success(t('docMasking.taskCreated', { ns: 'datasetDocuments' }))
+      await afterTaskCreated(task)
     }
     catch (e: unknown) {
       toast.error((e as Error)?.message || t('docMasking.createTaskFailed', { ns: 'datasetDocuments' }))
@@ -471,7 +520,37 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
     finally {
       setCreateTaskLoadingFalse()
     }
-  }, [datasetId, newTaskName, newTaskDesc, selectedPaths, t, setCreateTaskLoadingTrue, setCreateTaskLoadingFalse])
+  }, [datasetId, newTaskName, newTaskDesc, selectedPaths, createParamsSource, openCustomCreateParamsDrawer, afterTaskCreated, t, setCreateTaskLoadingTrue, setCreateTaskLoadingFalse])
+
+  const handleCustomCreateSave = useCallback(async (settings: DocMaskingSettings) => {
+    if (!newTaskName.trim()) {
+      toast.error(t('docMasking.taskNameRequired', { ns: 'datasetDocuments' }))
+      return
+    }
+    if (selectedPaths.length === 0) {
+      toast.error(t('docMasking.selectDocuments', { ns: 'datasetDocuments' }))
+      return
+    }
+    setCreateTaskLoadingTrue()
+    setCustomParamsSaving(true)
+    try {
+      const task = await createDocMaskingTask(datasetId, {
+        name: newTaskName.trim(),
+        description: newTaskDesc.trim() || undefined,
+        file_paths: selectedPaths,
+        params_source: 'custom',
+        params: settings,
+      })
+      await afterTaskCreated(task)
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || t('docMasking.createTaskFailed', { ns: 'datasetDocuments' }))
+    }
+    finally {
+      setCreateTaskLoadingFalse()
+      setCustomParamsSaving(false)
+    }
+  }, [afterTaskCreated, datasetId, newTaskName, newTaskDesc, selectedPaths, t, setCreateTaskLoadingTrue, setCreateTaskLoadingFalse])
 
   const handleRunTask = useCallback(async () => {
     if (!currentTask) {
@@ -685,7 +764,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
             setShowCreateTaskDialog(false)
         }}
       >
-        <DialogContent className="w-full max-w-[480px]! overflow-hidden! border-none text-left align-middle">
+        <DialogContent className="w-full max-w-[560px]! overflow-hidden! border-none text-left align-middle">
           <DialogTitle className="title-2xl-semi-bold text-text-primary">
             {t('docMasking.createTaskTitle', { ns: 'datasetDocuments' })}
           </DialogTitle>
@@ -715,6 +794,50 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
                 placeholder={t('docMasking.taskDescPlaceholder', { ns: 'datasetDocuments' })}
               />
             </div>
+            <div>
+              <div className="mb-1 text-sm text-text-secondary">参数来源</div>
+              <RadioGroup
+                value={createParamsSource}
+                onValueChange={value => setCreateParamsSource(value as 'global' | 'custom')}
+                className="flex flex-col items-start gap-2"
+              >
+                <label className="flex cursor-pointer items-start gap-2">
+                  <Radio value="global" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm leading-5 text-text-secondary">基础参数（跟随系统当前设置）</span>
+                    <span className="block text-xs leading-4 text-text-tertiary">
+                      不保存任务级快照，执行时实时读取系统设置（与现有任务一致）。
+                    </span>
+                  </span>
+                </label>
+                <label className="flex cursor-pointer items-start gap-2">
+                  <Radio value="custom" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm leading-5 text-text-secondary">自定义参数（任务级快照）</span>
+                    <span className="block text-xs leading-4 text-text-tertiary">
+                      打开大抽屉逐项调整文本/图像/敏感信息范围/Excel/Word-PDF/人脸/音频/视频参数，随任务保存一份快照并同步检测模式。
+                    </span>
+                  </span>
+                </label>
+              </RadioGroup>
+              {createParamsSource === 'custom' && (
+                <div className="mt-2 flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    onClick={() => {
+                      void openCustomCreateParamsDrawer()
+                    }}
+                    loading={customParamsLoading}
+                  >
+                    {customParamsInitialSettings ? '重新打开自定义参数设置' : '打开自定义参数设置'}
+                  </Button>
+                  <span className="text-xs text-text-tertiary">
+                    {customParamsInitialSettings ? '已载入参数，确认提交后在抽屉内保存' : '确认创建时将自动打开'}
+                  </span>
+                </div>
+              )}
+            </div>
             <div className="text-xs text-text-tertiary">
               {t('docMasking.taskFileCount', { ns: 'datasetDocuments' })}
               :
@@ -740,11 +863,28 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
               onClick={handleConfirmCreateTask}
               loading={createTaskLoading}
             >
-              {t('docMasking.confirmCreateTask', { ns: 'datasetDocuments' })}
+              {createParamsSource === 'custom' ? '下一步：配置参数' : t('docMasking.confirmCreateTask', { ns: 'datasetDocuments' })}
             </Button>
           </div>
         </DialogContent>
       </Dialog>
+
+      <CustomParamsDrawer
+        open={showCustomParamsDrawer}
+        datasetId={datasetId}
+        mode="create"
+        initialSettings={customParamsInitialSettings}
+        editable
+        loading={customParamsLoading}
+        saving={customParamsSaving || createTaskLoading}
+        onClose={() => {
+          if (!customParamsSaving) {
+            setShowCustomParamsDrawer(false)
+            setShowCreateTaskDialog(true)
+          }
+        }}
+        onSave={handleCustomCreateSave}
+      />
     </div>
   )
 }

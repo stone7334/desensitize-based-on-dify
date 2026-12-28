@@ -4,7 +4,7 @@ import type { TFunction } from 'i18next'
 import type { FC } from 'react'
 import type { TriggerProps } from '@/app/components/base/date-and-time-picker/types'
 import type { DetectionTask, DetectionTaskFile, TaskFileStatus, TaskStatus } from '@/service/knowledge/detection-tasks'
-import type { DocMaskingTask, DocMaskingTaskFile } from '@/service/knowledge/doc-masking-tasks'
+import type { DocMaskingSettings, DocMaskingTask, DocMaskingTaskFile } from '@/service/knowledge/doc-masking-tasks'
 import { Button } from '@langgenius/dify-ui/button'
 import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { cn } from '@langgenius/dify-ui/cn'
@@ -20,8 +20,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Picker from '@/app/components/base/date-and-time-picker/date-picker'
 import Loading from '@/app/components/base/loading'
-import { useDetectionModeLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
+import CustomParamsDrawer from '@/app/components/datasets/doc-masking/custom-params'
 
+import { useDetectionModeLabel } from '@/app/components/datasets/hooks/use-detection-mode-label'
 import { usePathname, useRouter } from '@/next/navigation'
 import {
   batchDeleteDetectionTasks,
@@ -38,9 +39,11 @@ import {
 import {
   batchDeleteDocMaskingTasks,
   getDocMaskingTask,
+  getDocMaskingTaskParams,
   getDocMaskingTaskProgress,
   listDocMaskingTasks,
   runDocMaskingTask,
+  saveDocMaskingTaskParams,
   stopDocMaskingTask,
 } from '@/service/knowledge/doc-masking-tasks'
 import { ollamaModeModel, openAICompatibleModeModel } from '@/service/knowledge/ner'
@@ -306,6 +309,9 @@ const adaptMaskingTask = (m: DocMaskingTask): DetectionTask => ({
   created_by: m.created_by,
   created_at: m.created_at,
   updated_at: m.updated_at,
+  params_source: m.params_source,
+  params_editable: m.params_editable,
+  params_frozen_at: m.params_frozen_at,
 })
 
 // Masking file statuses differ from detection file statuses; map them onto
@@ -687,6 +693,16 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   // 仅记录「点击了开始检测」的那个任务 id——切换任务后按钮不应继续禁用。
   const [runningTaskId, setRunningTaskId] = useState<string | null>(null)
 
+  // 脱敏任务自定义参数大抽屉
+  const [paramsDrawerOpen, setParamsDrawerOpen] = useState(false)
+  const [paramsDrawerTargetId, setParamsDrawerTargetId] = useState<string | null>(null)
+  const [paramsDrawerSettings, setParamsDrawerSettings] = useState<DocMaskingSettings | null>(null)
+  const [paramsDrawerEditable, setParamsDrawerEditable] = useState(false)
+  const [paramsDrawerFrozenAt, setParamsDrawerFrozenAt] = useState<string | null>(null)
+  const [paramsDrawerSource, setParamsDrawerSource] = useState<'global' | 'custom'>('global')
+  const [paramsDrawerLoading, setParamsDrawerLoading] = useState(false)
+  const [paramsDrawerSaving, setParamsDrawerSaving] = useState(false)
+
   const [filterName, setFilterName] = useState('')
   const [filterDateFrom, setFilterDateFrom] = useState('')
   const [filterDateTo, setFilterDateTo] = useState('')
@@ -1029,6 +1045,60 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
   const handleViewDocument = useCallback((documentId: string) => {
     router.push(`/datasets/${datasetId}/documents/${documentId}`)
   }, [datasetId, router])
+
+  const openParamsDrawer = useCallback(async (task: DetectionTask) => {
+    if (Number(task.kind) !== TASK_KIND_MASKING)
+      return
+    setParamsDrawerTargetId(task.id)
+    setParamsDrawerOpen(true)
+    setParamsDrawerLoading(true)
+    setParamsDrawerSettings(null)
+    try {
+      const res = await getDocMaskingTaskParams(datasetId, task.id)
+      setParamsDrawerSettings(res.settings)
+      setParamsDrawerEditable(res.editable)
+      setParamsDrawerFrozenAt(res.frozen_at)
+      setParamsDrawerSource(res.source)
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || '读取任务参数失败')
+      setParamsDrawerOpen(false)
+    }
+    finally {
+      setParamsDrawerLoading(false)
+    }
+  }, [datasetId])
+
+  const handleSaveTaskParams = useCallback(async (settings: DocMaskingSettings) => {
+    if (!paramsDrawerTargetId)
+      return
+    setParamsDrawerSaving(true)
+    try {
+      const res = await saveDocMaskingTaskParams(datasetId, paramsDrawerTargetId, settings)
+      setParamsDrawerSettings(res.settings)
+      setParamsDrawerEditable(res.editable)
+      setParamsDrawerFrozenAt(res.frozen_at)
+      setParamsDrawerSource(res.source)
+      setParamsDrawerOpen(false)
+      refetchTaskList()
+      if (selectedTaskId === paramsDrawerTargetId) {
+        try {
+          const detail = await getDocMaskingTask(datasetId, paramsDrawerTargetId)
+          setTaskDetail(adaptMaskingTask(detail))
+        }
+        catch {
+          // 详情刷新失败不阻断保存成功提示
+        }
+      }
+      toast.success('自定义参数已保存')
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || '保存自定义参数失败')
+    }
+    finally {
+      setParamsDrawerSaving(false)
+    }
+  }, [datasetId, paramsDrawerTargetId, refetchTaskList, selectedTaskId])
 
   // 检测任务文件列表 → 独立预览页（offlineDetection/preview）。
   // 所有检测产物（docx / pdf / mp4 / wav / 图片...）都走这个路由，
@@ -1703,6 +1773,24 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                 {task.name}
                               </h3>
                               <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px] whitespace-nowrap text-text-tertiary">
+                                {task.kind === TASK_KIND_MASKING && (
+                                  <button
+                                    type="button"
+                                    className={cn(
+                                      'shrink-0 cursor-pointer rounded px-1 py-0.5 text-[10px] font-medium',
+                                      task.params_source === 'custom'
+                                        ? 'bg-state-base-hover text-text-accent hover:underline'
+                                        : 'bg-components-input-bg-normal text-text-tertiary hover:underline',
+                                    )}
+                                    title="查看/编辑任务参数"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      void openParamsDrawer(task)
+                                    }}
+                                  >
+                                    {task.params_source === 'custom' ? '自定义参数' : '跟随系统设置'}
+                                  </button>
+                                )}
                                 <span className="truncate">{formatModeLabel(task.mode, t, task.raner_model_key)}</span>
                                 <span className="ml-auto shrink-0 tabular-nums">
                                   {startTimeText}
@@ -1916,6 +2004,33 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                   <div className="truncate text-text-primary" title={task.name}>
                                     {task.name}
                                   </div>
+                                  {task.kind === TASK_KIND_MASKING && (
+                                    <div className="mt-0.5 flex items-center gap-1.5">
+                                      <span
+                                        className={cn(
+                                          'shrink-0 rounded px-1 py-0.5 text-[10px] font-medium',
+                                          task.params_source === 'custom'
+                                            ? 'bg-state-base-hover text-text-accent'
+                                            : 'bg-components-input-bg-normal text-text-tertiary',
+                                        )}
+                                      >
+                                        {task.params_source === 'custom'
+                                          ? (task.params_editable ? '自定义参数（可编辑）' : '自定义参数')
+                                          : '跟随系统设置（实时）'}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="shrink-0 cursor-pointer text-[10px] text-text-accent hover:underline"
+                                        title="查看/编辑任务参数"
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          void openParamsDrawer(task)
+                                        }}
+                                      >
+                                        {task.params_source === 'custom' && task.params_editable ? '编辑参数' : '查看参数'}
+                                      </button>
+                                    </div>
+                                  )}
                                   {task.current_file_name && task.status === 'running' && (
                                     <div className="truncate text-[10px] text-text-accent">
                                       {task.current_file_name}
@@ -2034,6 +2149,31 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                       <span>
                         {t('detectionTasks.detail.mode', { ns: 'dataset', mode: formatModeLabel(taskDetail.mode, t, taskDetail.raner_model_key) })}
                       </span>
+                      {Number(taskDetail.kind) === TASK_KIND_MASKING && (
+                        <span className="flex items-center gap-1">
+                          <span
+                            className={cn(
+                              'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                              taskDetail.params_source === 'custom'
+                                ? 'bg-state-base-hover text-text-accent'
+                                : 'bg-components-input-bg-normal text-text-tertiary',
+                            )}
+                          >
+                            {taskDetail.params_source === 'custom'
+                              ? (taskDetail.params_frozen_at ? '自定义参数（已冻结）' : '自定义参数')
+                              : '跟随系统设置（实时）'}
+                          </span>
+                          <button
+                            type="button"
+                            className="cursor-pointer text-text-accent hover:underline"
+                            onClick={() => {
+                              void openParamsDrawer(taskDetail)
+                            }}
+                          >
+                            {taskDetail.params_source === 'custom' && taskDetail.params_editable ? '编辑参数' : '查看参数'}
+                          </button>
+                        </span>
+                      )}
                       {taskDetail.total_tokens > 0 && (
                         <span>
                           {t('detectionTasks.detail.tokens', {
@@ -2654,6 +2794,24 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
           )}
         </DialogContent>
       </Dialog>
+
+      <CustomParamsDrawer
+        open={paramsDrawerOpen}
+        datasetId={datasetId}
+        mode="edit"
+        taskId={paramsDrawerTargetId ?? undefined}
+        initialSettings={paramsDrawerSettings}
+        editable={paramsDrawerEditable}
+        loading={paramsDrawerLoading}
+        saving={paramsDrawerSaving}
+        frozenAt={paramsDrawerFrozenAt}
+        source={paramsDrawerSource}
+        onClose={() => {
+          if (!paramsDrawerSaving)
+            setParamsDrawerOpen(false)
+        }}
+        onSave={handleSaveTaskParams}
+      />
     </div>
   )
 }

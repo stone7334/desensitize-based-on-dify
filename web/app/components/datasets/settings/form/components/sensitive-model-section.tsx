@@ -537,7 +537,11 @@ const SensitiveModelSection = () => {
               </span>
             </div>
             <div className="mt-1 text-xs text-text-tertiary">
-              {t('form.ollamaTimeout.restartHint', { ns: 'datasetSettings' })}
+              {t('form.ollamaTimeout.restartHint', { ns: 'datasetSettings' })
+                .split(/(需重启插件服务（plugin_daemon）后生效。|Restart the plugin service \(plugin_daemon\) to apply it;)/g)
+                .map((part, index) => (index % 2 === 1
+                  ? <span key={part} className="text-red-600">{part}</span>
+                  : part))}
             </div>
           </div>
         </div>

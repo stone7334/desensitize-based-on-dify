@@ -36,6 +36,12 @@ from core.rag.extractor.doc_converter import (
     convert_xls_bytes_to_xlsx_bytes,
 )
 from extensions.ext_database import db
+from internal.doc_masking_params.loader import (
+    build_custom_snapshot,
+    get_task_params_row,
+    is_params_editable,
+)
+from internal.doc_masking_params.schema import SCHEMA_VERSION
 from internal.txt_mask.text_encoding import read_text_file
 from libs.login import current_account_with_tenant, login_required
 from models.account import TenantAccountJoin, TenantAccountRole
@@ -47,6 +53,7 @@ from models.doc_masking_task import (
     DocMaskingTaskFileStatus,
     DocMaskingTaskStatus,
 )
+from models.doc_masking_task_params import DocMaskingTaskParams, DocMaskingTaskParamsSource
 from services.custom_role_service import CustomRoleService
 from services.dataset_service import DatasetService
 from services.delete_audit_service import DeleteAuditService
@@ -126,6 +133,14 @@ class CreateDocMaskingTaskRequest(BaseModel):
     name: str = Field(..., description="Task name", max_length=255)
     description: str | None = Field(default=None, description="Task description")
     file_paths: list[str] = Field(..., description="Absolute local docx file paths to mask")
+    params_source: str = Field(
+        default="global",
+        description="参数来源：global 跟随系统设置（默认）/ custom 自定义参数快照",
+    )
+    params: dict[str, Any] | None = Field(
+        default=None,
+        description="自定义参数的归一化设置对象（params_source=custom 时必填）",
+    )
 
 
 register_schema_model(console_ns, CreateDocMaskingTaskRequest)
@@ -210,11 +225,16 @@ def _serialize_task_file(f: DocMaskingTaskFile) -> dict:
     }
 
 
+_UNSET = object()
+
+
 def _serialize_task(
     task: DocMaskingTask,
     include_files: bool = False,
     files: list | None = None,
     usage_totals: dict[str, Any] | None = None,
+    params_row: Any = _UNSET,
+    params_by_task: dict[str, Any] | None = None,
 ) -> dict:
     """Convert a DocMaskingTask row to a JSON-serialisable dict."""
     result: dict[str, Any] = {}
@@ -247,6 +267,36 @@ def _serialize_task(
     except Exception:
         logger.exception("[_serialize_task] Error serializing doc masking task %s", task.id)
         return {"id": getattr(task, "id", "unknown"), "error": "Serialization failed"}
+
+    # 参数来源标记（列表、详情、轮询共用）：基础参数任务没有 params 行，实时跟随系统设置。
+    try:
+        resolved_params_row = params_row
+        if resolved_params_row is _UNSET:
+            if params_by_task is not None:
+                resolved_params_row = params_by_task.get(str(task.id))
+            else:
+                resolved_params_row = db.session.scalar(
+                    select(DocMaskingTaskParams).where(DocMaskingTaskParams.task_id == task.id)
+                )
+    except Exception:
+        logger.exception("[_serialize_task] Failed to load params row for doc masking task %s", task.id)
+        resolved_params_row = None
+    is_custom_params = (
+        resolved_params_row is not None
+        and getattr(resolved_params_row, "source", DocMaskingTaskParamsSource.GLOBAL)
+        == DocMaskingTaskParamsSource.CUSTOM
+    )
+    result["params_source"] = (
+        DocMaskingTaskParamsSource.CUSTOM if is_custom_params else DocMaskingTaskParamsSource.GLOBAL
+    )
+    result["params_editable"] = bool(
+        is_custom_params and is_params_editable(task, resolved_params_row)
+    )
+    result["params_frozen_at"] = (
+        resolved_params_row.frozen_at.isoformat()
+        if is_custom_params and resolved_params_row.frozen_at is not None
+        else None
+    )
 
     # Resolve file rows (used both for `files` output and for LLM-usage totals).
     resolved_files: list[DocMaskingTaskFile] | None = files
@@ -496,6 +546,16 @@ class DocMaskingTaskListApi(Resource):
             query.order_by(DocMaskingTask.created_at.desc()).offset((page - 1) * limit).limit(limit)
         ).all()
 
+        # 批量读取自定义参数行，供列表展示参数来源（自定义/跟随系统）与可编辑标记。
+        params_by_task: dict[str, Any] = {}
+        if tasks:
+            params_rows = db.session.scalars(
+                select(DocMaskingTaskParams).where(
+                    DocMaskingTaskParams.task_id.in_([t.id for t in tasks])
+                )
+            ).all()
+            params_by_task = {str(row.task_id): row for row in params_rows}
+
         # One grouped aggregate query for task-level LLM usage across the page.
         usage_by_task: dict[str, dict[str, Any]] = {}
         if tasks:
@@ -518,7 +578,14 @@ class DocMaskingTaskListApi(Resource):
                 }
 
         return {
-            "tasks": [_serialize_task(t, usage_totals=usage_by_task.get(str(t.id))) for t in tasks],
+            "tasks": [
+                _serialize_task(
+                    t,
+                    usage_totals=usage_by_task.get(str(t.id)),
+                    params_by_task=params_by_task,
+                )
+                for t in tasks
+            ],
             "total": total_count,
             "page": page,
             "limit": limit,
@@ -584,18 +651,58 @@ class DocMaskingTaskListApi(Resource):
                 row.size_bytes,
             ))
 
+        # 参数来源：基础参数（默认，完全沿用现有路径）或自定义参数快照。
+        params_source = (args.params_source or DocMaskingTaskParamsSource.GLOBAL).strip().lower()
+        if params_source not in (DocMaskingTaskParamsSource.GLOBAL, DocMaskingTaskParamsSource.CUSTOM):
+            return {"error": "params_source 必须为 global 或 custom"}, 400
+        custom_snapshot: tuple[dict[str, Any], dict[str, Any]] | None = None
+        if params_source == DocMaskingTaskParamsSource.CUSTOM:
+            if not isinstance(args.params, dict):
+                return {"error": "使用自定义参数时 params 必填"}, 400
+            try:
+                normalized, _raw, params_json, prompt_snapshot, params_hash = build_custom_snapshot(args.params)
+            except ValueError as exc:
+                return {"error": str(exc)}, 400
+            custom_snapshot = (
+                {
+                    "params": params_json,
+                    "prompt_snapshot": prompt_snapshot,
+                    "params_hash": params_hash,
+                },
+                normalized,
+            )
+            task_mode = normalized["text"]["pii_mode"]
+        else:
+            task_mode = get_current_pii_mode()
+
         task = DocMaskingTask(
             tenant_id=current_tenant_id,
             dataset_id=dataset_id_str,
             name=args.name,
             description=args.description,
             status=DocMaskingTaskStatus.PENDING,
-            mode=get_current_pii_mode(),
+            mode=task_mode,
             total_files=len(validated) + len(resolved_library),
             created_by=current_user.id,
         )
         db.session.add(task)
         db.session.flush()
+
+        if custom_snapshot is not None:
+            snapshot_payload = custom_snapshot[0]
+            db.session.add(
+                DocMaskingTaskParams(
+                    task_id=task.id,
+                    tenant_id=current_tenant_id,
+                    created_by=current_user.id,
+                    params=snapshot_payload["params"],
+                    params_hash=snapshot_payload["params_hash"],
+                    source=DocMaskingTaskParamsSource.CUSTOM,
+                    schema_version=SCHEMA_VERSION,
+                    prompt_snapshot=snapshot_payload["prompt_snapshot"],
+                    frozen_at=None,
+                )
+            )
 
         for abs_path, _ext in validated:
             file_name = os.path.basename(abs_path)
@@ -679,6 +786,7 @@ class DocMaskingTaskDetailApi(Resource):
         if task.status in (DocMaskingTaskStatus.RUNNING, DocMaskingTaskStatus.QUEUED):
             return {"error": "Task is running, stop it first."}, 400
 
+        db.session.execute(delete(DocMaskingTaskParams).where(DocMaskingTaskParams.task_id == task.id))
         db.session.execute(delete(DocMaskingTaskFile).where(DocMaskingTaskFile.task_id == task.id))
         db.session.delete(task)
         db.session.commit()
@@ -715,6 +823,7 @@ class DocMaskingTaskBatchDeleteApi(Resource):
 
         deletable = [t for t in tasks if t.status not in (DocMaskingTaskStatus.RUNNING, DocMaskingTaskStatus.QUEUED)]
         for task in deletable:
+            db.session.execute(delete(DocMaskingTaskParams).where(DocMaskingTaskParams.task_id == task.id))
             db.session.execute(delete(DocMaskingTaskFile).where(DocMaskingTaskFile.task_id == task.id))
             db.session.delete(task)
         db.session.commit()
@@ -742,6 +851,29 @@ class DocMaskingTaskRunApi(Resource):
 
         if task.status in (DocMaskingTaskStatus.RUNNING, DocMaskingTaskStatus.QUEUED):
             return {"error": "Task is already running."}, 400
+
+        # 自定义参数任务：首次派发执行时冻结快照；并以快照中的检测模式为准同步
+        # task.mode，保证列表展示与执行口径一致。基础参数任务不写 params 表，
+        # 走原有 Celery 任务，行为零变化。
+        params_row = get_task_params_row(task_id_str, current_tenant_id)
+        is_custom_task = (
+            params_row is not None and params_row.source == DocMaskingTaskParamsSource.CUSTOM
+        )
+        if is_custom_task:
+            if params_row.frozen_at is None:
+                from libs.datetime_utils import beijing_now
+
+                params_row.frozen_at = beijing_now()
+            snapshot_settings = (
+                params_row.params.get("settings") if isinstance(params_row.params, dict) else None
+            )
+            snapshot_mode = (
+                (snapshot_settings.get("text") or {}).get("pii_mode")
+                if isinstance(snapshot_settings, dict)
+                else None
+            )
+            if isinstance(snapshot_mode, str) and snapshot_mode:
+                task.mode = snapshot_mode
 
         # Reset in-flight / previously-failed / interrupted files back to
         # PENDING so a restart retries everything that has not succeeded yet,
@@ -870,6 +1002,7 @@ class DocMaskingTaskRunApi(Resource):
                 # RUNNING otherwise; the worker flips QUEUED → RUNNING when it
                 # actually claims the job.
                 status=initial_status,
+                mode=task.mode,
                 current_file_index=0,
                 current_file_name=None,
                 current_paragraph_index=0,
@@ -884,9 +1017,14 @@ class DocMaskingTaskRunApi(Resource):
         )
         db.session.commit()
 
-        from tasks.doc_masking_task import run_doc_masking_task
+        if is_custom_task:
+            from tasks.doc_masking_custom_task import run_doc_masking_custom_task
 
-        run_doc_masking_task.delay(task_id_str)
+            run_doc_masking_custom_task.delay(task_id_str)
+        else:
+            from tasks.doc_masking_task import run_doc_masking_task
+
+            run_doc_masking_task.delay(task_id_str)
 
         db.session.refresh(task)
         return _serialize_task(task), 200
@@ -1012,6 +1150,28 @@ class DocMaskingTaskByFileApi(Resource):
         return {"file": _serialize_task_file(row)}, 200
 
 
+def _snapshot_scope_enabled_count(params: Any) -> int | None:
+    """Count enabled MemPrivacy scope types in a custom task's frozen snapshot.
+
+    Mirrors the settings page's "已选 X / Y 项" definition (``enabled`` and
+    not admin-locked ``ui_disabled``). Returns ``None`` when the snapshot
+    carries no scope taxonomy so the UI omits the count instead of showing 0.
+    """
+    if not isinstance(params, dict):
+        return None
+    raw = params.get("raw")
+    if not isinstance(raw, dict):
+        return None
+    scope_rows = raw.get("memprivacy_scope_types")
+    if not isinstance(scope_rows, list):
+        return None
+    return sum(
+        1
+        for item in scope_rows
+        if isinstance(item, dict) and item.get("enabled") and not item.get("ui_disabled")
+    )
+
+
 def _build_masking_mappings(raw_paths: list[str], tenant_id: str) -> dict[str, list[dict]]:
     """Validate ``raw_paths`` and aggregate their MASKED task-file rows.
 
@@ -1087,6 +1247,25 @@ def _build_masking_mappings(raw_paths: list[str], tenant_id: str) -> dict[str, l
         .order_by(DocMaskingTaskFile.masked_at.asc().nullslast(), DocMaskingTaskFile.id.asc())
     ).all()
 
+    # 自定义参数快照里冻结的敏感信息范围选中数（仅 MemPrivacy 模式读取范围；
+    # 基础参数任务没有快照，暂不展示）。
+    from internal.memprivacy.mode_utils import is_llm_mode
+
+    scope_task_ids = {row.task_id for row in rows if is_llm_mode(row.mode)}
+    scope_counts: dict[str, int] = {}
+    if scope_task_ids:
+        params_rows = db.session.execute(
+            select(DocMaskingTaskParams.task_id, DocMaskingTaskParams.params).where(
+                DocMaskingTaskParams.tenant_id == tenant_id,
+                DocMaskingTaskParams.source == DocMaskingTaskParamsSource.CUSTOM,
+                DocMaskingTaskParams.task_id.in_(scope_task_ids),
+            )
+        ).all()
+        for task_id, params in params_rows:
+            count = _snapshot_scope_enabled_count(params)
+            if count is not None:
+                scope_counts[task_id] = count
+
     def _norm_key(p: str) -> str:
         """Filemanager:// identifiers are stable & case-sensitive;
         local absolute paths stay Windows-case-folded."""
@@ -1107,6 +1286,7 @@ def _build_masking_mappings(raw_paths: list[str], tenant_id: str) -> dict[str, l
                 "image_engine": row.image_engine,
                 "audio_model": row.audio_model,
                 "face_model": row.face_model,
+                "scope_enabled_count": scope_counts.get(row.task_id) if is_llm_mode(row.mode) else None,
                 "output_path": row.output_path,
                 "output_file_name": row.output_file_name,
                 "file_size": row.file_size,

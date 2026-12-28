@@ -1,5 +1,5 @@
 // eslint-disable-next-line no-restricted-imports
-import { del, get, post } from '../base'
+import { del, get, post, put } from '../base'
 
 export type DocMaskingTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'interrupted'
 
@@ -115,6 +115,187 @@ export type DocMaskingTask = {
   total_tokens?: number
   total_completion_tokens?: number | null
   total_llm_latency?: number | null
+  // 参数来源：global 跟随系统设置（实时）/ custom 任务自定义参数快照
+  params_source?: DocMaskingTaskParamsSource
+  // 自定义参数当前是否可编辑（未冻结且任务未运行/排队）
+  params_editable?: boolean
+  // 首次派发执行时冻结时间；null 表示未冻结
+  params_frozen_at?: string | null
+}
+
+export type DocMaskingTaskParamsSource = 'global' | 'custom'
+
+export type DocMaskingScopeTypeSetting = {
+  id: string
+  code: string
+  privacy_level: string
+  label_en: string
+  label_zh: string
+  group: string
+  group_en: string
+  rule: string
+  rule_en: string
+  rule_note_en: string
+  aliases: string[]
+  mask_char_rule: string
+  identifier_kind: string
+  is_builtin: boolean
+  enabled: boolean
+  ui_disabled: boolean
+  sort_order: number
+}
+
+export type DocMaskingScopeLevelSetting = {
+  level: string
+  heading_en: string
+  heading_tag_en: string
+  definition_en: string
+  core_standard_en: string
+  bullet_sep: string
+  is_customized: boolean
+}
+
+export type DocMaskingScopeSettings = {
+  types: DocMaskingScopeTypeSetting[]
+  levels: DocMaskingScopeLevelSetting[]
+  static_sections: Record<string, string>
+  static_tips: Record<string, string>
+}
+
+export type DocMaskingRegexRuleSetting = {
+  id: string
+  name: string
+  entity_type: string
+  pattern: string
+  priority: number
+  enabled: boolean
+  description: string | null
+}
+
+export type DocMaskingRanerModelSetting = {
+  key: string
+  label: string
+  path: string
+}
+
+export type DocMaskingTextSettings = {
+  pii_mode: string
+  raner_models: DocMaskingRanerModelSetting[]
+  raner_selected: string
+  full_char: string
+  half_char: string
+  pdf_blackbox: boolean
+  regex_rules: DocMaskingRegexRuleSetting[]
+  ollama_timeout: number
+}
+
+export type DocMaskingImageSettings = {
+  enabled: boolean
+  engine: string
+  vl_model: string
+  vl_opts: {
+    temperature: number
+    top_p: number
+    seed: number
+    num_ctx: number
+  }
+  vl_prompt: string
+  mask_mode: string
+  ocr_model_dir: string
+  ocr_batch_split: boolean
+  ocr_batch_max_chars: number
+  ocr_para_split: boolean
+}
+
+export type DocMaskingXlsxSettings = {
+  row_render_limit: number
+  header_rows: number
+  merged_cell: string
+  delimiter: string
+  cell_fallback_enable: boolean
+  text_only: boolean
+  skip_blank: boolean
+  skip_formula_number: boolean
+  mask_rule_source: string
+  formula_cell: string
+  multilevel_header: string
+  col_name_placeholder: boolean
+  batch_split: boolean
+  batch_max_chars: number
+}
+
+export type DocMaskingWordPdfSettings = {
+  batch_split: boolean
+  batch_max_chars: number
+  para_split: boolean
+}
+
+export type DocMaskingFaceSettings = {
+  enabled: boolean
+  min_confidence: number
+  tiled_min_score: number
+  model_dir: string
+}
+
+export type DocMaskingAudioSettings = {
+  enabled: boolean
+  asr_opts: {
+    language: string
+    use_itn: boolean
+    device: string
+    vad_max_single_segment_time: number
+  }
+  mask_mode: string
+  mask_sound: string
+  beep_amplitude: number
+  beep_fade_ms: number
+  entity_mask_pad_ms: number
+  model_root: string
+}
+
+export type DocMaskingVideoSettings = {
+  frame_detect_enabled: boolean
+  frame_interval: number
+  max_keyframes: number
+  frame_max_width: number
+  frame_roundup: boolean
+  dedup_mode: string
+  dedup_threshold: number
+  dedup_pixdiff: number
+  refine_enabled: boolean
+  refine_fps: number
+  refine_width: number
+  refine_diff: number
+  min_row_ratio: number
+  frame_mask: boolean
+  mask_pad: number
+  ocr_batch_split: boolean
+  ocr_batch_max_chars: number
+  ocr_para_split: boolean
+}
+
+export type DocMaskingSettings = {
+  schema_version?: number
+  scope: DocMaskingScopeSettings
+  text: DocMaskingTextSettings
+  image: DocMaskingImageSettings
+  xlsx: DocMaskingXlsxSettings
+  word_pdf: DocMaskingWordPdfSettings
+  face: DocMaskingFaceSettings
+  audio: DocMaskingAudioSettings
+  video: DocMaskingVideoSettings
+}
+
+export type DocMaskingTaskParamsResponse = {
+  task_id: string
+  source: DocMaskingTaskParamsSource
+  editable: boolean
+  frozen_at: string | null
+  mode: string
+  settings: DocMaskingSettings
+  prompt_snapshot: string | null
+  params_hash: string | null
+  updated_at: string | null
 }
 
 export type DocMaskingTaskDetail = DocMaskingTask & {
@@ -137,6 +318,9 @@ export type CreateDocMaskingTaskRequest = {
   name: string
   description?: string
   file_paths: string[]
+  // 参数来源：默认 global 跟随系统设置；custom 时 params 必填
+  params_source?: DocMaskingTaskParamsSource
+  params?: DocMaskingSettings
 }
 
 export function listDocMaskingTasks(
@@ -170,6 +354,45 @@ export function getDocMaskingTask(
   taskId: string,
 ): Promise<DocMaskingTaskDetail> {
   return get<DocMaskingTaskDetail>(`/datasets/${datasetId}/doc-masking-tasks/${taskId}`)
+}
+
+/** 当前系统全局设置（归一化），供自定义参数抽屉初始化与“恢复为系统当前设置”。 */
+export function getDocMaskingGlobalParams(
+  datasetId: string,
+): Promise<{ settings: DocMaskingSettings }> {
+  return get<{ settings: DocMaskingSettings }>(`/datasets/${datasetId}/doc-masking-tasks/global-params`)
+}
+
+/** 读取任务的参数快照；基础参数任务返回实时全局设置且 editable=false。 */
+export function getDocMaskingTaskParams(
+  datasetId: string,
+  taskId: string,
+): Promise<DocMaskingTaskParamsResponse> {
+  return get<DocMaskingTaskParamsResponse>(`/datasets/${datasetId}/doc-masking-tasks/${taskId}/params`)
+}
+
+/** 整份保存自定义参数快照（后端同步 task.mode 并生成提示词快照）。 */
+export function saveDocMaskingTaskParams(
+  datasetId: string,
+  taskId: string,
+  settings: DocMaskingSettings,
+): Promise<DocMaskingTaskParamsResponse> {
+  return put<DocMaskingTaskParamsResponse>(
+    `/datasets/${datasetId}/doc-masking-tasks/${taskId}/params`,
+    { body: { source: 'custom', settings } },
+  )
+}
+
+/** 预览候选自定义参数拼装出的检测 Prompt（不落库，不冻结任务参数）。 */
+export function previewDocMaskingPrompt(
+  datasetId: string,
+  settings: Partial<DocMaskingSettings>,
+  taskId?: string,
+): Promise<{ prompt: string, mode: string, params_hash: string }> {
+  return post<{ prompt: string, mode: string, params_hash: string }>(
+    `/datasets/${datasetId}/doc-masking-tasks/params/preview-prompt`,
+    { body: { settings, task_id: taskId } },
+  )
 }
 
 export function deleteDocMaskingTask(
@@ -260,6 +483,8 @@ export type MaskingMappingOutput = {
   audio_model?: string | null
   // 该版本实际调用人像检测模型时记录的标识；null 表示未调用或历史数据。
   face_model?: string | null
+  // 自定义参数任务快照里冻结的敏感信息范围选中数（仅 MemPrivacy 模式返回）。
+  scope_enabled_count?: number | null
   output_path: string
   output_file_name: string | null
   file_size: number | null

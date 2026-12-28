@@ -452,7 +452,6 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                   <tr
                     className={cn(
                       'h-8 border-b border-divider-subtle hover:bg-background-default-hover',
-                      canPreview ? 'cursor-pointer' : '',
                       rowTextColor,
                     )}
                   >
@@ -470,7 +469,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                     </td>
                     <td>
                       <div
-                        className={`mr-6 flex w-full min-w-0 items-center ${isMaskedCopy ? 'ml-6' : ''}`}
+                        className={`mr-6 flex w-full min-w-0 items-center ${isMaskedCopy ? 'ml-6' : ''} ${canPreview ? 'cursor-pointer' : ''}`}
                         onClick={() => canPreview && onPreviewFile(file)}
                         title={file.absolute_path}
                       >
@@ -599,6 +598,13 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                                       title={textModelLabel}
                                     >
                                       <span className="truncate">{textModelLabel}</span>
+                                      {typeof version.scope_enabled_count === 'number' && (
+                                        <span className="ml-1 shrink-0">
+                                          检测范围
+                                          {version.scope_enabled_count}
+                                          项
+                                        </span>
+                                      )}
                                     </span>
                                   )}
                                   {imageModelLabel && (
