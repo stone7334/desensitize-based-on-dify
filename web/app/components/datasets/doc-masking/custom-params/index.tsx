@@ -77,11 +77,12 @@ const CustomParamsDrawerContent: FC<Omit<CustomParamsDrawerProps, 'open'>> = ({
     }
   }, [datasetId])
 
+  const isBaseParams = source === 'global'
   const footerTitle = useMemo(() => {
     if (mode === 'create')
       return '自定义任务参数'
-    return '任务自定义参数'
-  }, [mode])
+    return isBaseParams ? '任务基础参数' : '任务自定义参数'
+  }, [mode, isBaseParams])
 
   const readOnly = !editable
   const isFrozen = !!frozenAt
@@ -102,6 +103,11 @@ const CustomParamsDrawerContent: FC<Omit<CustomParamsDrawerProps, 'open'>> = ({
                   自定义参数
                 </span>
               )}
+              {source === 'global' && (
+                <span className="rounded-md bg-components-input-bg-normal px-1.5 py-0.5 text-xs font-medium text-text-tertiary">
+                  基础参数
+                </span>
+              )}
               {isFrozen && (
                 <span className="rounded-md bg-util-colors-orange-orange-500/10 px-1.5 py-0.5 text-xs font-medium text-util-colors-orange-orange-700">
                   已冻结（只读）
@@ -109,7 +115,9 @@ const CustomParamsDrawerContent: FC<Omit<CustomParamsDrawerProps, 'open'>> = ({
               )}
             </div>
             <div className="mt-1 text-xs text-text-tertiary">
-              覆盖设置页 Tab 2–9 的全部参数；每个任务仅保存一份快照，首次开始执行时冻结，重跑沿用该快照，不影响其他任务与系统全局设置。
+              {isBaseParams
+                ? '覆盖设置页 Tab 2–9 的全部参数；基础参数任务在首次开始执行时读取系统当前设置生成快照并冻结，重跑沿用该快照，不影响其他任务与系统全局设置。'
+                : '覆盖设置页 Tab 2–9 的全部参数；每个任务仅保存一份快照，首次开始执行时冻结，重跑沿用该快照，不影响其他任务与系统全局设置。'}
             </div>
           </div>
           <button
@@ -130,8 +138,10 @@ const CustomParamsDrawerContent: FC<Omit<CustomParamsDrawerProps, 'open'>> = ({
           {readOnly && (
             <NoticeBanner tone="warning">
               {isFrozen
-                ? '任务已开始执行，自定义参数已冻结，当前为只读查看；重跑将继续沿用该快照。'
-                : '当前任务跟随系统全局设置（实时），不可在此修改；如需任务级参数，请在创建任务时选择“自定义参数”。'}
+                ? (isBaseParams
+                    ? '任务已开始执行，基础参数已在首次执行时按系统设置生成快照并冻结，当前为只读查看；重跑将继续沿用该快照。'
+                    : '任务已开始执行，自定义参数已冻结，当前为只读查看；重跑将继续沿用该快照。')
+                : '当前任务尚未开始执行，尚未生成任务级参数快照；以下为系统当前设置，首次开始执行时将自动保存快照并冻结。'}
               {!!taskId && (
                 <span className="ml-1">
                   任务 ID：

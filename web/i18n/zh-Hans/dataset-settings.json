@@ -597,5 +597,5 @@
   "modelReference.vllm.table.note": "说明",
   "modelReference.vllm.table.title": "单请求推荐（--max-model-len）",
   "modelReference.vllm.title": "生产环境（vLLM）",
-  "title": "知识库设置"
+  "title": "检测库参数设置"
 }

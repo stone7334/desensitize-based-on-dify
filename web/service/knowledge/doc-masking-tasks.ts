@@ -115,11 +115,11 @@ export type DocMaskingTask = {
   total_tokens?: number
   total_completion_tokens?: number | null
   total_llm_latency?: number | null
-  // 参数来源：global 跟随系统设置（实时）/ custom 任务自定义参数快照
+  // 参数来源：global 基础参数（首次执行时按系统设置生成快照）/ custom 任务自定义参数快照
   params_source?: DocMaskingTaskParamsSource
-  // 自定义参数当前是否可编辑（未冻结且任务未运行/排队）
+  // 自定义参数当前是否可编辑（未冻结且任务未运行/排队；基础参数始终只读）
   params_editable?: boolean
-  // 首次派发执行时冻结时间；null 表示未冻结
+  // 首次派发执行时冻结时间；null 表示尚未执行、未生成快照
   params_frozen_at?: string | null
 }
 
@@ -363,7 +363,7 @@ export function getDocMaskingGlobalParams(
   return get<{ settings: DocMaskingSettings }>(`/datasets/${datasetId}/doc-masking-tasks/global-params`)
 }
 
-/** 读取任务的参数快照；基础参数任务返回实时全局设置且 editable=false。 */
+/** 读取任务的参数快照（source 区分 custom/global）；尚未执行的基础参数任务返回实时全局设置且 editable=false。 */
 export function getDocMaskingTaskParams(
   datasetId: string,
   taskId: string,
@@ -483,7 +483,7 @@ export type MaskingMappingOutput = {
   audio_model?: string | null
   // 该版本实际调用人像检测模型时记录的标识；null 表示未调用或历史数据。
   face_model?: string | null
-  // 自定义参数任务快照里冻结的敏感信息范围选中数（仅 MemPrivacy 模式返回）。
+  // 任务快照里冻结的敏感信息范围选中数（自定义/基础参数均可，仅 MemPrivacy 模式返回）。
   scope_enabled_count?: number | null
   output_path: string
   output_file_name: string | null
@@ -491,6 +491,9 @@ export type MaskingMappingOutput = {
   masked_at: string | null
   text_entities_count: number
   image_entities_count: number
+  // 该版本所属任务的参数来源：custom 表示任务级自定义参数快照，
+  // global 表示基础参数（首次执行时按系统设置生成的任务级快照）。
+  params_source?: DocMaskingTaskParamsSource
 }
 
 /**

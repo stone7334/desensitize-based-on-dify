@@ -26,6 +26,7 @@ import {
   createDocMaskingTask,
   getDocMaskingGlobalParams,
   getDocMaskingTask,
+  getDocMaskingTaskParams,
   getDocMaskingTaskProgress,
   listDocMaskingTasks,
   runDocMaskingTask,
@@ -92,6 +93,13 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
   const [newTaskDesc, setNewTaskDesc] = useState('')
   const [createParamsSource, setCreateParamsSource] = useState<'global' | 'custom'>('global')
   const [showCustomParamsDrawer, setShowCustomParamsDrawer] = useState(false)
+  // 橘色版本行「查看参数」：只读抽屉展示该版本所属任务的参数快照（自定义/基础参数）。
+  const [viewParamsOpen, setViewParamsOpen] = useState(false)
+  const [viewParamsTaskId, setViewParamsTaskId] = useState<string | null>(null)
+  const [viewParamsSettings, setViewParamsSettings] = useState<DocMaskingSettings | null>(null)
+  const [viewParamsLoading, setViewParamsLoading] = useState(false)
+  const [viewParamsFrozenAt, setViewParamsFrozenAt] = useState<string | null>(null)
+  const [viewParamsSource, setViewParamsSource] = useState<'global' | 'custom' | undefined>(undefined)
   const [customParamsInitialSettings, setCustomParamsInitialSettings] = useState<DocMaskingSettings | null>(null)
   const [customParamsLoading, setCustomParamsLoading] = useState(false)
   const [customParamsSaving, setCustomParamsSaving] = useState(false)
@@ -214,6 +222,26 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
       : ''
     router.push(`/datasets/${datasetId}/docMasking/preview?path=${encodeURIComponent(file.absolute_path)}${versionParam}`)
   }, [datasetId, router])
+
+  const handleViewCustomParams = useCallback(async (taskId: string) => {
+    setViewParamsTaskId(taskId)
+    setViewParamsOpen(true)
+    setViewParamsLoading(true)
+    setViewParamsSettings(null)
+    try {
+      const res = await getDocMaskingTaskParams(datasetId, taskId)
+      setViewParamsSettings(res.settings)
+      setViewParamsFrozenAt(res.frozen_at)
+      setViewParamsSource(res.source)
+    }
+    catch (e: unknown) {
+      toast.error((e as Error)?.message || '读取任务参数失败')
+      setViewParamsOpen(false)
+    }
+    finally {
+      setViewParamsLoading(false)
+    }
+  }, [datasetId])
 
   // Resizable left panel
   // v2: bump the key so the wider default (300px) replaces any previously
@@ -662,6 +690,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
                         onSelectedPathsChange={handleSelectedPathsChange}
                         isDetecting={localIsDetectingFlag}
                         onPreviewFile={handlePreviewFile}
+                        onViewCustomParams={handleViewCustomParams}
                         sortBy={sortBy}
                         sortDir={sortDir}
                         onSortChange={handleColumnSort}
@@ -806,7 +835,7 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm leading-5 text-text-secondary">基础参数（跟随系统当前设置）</span>
                     <span className="block text-xs leading-4 text-text-tertiary">
-                      不保存任务级快照，执行时实时读取系统设置（与现有任务一致）。
+                      不保存创建时快照；首次开始执行时读取系统当前设置并保存任务级快照，重跑沿用该快照。
                     </span>
                   </span>
                 </label>
@@ -884,6 +913,24 @@ const DocMasking: FC<IDocMaskingProps> = ({ datasetId }) => {
           }
         }}
         onSave={handleCustomCreateSave}
+      />
+
+      {/* 橘色版本行的参数只读查看（自定义/基础参数执行时冻结的快照），仅可浏览不可修改。 */}
+      <CustomParamsDrawer
+        open={viewParamsOpen}
+        datasetId={datasetId}
+        mode="edit"
+        taskId={viewParamsTaskId ?? undefined}
+        initialSettings={viewParamsSettings}
+        editable={false}
+        loading={viewParamsLoading}
+        frozenAt={viewParamsFrozenAt}
+        source={viewParamsSource}
+        onClose={() => {
+          if (!viewParamsLoading)
+            setViewParamsOpen(false)
+        }}
+        onSave={() => undefined}
       />
     </div>
   )

@@ -1,4 +1,9 @@
-"""Snapshot builders/loaders for custom doc masking task parameters."""
+"""Snapshot builders/loaders for doc masking task parameter snapshots.
+
+Snapshots come in two flavours distinguished by ``DocMaskingTaskParams.source``:
+``custom`` (chosen in the create-task drawer) and ``global`` (base parameters,
+frozen from the live system settings when the task is first dispatched).
+"""
 
 from __future__ import annotations
 
@@ -24,6 +29,16 @@ from .schema import (
 def load_global_settings() -> dict[str, Any]:
     """Return the live global settings in the normalized shape."""
     return raw_to_settings(load_global_raw_snapshot())
+
+
+def build_global_snapshot() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, str]:
+    """Build a snapshot from the live global settings (used to freeze base-parameter tasks).
+
+    Reads the raw config once so the normalized settings, raw tables and
+    assembled prompt all come from the same point in time.
+    """
+    raw = load_global_raw_snapshot()
+    return build_custom_snapshot(raw_to_settings(raw), raw)
 
 
 def build_custom_snapshot(
@@ -66,9 +81,18 @@ def is_params_editable(task: DocMaskingTask, row: DocMaskingTaskParams | None) -
 
 
 def load_task_snapshot_for_runtime(task_id: str) -> tuple[dict[str, Any], str | None] | None:
-    """Return ``(raw_snapshot, prompt_snapshot)`` for a custom task, else ``None``."""
+    """Return ``(raw_snapshot, prompt_snapshot)`` for a task with a snapshot, else ``None``.
+
+    Both custom snapshots and base-parameter snapshots (created and frozen on
+    first dispatch with ``source='global'``) are honoured; the column ``source``
+    only records where the snapshot came from.
+    """
     row = get_task_params_row(task_id)
-    if row is None or row.source != DocMaskingTaskParamsSource.CUSTOM:
+    if row is None:
+        return None
+    if row.source == DocMaskingTaskParamsSource.GLOBAL and row.frozen_at is None:
+        return None
+    if row.source not in (DocMaskingTaskParamsSource.CUSTOM, DocMaskingTaskParamsSource.GLOBAL):
         return None
     params = row.params if isinstance(row.params, dict) else {}
     raw = params.get("raw")

@@ -1788,7 +1788,9 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                       void openParamsDrawer(task)
                                     }}
                                   >
-                                    {task.params_source === 'custom' ? '自定义参数' : '跟随系统设置'}
+                                    {task.params_source === 'custom'
+                                      ? '自定义参数'
+                                      : (task.params_frozen_at ? '基础参数（已冻结）' : '跟随系统设置')}
                                   </button>
                                 )}
                                 <span className="truncate">{formatModeLabel(task.mode, t, task.raner_model_key)}</span>
@@ -2016,7 +2018,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                       >
                                         {task.params_source === 'custom'
                                           ? (task.params_editable ? '自定义参数（可编辑）' : '自定义参数')
-                                          : '跟随系统设置（实时）'}
+                                          : (task.params_frozen_at ? '基础参数（已冻结）' : '跟随系统设置（实时）')}
                                       </span>
                                       <button
                                         type="button"
@@ -2161,7 +2163,7 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                           >
                             {taskDetail.params_source === 'custom'
                               ? (taskDetail.params_frozen_at ? '自定义参数（已冻结）' : '自定义参数')
-                              : '跟随系统设置（实时）'}
+                              : (taskDetail.params_frozen_at ? '基础参数（已冻结）' : '跟随系统设置（实时）')}
                           </span>
                           <button
                             type="button"
@@ -2479,42 +2481,45 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                       </span>
                                       {file.file_name}
                                     </h3>
-                                    <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-sm whitespace-nowrap text-text-tertiary">
-                                      <span className="shrink-0">
-                                        {t('detectionTasks.fileList.card.timeRange', { ns: 'dataset' })}
-                                        ：
-                                      </span>
-                                      <span className="shrink-0 tabular-nums">
-                                        {startTimeText}
-                                        {' ~ '}
-                                        {endTimeText}
-                                      </span>
-                                      {/* 检测进度历史：仅脱敏任务（kind=4）且有持久化轨迹时显示"查看"按钮 */}
-                                      {taskDetail?.kind === TASK_KIND_MASKING && file.progress_history && file.progress_history.length > 0 && (
+                                    {taskDetail?.kind === TASK_KIND_MASKING && (
+                                      <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-sm whitespace-nowrap text-text-tertiary">
                                         <span className="shrink-0">
-                                          {'    '}
-                                          {t('detectionTasks.fileList.card.progressHistory', { ns: 'dataset' })}
+                                          {t('detectionTasks.fileList.col.progressHistory', { ns: 'dataset' })}
                                           ：
-                                          <button
-                                            type="button"
-                                            className="cursor-pointer text-sm text-text-accent hover:underline"
-                                            onClick={(e) => {
-                                              e.stopPropagation()
-                                              setProgressHistoryFile(file)
-                                            }}
-                                          >
-                                            {t('detectionTasks.progressHistory.view', { ns: 'dataset' })}
-                                          </button>
                                         </span>
-                                      )}
-                                    </div>
-                                    {file.error_message && (
-                                      <div className="flex items-center gap-1.5 rounded-md bg-util-colors-red-red-50 px-2.5 py-1.5 text-sm text-util-colors-red-red-700">
-                                        <span className="i-ri-close-circle-line size-3 shrink-0" aria-hidden="true" />
-                                        <span className="truncate" title={file.error_message}>{file.error_message}</span>
+                                        {file.progress_history && file.progress_history.length > 0
+                                          ? (
+                                              <button
+                                                type="button"
+                                                className="cursor-pointer text-sm text-text-accent hover:underline"
+                                                onClick={(e) => {
+                                                  e.stopPropagation()
+                                                  setProgressHistoryFile(file)
+                                                }}
+                                              >
+                                                {t('detectionTasks.progressHistory.view', { ns: 'dataset' })}
+                                              </button>
+                                            )
+                                          : <span className="shrink-0">-</span>}
                                       </div>
                                     )}
-                                    <div className="mt-auto grid grid-cols-6 gap-1 border-t border-dashed border-divider-subtle pt-1.5">
+                                    <div className={cn(
+                                      'flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm',
+                                      file.error_message
+                                        ? 'bg-util-colors-red-red-50 text-util-colors-red-red-700'
+                                        : 'bg-transparent text-text-tertiary',
+                                    )}
+                                    >
+                                      {file.error_message && <span className="i-ri-close-circle-line size-3 shrink-0" aria-hidden="true" />}
+                                      <span className="shrink-0">
+                                        {t('detectionTasks.fileList.col.errorMsg', { ns: 'dataset' })}
+                                        ：
+                                      </span>
+                                      {file.error_message
+                                        ? <span className="truncate" title={file.error_message}>{file.error_message}</span>
+                                        : <span>-</span>}
+                                    </div>
+                                    <div className="mt-auto grid grid-cols-8 gap-1 border-t border-dashed border-divider-subtle pt-1.5">
                                       <div className="flex min-w-0 flex-col">
                                         <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.fileList.col.fileSize', { ns: 'dataset' })}</span>
                                         <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{sizeText}</span>
@@ -2528,11 +2533,19 @@ const DetectionTasks: FC<DetectionTasksProps> = ({ datasetId }) => {
                                         <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{tokensText}</span>
                                       </div>
                                       <div className="flex min-w-0 flex-col">
+                                        <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.fileList.col.startedAt', { ns: 'dataset' })}</span>
+                                        <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{startTimeText}</span>
+                                      </div>
+                                      <div className="flex min-w-0 flex-col">
+                                        <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.fileList.col.completedAt', { ns: 'dataset' })}</span>
+                                        <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{endTimeText}</span>
+                                      </div>
+                                      <div className="flex min-w-0 flex-col">
                                         <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.card.duration', { ns: 'dataset' })}</span>
                                         <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{durationText}</span>
                                       </div>
                                       <div className="flex min-w-0 flex-col">
-                                        <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.card.rate', { ns: 'dataset' })}</span>
+                                        <span className="text-xs leading-4 text-text-quaternary">{t('detectionTasks.fileList.col.rate', { ns: 'dataset' })}</span>
                                         <span className="truncate text-sm leading-5 font-normal text-text-secondary tabular-nums">{fileRateText}</span>
                                       </div>
                                       <div className="flex min-w-0 flex-col" title={t('detectionTasks.fileList.col.generationRateHint', { ns: 'dataset' })}>

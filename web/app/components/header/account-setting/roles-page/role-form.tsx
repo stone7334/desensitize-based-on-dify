@@ -78,7 +78,7 @@ const RoleFormModal = ({ open, onOpenChange, menuRegistry, ...rest }: RoleFormMo
     <Dialog open={open} onOpenChange={onOpenChange} disablePointerDismissal>
       <DialogContent
         backdropProps={{ forceRender: true }}
-        className="max-h-[calc(100vh-2rem)] min-h-[360px] w-[880px] max-w-[calc(100vw-2rem)] min-w-[560px] resize overflow-y-auto border-none p-8 pb-6 text-left"
+        className="max-h-[calc(100vh-2rem)] min-h-[360px] w-[1080px] max-w-[calc(100vw-2rem)] min-w-[560px] resize overflow-y-auto border-none p-8 pb-6 text-left"
       >
         <DialogCloseButton />
         <DialogTitle className="mb-2 pr-8 text-xl font-semibold text-text-primary">
@@ -150,8 +150,24 @@ const RoleFormModal = ({ open, onOpenChange, menuRegistry, ...rest }: RoleFormMo
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="system-sm-medium text-text-secondary">{t('customRole.buttonsSection', { ns: 'common' })}</div>
-              <div className="system-xs-regular text-text-tertiary">
-                {t('customRole.buttonsSelected', { ns: 'common', selected: selectedButtons.length, total: ALL_SETTINGS_BUTTON_KEYS.length })}
+              <div className="flex items-center gap-2">
+                <div className="system-xs-regular text-text-tertiary">
+                  {t('customRole.buttonsSelected', { ns: 'common', selected: selectedButtons.length, total: ALL_SETTINGS_BUTTON_KEYS.length })}
+                </div>
+                <Button
+                  variant="ghost-accent"
+                  size="small"
+                  onClick={() => setSelectedButtons([...ALL_SETTINGS_BUTTON_KEYS])}
+                >
+                  {t('customRole.btnSelectAll', { ns: 'common' })}
+                </Button>
+                <Button
+                  variant="ghost-accent"
+                  size="small"
+                  onClick={() => setSelectedButtons([])}
+                >
+                  {t('customRole.btnClearAll', { ns: 'common' })}
+                </Button>
               </div>
             </div>
             <div className="mt-1 system-xs-regular text-text-tertiary">{t('customRole.buttonsSectionTip', { ns: 'common' })}</div>

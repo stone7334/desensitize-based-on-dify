@@ -38,6 +38,7 @@ from core.rag.extractor.doc_converter import (
 from extensions.ext_database import db
 from internal.doc_masking_params.loader import (
     build_custom_snapshot,
+    build_global_snapshot,
     get_task_params_row,
     is_params_editable,
 )
@@ -135,7 +136,7 @@ class CreateDocMaskingTaskRequest(BaseModel):
     file_paths: list[str] = Field(..., description="Absolute local docx file paths to mask")
     params_source: str = Field(
         default="global",
-        description="参数来源：global 跟随系统设置（默认）/ custom 自定义参数快照",
+        description="参数来源：global 基础参数（默认，首次执行时按系统设置生成快照）/ custom 自定义参数快照",
     )
     params: dict[str, Any] | None = Field(
         default=None,
@@ -268,7 +269,8 @@ def _serialize_task(
         logger.exception("[_serialize_task] Error serializing doc masking task %s", task.id)
         return {"id": getattr(task, "id", "unknown"), "error": "Serialization failed"}
 
-    # 参数来源标记（列表、详情、轮询共用）：基础参数任务没有 params 行，实时跟随系统设置。
+    # 参数来源标记（列表、详情、轮询共用）：基础参数任务在首次派发执行时
+    # 生成 source='global' 的快照行，执行前则没有 params 行。
     try:
         resolved_params_row = params_row
         if resolved_params_row is _UNSET:
@@ -294,7 +296,7 @@ def _serialize_task(
     )
     result["params_frozen_at"] = (
         resolved_params_row.frozen_at.isoformat()
-        if is_custom_params and resolved_params_row.frozen_at is not None
+        if resolved_params_row is not None and resolved_params_row.frozen_at is not None
         else None
     )
 
@@ -546,7 +548,7 @@ class DocMaskingTaskListApi(Resource):
             query.order_by(DocMaskingTask.created_at.desc()).offset((page - 1) * limit).limit(limit)
         ).all()
 
-        # 批量读取自定义参数行，供列表展示参数来源（自定义/跟随系统）与可编辑标记。
+        # 批量读取参数快照行，供列表展示参数来源（自定义/基础参数）与冻结/可编辑标记。
         params_by_task: dict[str, Any] = {}
         if tasks:
             params_rows = db.session.scalars(
@@ -651,7 +653,8 @@ class DocMaskingTaskListApi(Resource):
                 row.size_bytes,
             ))
 
-        # 参数来源：基础参数（默认，完全沿用现有路径）或自定义参数快照。
+        # 参数来源：基础参数（默认，首次派发执行时按系统当前设置生成 global 快照）
+        # 或自定义参数快照（创建时生成，首次派发执行时冻结）。
         params_source = (args.params_source or DocMaskingTaskParamsSource.GLOBAL).strip().lower()
         if params_source not in (DocMaskingTaskParamsSource.GLOBAL, DocMaskingTaskParamsSource.CUSTOM):
             return {"error": "params_source 必须为 global 或 custom"}, 400
@@ -852,28 +855,43 @@ class DocMaskingTaskRunApi(Resource):
         if task.status in (DocMaskingTaskStatus.RUNNING, DocMaskingTaskStatus.QUEUED):
             return {"error": "Task is already running."}, 400
 
-        # 自定义参数任务：首次派发执行时冻结快照；并以快照中的检测模式为准同步
-        # task.mode，保证列表展示与执行口径一致。基础参数任务不写 params 表，
-        # 走原有 Celery 任务，行为零变化。
-        params_row = get_task_params_row(task_id_str, current_tenant_id)
-        is_custom_task = (
-            params_row is not None and params_row.source == DocMaskingTaskParamsSource.CUSTOM
-        )
-        if is_custom_task:
-            if params_row.frozen_at is None:
-                from libs.datetime_utils import beijing_now
+        # 参数快照：基础参数任务首次派发执行时，按系统当前设置生成一份
+        # source='global' 的快照并立即冻结；自定义任务沿用创建时的快照，
+        # 同样在首次派发时冻结。后续执行/重跑一律走快照，不再读取实时全局
+        # 设置；并以快照中的检测模式为准同步 task.mode，保证列表展示与执行
+        # 口径一致。
+        from libs.datetime_utils import beijing_now
 
-                params_row.frozen_at = beijing_now()
-            snapshot_settings = (
-                params_row.params.get("settings") if isinstance(params_row.params, dict) else None
+        params_row = get_task_params_row(task_id_str, current_tenant_id)
+        if params_row is None:
+            try:
+                _normalized, _raw, params_json, prompt_snapshot, params_hash = build_global_snapshot()
+            except ValueError as exc:
+                return {"error": str(exc)}, 400
+            params_row = DocMaskingTaskParams(
+                task_id=task.id,
+                tenant_id=current_tenant_id,
+                created_by=current_user.id,
+                params=params_json,
+                params_hash=params_hash,
+                source=DocMaskingTaskParamsSource.GLOBAL,
+                schema_version=SCHEMA_VERSION,
+                prompt_snapshot=prompt_snapshot,
+                frozen_at=beijing_now(),
             )
-            snapshot_mode = (
-                (snapshot_settings.get("text") or {}).get("pii_mode")
-                if isinstance(snapshot_settings, dict)
-                else None
-            )
-            if isinstance(snapshot_mode, str) and snapshot_mode:
-                task.mode = snapshot_mode
+            db.session.add(params_row)
+        elif params_row.frozen_at is None:
+            params_row.frozen_at = beijing_now()
+        snapshot_settings = (
+            params_row.params.get("settings") if isinstance(params_row.params, dict) else None
+        )
+        snapshot_mode = (
+            (snapshot_settings.get("text") or {}).get("pii_mode")
+            if isinstance(snapshot_settings, dict)
+            else None
+        )
+        if isinstance(snapshot_mode, str) and snapshot_mode:
+            task.mode = snapshot_mode
 
         # Reset in-flight / previously-failed / interrupted files back to
         # PENDING so a restart retries everything that has not succeeded yet,
@@ -1017,14 +1035,10 @@ class DocMaskingTaskRunApi(Resource):
         )
         db.session.commit()
 
-        if is_custom_task:
-            from tasks.doc_masking_custom_task import run_doc_masking_custom_task
+        # 每个任务派发前都已有冻结快照（基础/自定义），统一走快照执行入口。
+        from tasks.doc_masking_custom_task import run_doc_masking_custom_task
 
-            run_doc_masking_custom_task.delay(task_id_str)
-        else:
-            from tasks.doc_masking_task import run_doc_masking_task
-
-            run_doc_masking_task.delay(task_id_str)
+        run_doc_masking_custom_task.delay(task_id_str)
 
         db.session.refresh(task)
         return _serialize_task(task), 200
@@ -1234,8 +1248,12 @@ def _build_masking_mappings(raw_paths: list[str], tenant_id: str) -> dict[str, l
             DocMaskingTaskFile.face_model.label("face_model"),
             DocMaskingTask.name.label("task_name"),
             DocMaskingTask.mode.label("mode"),
+            DocMaskingTaskParams.source.label("params_source"),
         )
         .join(DocMaskingTask, DocMaskingTask.id == DocMaskingTaskFile.task_id)
+        # 任务级自定义参数快照最多一条（task_id 唯一）；基础参数任务没有该行，
+        # 左连接后 params_source 为 NULL，按 global 处理。
+        .outerjoin(DocMaskingTaskParams, DocMaskingTaskParams.task_id == DocMaskingTask.id)
         .where(
             DocMaskingTaskFile.tenant_id == tenant_id,
             DocMaskingTaskFile.status == DocMaskingTaskFileStatus.MASKED,
@@ -1247,8 +1265,8 @@ def _build_masking_mappings(raw_paths: list[str], tenant_id: str) -> dict[str, l
         .order_by(DocMaskingTaskFile.masked_at.asc().nullslast(), DocMaskingTaskFile.id.asc())
     ).all()
 
-    # 自定义参数快照里冻结的敏感信息范围选中数（仅 MemPrivacy 模式读取范围；
-    # 基础参数任务没有快照，暂不展示）。
+    # 任务快照（自定义/基础参数首次执行时生成）里冻结的敏感信息范围选中数
+    # （仅 MemPrivacy 模式读取范围）。
     from internal.memprivacy.mode_utils import is_llm_mode
 
     scope_task_ids = {row.task_id for row in rows if is_llm_mode(row.mode)}
@@ -1257,7 +1275,6 @@ def _build_masking_mappings(raw_paths: list[str], tenant_id: str) -> dict[str, l
         params_rows = db.session.execute(
             select(DocMaskingTaskParams.task_id, DocMaskingTaskParams.params).where(
                 DocMaskingTaskParams.tenant_id == tenant_id,
-                DocMaskingTaskParams.source == DocMaskingTaskParamsSource.CUSTOM,
                 DocMaskingTaskParams.task_id.in_(scope_task_ids),
             )
         ).all()
@@ -1293,6 +1310,11 @@ def _build_masking_mappings(raw_paths: list[str], tenant_id: str) -> dict[str, l
                 "masked_at": row.masked_at.isoformat() if row.masked_at else None,
                 "text_entities_count": row.text_entities_count,
                 "image_entities_count": row.image_entities_count,
+                "params_source": (
+                    DocMaskingTaskParamsSource.CUSTOM
+                    if row.params_source == DocMaskingTaskParamsSource.CUSTOM
+                    else DocMaskingTaskParamsSource.GLOBAL
+                ),
             }
         )
 

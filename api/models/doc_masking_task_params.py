@@ -1,12 +1,14 @@
-"""Per-task custom parameter snapshot for batch document masking tasks.
+"""Per-task parameter snapshot for batch document masking tasks.
 
-One row per task at most (``task_id`` UNIQUE). Tasks that follow the system
-settings have NO row here (live-follow); tasks configured with custom
-parameters store a full snapshot of every masking parameter (tabs 2–9 of the
-dataset settings page) plus the assembled MemPrivacy prompt template.
+One row per task at most (``task_id`` UNIQUE). ``source`` records where the
+snapshot came from: ``custom`` (chosen in the create-task drawer) or ``global``
+(base parameters, captured from the live system settings on first dispatch).
+Both store a full snapshot of every masking parameter (tabs 2–9 of the dataset
+settings page) plus the assembled MemPrivacy prompt template.
 
 The snapshot is frozen on the first execution (``frozen_at`` set by the run
 endpoint) and never edited afterwards; re-runs keep using the frozen snapshot.
+Base-parameter tasks that have not been dispatched yet have NO row here.
 """
 
 from datetime import datetime
@@ -28,7 +30,7 @@ class DocMaskingTaskParamsSource:
 
 
 class DocMaskingTaskParams(TypeBase):
-    """Custom parameter snapshot of one :class:`DocMaskingTask`."""
+    """Parameter snapshot of one :class:`DocMaskingTask` (custom or base-parameter)."""
 
     __tablename__ = "datasets_doc_masking_task_params"
     __table_args__ = (

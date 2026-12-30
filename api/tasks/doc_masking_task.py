@@ -1293,7 +1293,17 @@ def _recover_stale_running_doc_masking_tasks(sender=None, **kwargs):
             return
         for task in stale_tasks:
             try:
-                run_doc_masking_task.delay(task.id)
+                # 有冻结快照的任务（基础参数/自定义）必须走快照执行入口，否则
+                # 恢复后会读到实时全局设置，与首次执行使用的快照不一致。
+                from internal.doc_masking_params.loader import get_task_params_row
+
+                params_row = get_task_params_row(task.id)
+                if params_row is not None and params_row.frozen_at is not None:
+                    from tasks.doc_masking_custom_task import run_doc_masking_custom_task
+
+                    run_doc_masking_custom_task.delay(task.id)
+                else:
+                    run_doc_masking_task.delay(task.id)
                 db.session.execute(
                     DocMaskingTask.__table__.update()
                     .where(

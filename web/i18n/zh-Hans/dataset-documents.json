@@ -345,6 +345,8 @@
   "docMasking.versionBadge": "{{count}} 个版本",
   "docMasking.videoFrameEntity": "画面 {{time}}",
   "docMasking.videoFrameUnmatched": "画面 未定位",
+  "docMasking.viewBaseParams": "查看基础参数",
+  "docMasking.viewCustomParams": "查看自定义参数",
   "docMasking.xlsxEntitySheetCell": "工作表{{sheet}}·{{row}}行{{col}}列",
   "docMasking.xlsxEntitySheetImage": "工作表{{sheet}}·图{{index}}",
   "embedding.automatic": "自动",

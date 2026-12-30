@@ -8,7 +8,7 @@
 [![本地运行](https://img.shields.io/badge/%E6%9C%AC%E5%9C%B0%E8%BF%90%E8%A1%8C-0d9488?style=flat-square)](docs/local-run.md)
 [![DEMO 环境](https://img.shields.io/badge/DEMO%20%E7%8E%AF%E5%A2%83-7c3aed?style=flat-square)](docs/demo-env.md)
 [![系统功能](https://img.shields.io/badge/%E7%B3%BB%E7%BB%9F%E5%8A%9F%E8%83%BD-2563eb?style=flat-square)](docs/features.md)
-[![安全问题](https://img.shields.io/badge/%E5%AE%89%E5%85%A8%E9%97%AE%E9%A2%98-dc2626?style=flat-square)](docs/security.md)
+[![系统解读](https://img.shields.io/badge/%E7%B3%BB%E7%BB%9F%E8%A7%A3%E8%AF%BB-dc2626?style=flat-square)](docs/security.md)
 [![License](https://img.shields.io/badge/License-16a34a?style=flat-square)](docs/license.md)
 [![联系方式](https://img.shields.io/badge/%E8%81%94%E7%B3%BB%E6%96%B9%E5%BC%8F-475569?style=flat-square)](docs/contact.md)
 
@@ -26,7 +26,7 @@
 | [二、关于本地运行](docs/local-run.md) | 本地开发与运行环境说明 |
 | [三、关于DEMO环境](docs/demo-env.md) | 公网演示环境、访问方式与模型环境说明 |
 | [四、系统功能说明](docs/features.md) | 敏感信息检测库五大功能模块、典型业务流程与菜单可用性说明 |
-| [五、安全问题](docs/security.md) | 安全问题反馈提醒 |
+| [五、系统解读](docs/security.md) | 平台系列解读文章链接 |
 | [六、License](docs/license.md) | 开源协议说明 |
 | [七、联系方式](docs/contact.md) | 微信与 QQ 联系方式 |
 

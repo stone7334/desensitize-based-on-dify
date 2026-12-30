@@ -119,11 +119,11 @@ export type DetectionTask = {
   created_by: string
   created_at: string | null
   updated_at: string | null
-  // 脱敏任务（kind=4）参数来源：global 跟随系统设置（实时）/ custom 任务自定义参数快照
+  // 脱敏任务（kind=4）参数来源：global 基础参数（首次执行时生成快照）/ custom 任务自定义参数快照
   params_source?: 'global' | 'custom'
-  // 自定义参数当前是否可编辑（未冻结且任务未运行/排队）
+  // 自定义参数当前是否可编辑（未冻结且任务未运行/排队；基础参数始终只读）
   params_editable?: boolean
-  // 首次开始执行时冻结时间；null 表示未冻结
+  // 首次开始执行时冻结时间；null 表示尚未执行、未生成快照
   params_frozen_at?: string | null
 }
 

@@ -7,12 +7,13 @@ export const MENU_LABEL_KEY = {
   document_manage: 'datasetMenus.documentUploadManage',
   upload_detection: 'menus.uploadDetection',
   local_doc_detection: 'datasetMenus.localDocDetection',
-  offline_detection: 'menus.offlineDetection',
-  file_masking: 'menus.fileMasking',
+  offline_detection: 'datasetMenus.offlineDocDetection',
+  file_masking: 'datasetMenus.docMasking',
   tools: 'menus.tools',
   plugins: 'menus.plugins',
   members: 'settings.members',
   settings: 'userProfile.settings',
+  dataset_settings: 'customRole.menuDatasetSettings',
   // Pseudo-menu capability (no nav entry): cross-dataset masked-file viewing.
   cross_dataset_view: 'customRole.menuCrossDatasetView',
 } as const

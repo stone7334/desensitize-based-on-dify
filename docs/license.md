@@ -5,7 +5,7 @@
 [![本地运行](https://img.shields.io/badge/%E6%9C%AC%E5%9C%B0%E8%BF%90%E8%A1%8C-0d9488?style=flat-square)](local-run.md)
 [![DEMO 环境](https://img.shields.io/badge/DEMO%20%E7%8E%AF%E5%A2%83-7c3aed?style=flat-square)](demo-env.md)
 [![系统功能](https://img.shields.io/badge/%E7%B3%BB%E7%BB%9F%E5%8A%9F%E8%83%BD-2563eb?style=flat-square)](features.md)
-[![安全问题](https://img.shields.io/badge/%E5%AE%89%E5%85%A8%E9%97%AE%E9%A2%98-dc2626?style=flat-square)](security.md)
+[![系统解读](https://img.shields.io/badge/%E7%B3%BB%E7%BB%9F%E8%A7%A3%E8%AF%BB-dc2626?style=flat-square)](security.md)
 ![License · 当前](https://img.shields.io/badge/License%20%C2%B7%20%E5%BD%93%E5%89%8D-16a34a?style=flat-square)
 [![联系方式](https://img.shields.io/badge/%E8%81%94%E7%B3%BB%E6%96%B9%E5%BC%8F-475569?style=flat-square)](contact.md)
 

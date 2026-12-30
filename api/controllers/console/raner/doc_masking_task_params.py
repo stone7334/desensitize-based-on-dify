@@ -1,11 +1,13 @@
-"""Custom parameter snapshot API for batch document masking tasks.
+"""Parameter snapshot API for batch document masking tasks.
 
 Endpoints
 ---------
 - ``GET  /datasets/<dataset_id>/doc-masking-tasks/global-params``
   当前系统全局设置（归一化），供自定义参数抽屉初始化与“恢复为系统当前设置”。
 - ``GET  /datasets/<dataset_id>/doc-masking-tasks/<task_id>/params``
-  读取任务的参数快照；基础参数任务返回实时全局设置且 ``editable=false``。
+  读取任务的参数快照（``source`` 区分 custom / global）；基础参数任务在首次
+  执行时冻结的 global 快照同样由此返回；尚未执行的基础参数任务没有快照行，
+  返回实时全局设置且 ``editable=false``。
 - ``PUT  /datasets/<dataset_id>/doc-masking-tasks/<task_id>/params``
   整份保存自定义参数（同时同步任务 ``mode`` 字段并生成提示词快照）；
   ``{"source": "global"}`` 可恢复为跟随系统设置。任务开始执行后参数冻结，
@@ -46,15 +48,20 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _serialize_task_params(task: DocMaskingTask, row: DocMaskingTaskParams | None) -> dict[str, Any]:
-    if row is not None and row.source == DocMaskingTaskParamsSource.CUSTOM:
+    if row is not None:
         params = row.params if isinstance(row.params, dict) else {}
         settings = params.get("settings")
         if not isinstance(settings, dict):
             raw = params.get("raw")
             settings = raw_to_settings(raw) if isinstance(raw, dict) else load_global_settings()
+        source = (
+            row.source
+            if row.source in (DocMaskingTaskParamsSource.CUSTOM, DocMaskingTaskParamsSource.GLOBAL)
+            else DocMaskingTaskParamsSource.CUSTOM
+        )
         return {
             "task_id": task.id,
-            "source": DocMaskingTaskParamsSource.CUSTOM,
+            "source": source,
             "editable": is_params_editable(task, row),
             "frozen_at": _iso(row.frozen_at),
             "mode": task.mode,
@@ -63,6 +70,7 @@ def _serialize_task_params(task: DocMaskingTask, row: DocMaskingTaskParams | Non
             "params_hash": row.params_hash,
             "updated_at": _iso(row.updated_at),
         }
+    # 尚未开始执行的基础参数任务没有快照行：返回实时系统设置且不可编辑。
     return {
         "task_id": task.id,
         "source": DocMaskingTaskParamsSource.GLOBAL,

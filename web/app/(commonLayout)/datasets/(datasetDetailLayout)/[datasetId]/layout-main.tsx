@@ -223,11 +223,14 @@ const DatasetDetailLayout: FC<IAppDetailLayoutProps> = (props) => {
       })
     }
 
-    // 文档上传检测（批量任务）跟随「菜单分配」中 local_doc_detection 权限显隐
-    return baseNavigation.filter(item => (
-      item.href !== `/datasets/${datasetId}/sensitiveDetection`
-      || accessibleMenus.includes('local_doc_detection')
-    ))
+    // 侧边栏条目跟随「菜单分配」权限显隐
+    return baseNavigation.filter((item) => {
+      if (item.href === `/datasets/${datasetId}/sensitiveDetection`)
+        return accessibleMenus.includes('local_doc_detection')
+      if (item.href === `/datasets/${datasetId}/settings`)
+        return accessibleMenus.includes('dataset_settings')
+      return true
+    })
   }, [t, datasetId, isButtonDisabledWithPipeline, datasetRes?.provider, accessibleMenus])
 
   useDocumentTitle(datasetRes?.name || t('menus.datasets', { ns: 'common' }))

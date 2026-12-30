@@ -385,3 +385,28 @@ def test_override_serves_config_from_shadow_database():
     from internal.memprivacy import memprivacy_infer
 
     assert memprivacy_infer.render_prompt_template != (lambda: "PROMPT SNAPSHOT")
+
+
+def test_runtime_snapshot_accepts_custom_and_frozen_global(monkeypatch):
+    from types import SimpleNamespace
+
+    from internal.doc_masking_params import loader
+
+    raw = _base_raw()
+
+    def _row(source: str, frozen_at):
+        return SimpleNamespace(source=source, frozen_at=frozen_at, params={"raw": raw}, prompt_snapshot="P")
+
+    monkeypatch.setattr(loader, "get_task_params_row", lambda task_id, tenant_id=None: None)
+    assert loader.load_task_snapshot_for_runtime("missing") is None
+
+    monkeypatch.setattr(loader, "get_task_params_row", lambda task_id, tenant_id=None: _row("custom", None))
+    assert loader.load_task_snapshot_for_runtime("t-custom") == (raw, "P")
+
+    monkeypatch.setattr(
+        loader, "get_task_params_row", lambda task_id, tenant_id=None: _row("global", "2026-01-01T00:00:00")
+    )
+    assert loader.load_task_snapshot_for_runtime("t-global-frozen") == (raw, "P")
+
+    monkeypatch.setattr(loader, "get_task_params_row", lambda task_id, tenant_id=None: _row("global", None))
+    assert loader.load_task_snapshot_for_runtime("t-global-unfrozen") is None

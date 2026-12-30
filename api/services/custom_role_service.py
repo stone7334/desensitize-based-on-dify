@@ -44,6 +44,7 @@ MenuKey = Literal[
     "plugins",
     "members",
     "settings",
+    "dataset_settings",
     "cross_dataset_view",
 ]
 
@@ -121,6 +122,7 @@ MENU_MIN_ROLE: dict[str, TenantAccountRole] = {
     "plugins": TenantAccountRole.NORMAL,
     "members": TenantAccountRole.ADMIN,
     "settings": TenantAccountRole.NORMAL,
+    "dataset_settings": TenantAccountRole.NORMAL,
     "cross_dataset_view": TenantAccountRole.NORMAL,
 }
 
@@ -136,6 +138,7 @@ _DATASET_OPERATOR_MENUS = [
     "file_masking",
     "plugins",
     "settings",
+    "dataset_settings",
 ]
 
 _ROLE_ORDER = [

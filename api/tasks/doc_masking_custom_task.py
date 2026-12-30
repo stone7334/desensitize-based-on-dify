@@ -1,11 +1,12 @@
-"""Celery entry for doc masking tasks configured with custom parameters.
+"""Celery entry for doc masking tasks with a frozen parameter snapshot.
 
-Base-parameter tasks keep using :func:`tasks.doc_masking_task.run_doc_masking_task`
-untouched.  Custom-parameter tasks are dispatched here instead: this thin
-wrapper loads the task's frozen snapshot, enters
+Both custom-parameter and base-parameter tasks are dispatched here once their
+snapshot is frozen (base tasks get a ``source='global'`` snapshot on first
+dispatch): this thin wrapper loads the task's frozen snapshot, enters
 :func:`internal.doc_masking_params.override.custom_params_override` (which
 redirects config reads to an in-memory shadow database plus the stored prompt
 snapshot) and delegates to the existing worker implementation unchanged.
+Tasks without a usable snapshot fall back to the plain base-parameter path.
 """
 
 from __future__ import annotations

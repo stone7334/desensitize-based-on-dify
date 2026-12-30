@@ -98,6 +98,8 @@ type MaskingLocalFileListProps = {
   onSelectedPathsChange: (next: string[]) => void
   isDetecting: boolean
   onPreviewFile: (file: LocalFileInfo) => void
+  /** 橘色版本行点击按钮查看该任务的参数快照（自定义/基础参数，只读）。 */
+  onViewCustomParams: (taskId: string) => void
   /** 列头排序：值直接使用后端白名单列名（original_name / size_bytes / updated_at）。 */
   sortBy: string
   sortDir: 'asc' | 'desc'
@@ -113,6 +115,7 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
   onSelectedPathsChange,
   isDetecting,
   onPreviewFile,
+  onViewCustomParams,
   sortBy,
   sortDir,
   onSortChange,
@@ -558,6 +561,9 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                                 }
                               : undefined)
                             const isLatest = vIndex === versions.length - 1
+                            const viewParamsLabel = version.params_source === 'custom'
+                              ? t('docMasking.viewCustomParams', { ns: 'datasetDocuments' })
+                              : t('docMasking.viewBaseParams', { ns: 'datasetDocuments' })
                             const entityTotal = version.text_entities_count + version.image_entities_count
                             const textModelLabel = modeLabel(version.mode, version.raner_model_key)
                             const imageModelLabel = formatImageEngineLabel(version.image_engine)
@@ -687,6 +693,21 @@ const MaskingLocalFileList: FC<MaskingLocalFileListProps> = ({
                                   }}
                                 >
                                   <span className="i-ri-find-replace-line inline-block size-4 align-middle text-components-button-secondary-text" />
+                                </button>
+                                {/* 每个脱敏版本的任务参数快照都已冻结（自定义或基础
+                                    参数执行时生成），统一显示只读查看入口。 */}
+                                <button
+                                  type="button"
+                                  disabled={isDetecting}
+                                  aria-label={viewParamsLabel}
+                                  title={viewParamsLabel}
+                                  className="h-6 w-6 shrink-0 cursor-pointer rounded-md border-none p-1 hover:bg-state-base-hover disabled:cursor-not-allowed disabled:opacity-50"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    onViewCustomParams(version.task_id)
+                                  }}
+                                >
+                                  <span className="i-ri-equalizer-2-line inline-block size-4 align-middle text-components-button-secondary-text" />
                                 </button>
                                 {/* 删除该版本：行、实体明细、用量与产物本体一起删；
                                     每行都渲染（宽度固定），保持徽标栈左右对齐。 */}
